@@ -1,5 +1,6 @@
 package com.solis.sns.mcp
 
+import android.annotation.SuppressLint
 import androidx.datastore.preferences.core.PreferenceDataStoreFactory
 import com.solis.sns.core.crypto.InMemorySecretCipher
 import com.solis.sns.core.time.FakeClock
@@ -24,6 +25,10 @@ import java.security.KeyPairGenerator
 import java.security.Signature
 import java.util.Base64
 
+// Unit tests run on the JVM (JDK 21), where JCA Ed25519 is available even
+// though Android only exposes it from API 33. Production code verifies
+// signatures with the pure-Kotlin Ed25519 implementation instead.
+@SuppressLint("NewApi")
 class McpSignedAuthTest {
 
     @get:Rule
