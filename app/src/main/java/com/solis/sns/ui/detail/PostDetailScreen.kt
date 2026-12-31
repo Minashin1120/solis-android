@@ -1,5 +1,6 @@
 package com.solis.sns.ui.detail
 
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -10,6 +11,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material3.Button
@@ -23,6 +25,7 @@ import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -32,6 +35,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
+import com.solis.sns.domain.thread.ThreadChain
 import com.solis.sns.ui.SolisViewModel
 import com.solis.sns.ui.components.PostCard
 
@@ -57,6 +61,18 @@ fun PostDetailScreen(
     val accountsById = remember(accounts) { accounts.associateBy { it.id } }
     val analysesByPostId = remember(analyses) { analyses.associateBy { it.postId } }
     val post = remember(posts, postId) { posts.firstOrNull { it.id == postId } }
+    // Root post -> ... -> tapped post, so the conversation context above the
+    // tapped reply is visible instead of starting mid-thread.
+    val ancestorChain = remember(posts, postId) {
+        ThreadChain.ancestorChain(posts.associateBy { it.id }, postId)
+    }
+    val targetIndex = (ancestorChain.size - 1).coerceAtLeast(0)
+    val listState = rememberLazyListState()
+    LaunchedEffect(postId, ancestorChain.size) {
+        if (ancestorChain.size > 1) {
+            listState.scrollToItem(targetIndex)
+        }
+    }
     val replies = remember(posts, postId) {
         posts.filter { it.replyToPostId == postId && !it.isHiddenBySafety }.sortedBy { it.createdAt }
     }
@@ -120,27 +136,38 @@ fun PostDetailScreen(
                 Text("投稿が見つかりませんでした")
             }
         } else {
-            val author = accountsById[post.authorId]
             LazyColumn(
+                state = listState,
                 modifier = Modifier
                     .fillMaxSize()
                     .padding(padding),
             ) {
-                if (author != null) {
-                    item(key = "root_${post.id}") {
-                        PostCard(
-                            post = post,
-                            author = author,
-                            analysis = analysesByPostId[post.id],
-                            isLiked = post.id in likedPostIds,
-                            isBookmarked = post.id in bookmarkedIds,
-                            debugMode = settings.debugMode,
-                            onPostClick = {},
-                            onAuthorClick = { onProfileClick(author.id) },
-                            onLikeClick = { viewModel.toggleLike(post) },
-                            onReplyClick = { onReplyClick(post.id) },
-                            onRepostClick = { viewModel.repostAsHuman(post) },
-                            onBookmarkClick = { viewModel.toggleBookmark(post) },
+                items(ancestorChain, key = { "chain_${it.id}" }) { chainPost ->
+                    val chainAuthor = accountsById[chainPost.authorId] ?: return@items
+                    val isTarget = chainPost.id == post.id
+                    PostCard(
+                        post = chainPost,
+                        author = chainAuthor,
+                        analysis = analysesByPostId[chainPost.id],
+                        isLiked = chainPost.id in likedPostIds,
+                        isBookmarked = chainPost.id in bookmarkedIds,
+                        debugMode = settings.debugMode,
+                        onPostClick = { if (!isTarget) onPostClick(chainPost.id) },
+                        onAuthorClick = { onProfileClick(chainAuthor.id) },
+                        onLikeClick = { viewModel.toggleLike(chainPost) },
+                        onReplyClick = { onReplyClick(chainPost.id) },
+                        onRepostClick = { viewModel.repostAsHuman(chainPost) },
+                        onBookmarkClick = { viewModel.toggleBookmark(chainPost) },
+                        modifier = if (isTarget) {
+                            Modifier.background(MaterialTheme.colorScheme.surfaceVariant)
+                        } else {
+                            Modifier
+                        },
+                    )
+                    if (!isTarget) {
+                        HorizontalDivider(
+                            modifier = Modifier.padding(start = 52.dp),
+                            color = MaterialTheme.colorScheme.outlineVariant,
                         )
                     }
                 }
