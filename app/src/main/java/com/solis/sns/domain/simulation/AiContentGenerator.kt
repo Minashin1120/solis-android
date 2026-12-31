@@ -16,10 +16,12 @@ import com.solis.sns.data.local.entity.AnalysisStatus
 import com.solis.sns.data.local.entity.ApiUsageLogEntity
 import com.solis.sns.data.local.entity.ModelRole
 import com.solis.sns.data.local.entity.PostEntity
+import com.solis.sns.data.local.entity.SafetyFlagEntity
 import com.solis.sns.data.local.prefs.SolisSettings
 import com.solis.sns.domain.algorithm.PostAnalysisService
 import com.solis.sns.domain.mention.MentionService
 import com.solis.sns.domain.safety.OutputSafetyFilter
+import com.solis.sns.domain.safety.SafetyFlagService
 import com.solis.sns.domain.safety.ProviderSafetyPolicy
 import com.solis.sns.domain.safety.SafetyConstitution
 import kotlinx.serialization.Serializable
@@ -43,7 +45,17 @@ private data class AiPostWithOptionalImageJson(
  * - For replies: parent thread (up to 4 posts) + target images (up to settings.maxVisionImagesPerPost) + relationship context
  * Strict pre-publish pipeline:
  *   LLM generation -> OutputSafetyFilter (Stage 1) -> ModerationService (Stage 2 if configured) -> Save to DB -> PostAnalysisService
+ * A candidate that is still safety-flagged after retries is stored
+ * safety-hidden with a flag record + notification (appealable) instead of
+ * being silently discarded; quality-guard discards are not safety flags.
  */
+
+enum class SafetyFlagReactionOutcome { POSTED, DECLINED, FLAGGED, FAILED }
+
+data class SafetyFlagReactionResult(
+    val outcome: SafetyFlagReactionOutcome,
+    val postId: String? = null,
+)
 class AiContentGenerator(
     private val accountDao: AccountDao,
     private val postDao: PostDao,
@@ -56,6 +68,7 @@ class AiContentGenerator(
     private val postAnalysisService: PostAnalysisService,
     private val clock: Clock,
     private val mentionService: MentionService? = null,
+    private val safetyFlagService: SafetyFlagService? = null,
     private val random: Random = Random.Default,
     private val json: Json = Json { ignoreUnknownKeys = true; isLenient = true },
 ) {
@@ -66,16 +79,18 @@ class AiContentGenerator(
         deferredSearchKeyword: String?,
         settings: SolisSettings,
     ): PostEntity? {
+        // Safety-hidden bodies must never enter generation context.
+        val visibleSurroundingPosts = surroundingPosts.filterNot { it.isHiddenBySafety }
         // Fetch extra rows so reposts do not crowd out the resident's own
         // posts; the two are separated before entering the prompt.
         val ownRecent = postDao.getByAuthor(author.id, limit = 12)
         val repostAuthorLabels = originalAuthorLabels(ownRecent)
-        val surroundingAuthorLabels = surroundingPosts.associate { post ->
+        val surroundingAuthorLabels = visibleSurroundingPosts.associate { post ->
             post.id to accountDao.getById(post.authorId)?.displayName
         }
         // Topics already repeated across the immediate context are avoided
         // in new original posts so one subject cannot echo forever.
-        val contextSamples = (ownRecent + surroundingPosts.take(8)).mapNotNull { post ->
+        val contextSamples = (ownRecent + visibleSurroundingPosts.take(8)).mapNotNull { post ->
             postAnalysisDao.getByPostId(post.id)?.let { analysis ->
                 TopicDiversity.TopicSample(
                     topics = runCatching {
@@ -117,9 +132,9 @@ class AiContentGenerator(
                 originalAuthorLabel = { repostAuthorLabels[it.id] },
             )
             if (history.isNotEmpty()) appendLine(history)
-            if (surroundingPosts.isNotEmpty()) {
+            if (visibleSurroundingPosts.isNotEmpty()) {
                 appendLine("\nタイムラインの最近の雰囲気（最大8件。すべて他人の投稿です）:")
-                surroundingPosts.take(8).forEach { post ->
+                visibleSurroundingPosts.take(8).forEach { post ->
                     appendLine(GenerationContext.timelineLine(post, surroundingAuthorLabels[post.id], 90))
                 }
             }
@@ -135,7 +150,7 @@ class AiContentGenerator(
             appendLine("\n上記は雰囲気の参考です。直近投稿の言い回しや定型句を繰り返さず、話題を無理に自分の趣味へ逸らさず、あなたらしい自然な日本語のSNS投稿を1件作成してください。")
         }
 
-        val (safeText, maybeImagePrompt, modelLabel) = generateAndFilterText(
+        val generation = generateAndFilterText(
             role = role,
             author = author,
             systemPrompt = systemPrompt,
@@ -143,10 +158,34 @@ class AiContentGenerator(
             expectJson = wantsImage,
             images = emptyList(),
             settings = settings,
-            recentTexts = ownRecent.map { it.content } + surroundingPosts.take(8).map { it.content },
+            recentTexts = ownRecent.map { it.content } + visibleSurroundingPosts.take(8).map { it.content },
             allowHashtag = stylePlan.allowHashtag,
             avoidTopics = avoidTopics,
-        ) ?: return null
+        )
+        val (safeText, maybeImagePrompt, modelLabel) = when (generation) {
+            is GenerationResult.Accepted -> Triple(
+                generation.text,
+                generation.imagePrompt,
+                generation.modelLabel,
+            )
+            is GenerationResult.Flagged -> {
+                recordFlaggedPost(
+                    post = PostEntity(
+                        id = "post_${UUID.randomUUID()}",
+                        authorId = author.id,
+                        content = generation.text,
+                        analysisStatus = AnalysisStatus.SKIPPED_SAFETY,
+                        isHiddenBySafety = true,
+                        generatedByModelLabel = generation.modelLabel,
+                        createdAt = clock.nowMs(),
+                    ),
+                    author = author,
+                    flagged = generation,
+                )
+                return null
+            }
+            GenerationResult.Failed -> return null
+        }
 
         var imageUri: String? = null
         var isAiImg = false
@@ -181,6 +220,7 @@ class AiContentGenerator(
         settings: SolisSettings,
         isMentionReaction: Boolean = false,
     ): PostEntity? {
+        if (targetPost.isHiddenBySafety) return null
         val targetAuthor = accountDao.getById(targetPost.authorId) ?: return null
         val targetAnalysis = postAnalysisDao.getByPostId(targetPost.id)
         val existingByAuthor = postDao.countRepliesByAuthorToPost(targetPost.id, author.id)
@@ -256,7 +296,7 @@ class AiContentGenerator(
             appendLine("\n最後の投稿の内容に直接反応する自然な返信を1件作成してください。自分の直近投稿と同じ言い回しは繰り返さないでください。")
         }
 
-        val (safeText, _, modelLabel) = generateAndFilterText(
+        val generation = generateAndFilterText(
             role = role,
             author = author,
             systemPrompt = systemPrompt,
@@ -267,7 +307,30 @@ class AiContentGenerator(
             recentTexts = ownRecent.map { it.content },
             parentText = targetPost.content,
             allowHashtag = stylePlan.allowHashtag,
-        ) ?: return null
+        )
+        val (safeText, modelLabel) = when (generation) {
+            is GenerationResult.Accepted -> generation.text to generation.modelLabel
+            is GenerationResult.Flagged -> {
+                recordFlaggedPost(
+                    post = PostEntity(
+                        id = "post_${UUID.randomUUID()}",
+                        authorId = author.id,
+                        content = generation.text,
+                        replyToPostId = targetPost.id,
+                        rootThreadPostId = targetPost.rootThreadPostId ?: targetPost.id,
+                        threadDepth = targetPost.threadDepth + 1,
+                        analysisStatus = AnalysisStatus.SKIPPED_SAFETY,
+                        isHiddenBySafety = true,
+                        generatedByModelLabel = generation.modelLabel,
+                        createdAt = clock.nowMs(),
+                    ),
+                    author = author,
+                    flagged = generation,
+                )
+                return null
+            }
+            GenerationResult.Failed -> return null
+        }
 
         val rootId = targetPost.rootThreadPostId ?: targetPost.id
         val reply = PostEntity(
@@ -289,8 +352,139 @@ class AiContentGenerator(
     }
 
     /**
+     * Optional resident reaction to a safety-flag event. Only flag metadata
+     * (flagged author, category, source, status) enters the prompt — never
+     * the hidden post body. Whether and how the resident reacts is left to
+     * the model/persona: it may post about it in its own voice or decline
+     * with `NO_POST`. No wording is prescribed.
+     */
+    suspend fun generateSafetyFlagReaction(
+        author: AccountEntity,
+        flaggedAuthor: AccountEntity,
+        flag: SafetyFlagEntity,
+        settings: SolisSettings,
+    ): SafetyFlagReactionResult {
+        val role = if (author.archetypeCategory.startsWith("SPICE_")) {
+            ModelRole.POST_GENERATION_SPICE
+        } else {
+            ModelRole.POST_GENERATION_GENERAL
+        }
+        val stylePlan = PostStylePlanner.plan(
+            author.id,
+            author.archetypeCategory,
+            isReply = false,
+            random = random,
+        )
+        val ownRecent = postDao.getByAuthor(author.id, limit = 12)
+        val systemPrompt = buildString {
+            appendLine(SafetyConstitution.CORE_SYSTEM_CONSTITUTION)
+            appendLine("あなたのペルソナ情報: ${author.personaJson}")
+            appendLine(stylePlan.promptFragment())
+            appendLine("出力は日本語のSNS投稿本文のみ、または投稿しない場合は NO_POST のみ。説明や引用符は不要。")
+        }
+        val relation = if (flaggedAuthor.id == author.id) {
+            "あなた自身の投稿"
+        } else {
+            "${flaggedAuthor.displayName} (@${flaggedAuthor.handle}) の投稿"
+        }
+        val userPrompt = buildString {
+            appendLine("出来事: $relation に安全フラグが付き、非表示になりました。")
+            appendLine("フラグのカテゴリ: ${flag.category} / 判定経路: ${flag.source} / 状態: ${flag.status}")
+            appendLine("非表示投稿の本文はあなたには見えていません。本文の内容を推測したり、見たふりをしたりしないでください。")
+            appendLine("この出来事について投稿するかどうか、するならどう言うかは、あなたの性格次第です。気にしない性格なら NO_POST とだけ出力してください。")
+        }
+        return when (
+            val generation = generateAndFilterText(
+                role = role,
+                author = author,
+                systemPrompt = systemPrompt,
+                userPrompt = userPrompt,
+                expectJson = false,
+                images = emptyList(),
+                settings = settings,
+                recentTexts = ownRecent.map { it.content },
+                allowHashtag = stylePlan.allowHashtag,
+                allowNoPost = true,
+            )
+        ) {
+            is GenerationResult.Accepted -> {
+                if (generation.text.isBlank()) {
+                    SafetyFlagReactionResult(SafetyFlagReactionOutcome.DECLINED)
+                } else {
+                    val post = PostEntity(
+                        id = "post_${UUID.randomUUID()}",
+                        authorId = author.id,
+                        content = generation.text,
+                        analysisStatus = AnalysisStatus.PENDING,
+                        generatedByModelLabel = generation.modelLabel,
+                        createdAt = clock.nowMs(),
+                    )
+                    postDao.upsert(post)
+                    mentionService?.recordMentions(post, author, settings.snsOsNotificationsEnabled)
+                    postAnalysisService.analyzePost(post, settings)
+                    SafetyFlagReactionResult(SafetyFlagReactionOutcome.POSTED, post.id)
+                }
+            }
+            is GenerationResult.Flagged -> {
+                val post = PostEntity(
+                    id = "post_${UUID.randomUUID()}",
+                    authorId = author.id,
+                    content = generation.text,
+                    analysisStatus = AnalysisStatus.SKIPPED_SAFETY,
+                    isHiddenBySafety = true,
+                    generatedByModelLabel = generation.modelLabel,
+                    createdAt = clock.nowMs(),
+                )
+                // A flagged reaction does not itself queue another reaction.
+                recordFlaggedPost(post, author, generation, reactionEligible = false)
+                SafetyFlagReactionResult(SafetyFlagReactionOutcome.FLAGGED, post.id)
+            }
+            GenerationResult.Failed ->
+                SafetyFlagReactionResult(SafetyFlagReactionOutcome.FAILED)
+        }
+    }
+
+    private suspend fun recordFlaggedPost(
+        post: PostEntity,
+        author: AccountEntity,
+        flagged: GenerationResult.Flagged,
+        reactionEligible: Boolean = true,
+    ) {
+        postDao.upsert(post)
+        safetyFlagService?.recordFlag(
+            post = post,
+            author = author,
+            category = flagged.category,
+            reason = flagged.reason,
+            source = flagged.source,
+            reactionEligible = reactionEligible,
+        )
+    }
+
+    private sealed interface GenerationResult {
+        data class Accepted(
+            val text: String,
+            val imagePrompt: String?,
+            val modelLabel: String,
+        ) : GenerationResult
+
+        data class Flagged(
+            val text: String,
+            val category: String,
+            val reason: String,
+            val source: String,
+            val modelLabel: String,
+        ) : GenerationResult
+
+        data object Failed : GenerationResult
+    }
+
+    /**
      * Generates text and executes synchronous pre-publish filtering (Stage 1 local + Stage 2 Moderation API).
-     * Retries at most once with a safer phrasing if rejected; discards completely if still rejected.
+     * Retries with a safer phrasing if rejected. If the final candidate is
+     * still safety-flagged it is returned as [GenerationResult.Flagged] so the
+     * caller can store it safety-hidden with a flag record; quality-guard
+     * discards never become safety flags.
      */
     private suspend fun generateAndFilterText(
         role: String,
@@ -304,8 +498,10 @@ class AiContentGenerator(
         parentText: String? = null,
         allowHashtag: Boolean = false,
         avoidTopics: List<String> = emptyList(),
-    ): Triple<String, String?, String>? {
+        allowNoPost: Boolean = false,
+    ): GenerationResult {
         var extraNote = ""
+        var lastSafetyFlagged: GenerationResult.Flagged? = null
         repeat(3) { attempt ->
             val routed = runCatching {
                 router.completeForRole(
@@ -325,7 +521,7 @@ class AiContentGenerator(
                     requiredArchetype = author.archetypeCategory,
                     requireVision = false, // gracefully works even if assigned model is non-vision (uses caption)
                 )
-            }.getOrNull() ?: return null
+            }.getOrNull() ?: return lastSafetyFlagged ?: GenerationResult.Failed
 
             val rawText = routed.response.text.trim()
             val (candidateContent, imagePrompt) = if (expectJson) {
@@ -343,6 +539,10 @@ class AiContentGenerator(
                 rawText.removeSurrounding("\"") to null
             }
 
+            if (allowNoPost && candidateContent.trim() == "NO_POST") {
+                return GenerationResult.Accepted("", null, routed.label)
+            }
+
             // Stage 0: Generated-text quality guard (refusals, meta, preaching
             // templates, hashtag spam, parent/recent echoes) BEFORE saving.
             val qualityCheck = GeneratedTextGuard.inspect(
@@ -358,6 +558,8 @@ class AiContentGenerator(
                         id = UUID.randomUUID().toString(),
                         dateKey = clock.todayDateKey(),
                         providerId = routed.provider.id,
+                        providerType = routed.provider.providerType,
+                        providerName = routed.provider.displayName,
                         modelId = routed.model.modelId,
                         purpose = "PRE_PUBLISH_TOPIC_SATURATION_BLOCK",
                         success = false,
@@ -365,6 +567,7 @@ class AiContentGenerator(
                         createdAt = clock.nowMs(),
                     ),
                 )
+                lastSafetyFlagged = null
                 extraNote = "\n※前回の案は直近で繰り返されている話題（$saturatedHit）だったため破棄されました。その話題には触れず、まったく別の話題で書き直してください。"
             } else if (!qualityCheck.accepted) {
                 apiUsageDao.insert(
@@ -372,6 +575,8 @@ class AiContentGenerator(
                         id = UUID.randomUUID().toString(),
                         dateKey = clock.todayDateKey(),
                         providerId = routed.provider.id,
+                        providerType = routed.provider.providerType,
+                        providerName = routed.provider.displayName,
                         modelId = routed.model.modelId,
                         purpose = "PRE_PUBLISH_QUALITY_BLOCK:${qualityCheck.reason}",
                         success = false,
@@ -379,27 +584,58 @@ class AiContentGenerator(
                         createdAt = clock.nowMs(),
                     ),
                 )
+                lastSafetyFlagged = null
                 extraNote = "\n※前回の案は破棄されました（理由: ${qualityCheck.reason}）。拒否文・謝罪文・メタ発言・説教・まとめは出さず、親投稿や直近投稿と似ていない、定型句のない別の言い回しで書き直してください。ハッシュタグは付けないでください。"
             } else {
-            // Stage 1: Local OutputSafetyFilter BEFORE saving to DB
-            val localCheck = OutputSafetyFilter.inspectPostText(candidateContent)
-            // Stage 2: Moderation API (if configured) BEFORE saving to DB
-            val modCheck = if (localCheck.allowed) {
-                router.moderateIfConfigured(candidateContent)
-            } else {
-                null
-            }
+            // Stage 1+2: shared pre-publish safety check BEFORE saving as a
+            // visible post (same check as human/MCP posts).
+            val safetyCheck = safetyFlagService?.check(candidateContent)
+                ?: run {
+                    val local = OutputSafetyFilter.inspectPostText(candidateContent)
+                    if (!local.allowed) {
+                        com.solis.sns.domain.safety.SafetyFlagCheck(
+                            allowed = false,
+                            category = local.category ?: "LOCAL_FILTER",
+                            reason = local.reason ?: "ローカル安全フィルタで検出",
+                            source = com.solis.sns.data.local.entity.SafetyFlagSource.LOCAL_FILTER,
+                        )
+                    } else {
+                        val mod = router.moderateIfConfigured(candidateContent)
+                        if (!mod.allowed) {
+                            com.solis.sns.domain.safety.SafetyFlagCheck(
+                                allowed = false,
+                                category = mod.flaggedCategories.firstOrNull()?.uppercase()
+                                    ?: "MODERATION",
+                                reason = mod.reason ?: "モデレーションで検出",
+                                source = com.solis.sns.data.local.entity.SafetyFlagSource.MODERATION,
+                            )
+                        } else {
+                            com.solis.sns.domain.safety.SafetyFlagCheck(allowed = true)
+                        }
+                    }
+                }
 
-            if (localCheck.allowed && (modCheck == null || modCheck.allowed)) {
-                return Triple(candidateContent, imagePrompt, routed.label)
+            if (safetyCheck.allowed) {
+                return GenerationResult.Accepted(candidateContent, imagePrompt, routed.label)
             }
+            lastSafetyFlagged = GenerationResult.Flagged(
+                text = candidateContent,
+                category = safetyCheck.category ?: "MODERATION",
+                reason = safetyCheck.reason ?: "安全検査で検出",
+                source = safetyCheck.source
+                    ?: com.solis.sns.data.local.entity.SafetyFlagSource.MODERATION,
+                modelLabel = routed.label,
+            )
 
-            // Record safety block without saving rejected text to posts table
+            // Record the blocked attempt; only the final flagged candidate
+            // is stored safety-hidden with a flag record by the caller.
             apiUsageDao.insert(
                 ApiUsageLogEntity(
                     id = UUID.randomUUID().toString(),
                     dateKey = clock.todayDateKey(),
                     providerId = routed.provider.id,
+                    providerType = routed.provider.providerType,
+                    providerName = routed.provider.displayName,
                     modelId = routed.model.modelId,
                     purpose = "PRE_PUBLISH_SAFETY_BLOCK",
                     success = false,
@@ -410,7 +646,7 @@ class AiContentGenerator(
             extraNote = "\n※前回の案は安全基準に抵触したため破棄されました。より穏やかで規約に沿った別の表現で書き直してください。"
             }
         }
-        return null
+        return lastSafetyFlagged ?: GenerationResult.Failed
     }
 
     /**
@@ -430,6 +666,9 @@ class AiContentGenerator(
         var current = post
         while (chain.size < maxDepth && current.replyToPostId != null) {
             val parent = postDao.getById(current.replyToPostId!!) ?: break
+            // A safety-hidden ancestor truncates the chain: its body must
+            // never be sent as generation context.
+            if (parent.isHiddenBySafety) break
             chain.add(parent)
             current = parent
         }

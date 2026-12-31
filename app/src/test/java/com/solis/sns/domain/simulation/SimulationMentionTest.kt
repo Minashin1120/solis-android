@@ -11,6 +11,7 @@ import com.solis.sns.data.llm.provider.AnthropicProvider
 import com.solis.sns.data.llm.provider.GeminiProvider
 import com.solis.sns.data.llm.provider.ModerationService
 import com.solis.sns.data.llm.provider.OpenAiCompatibleProvider
+import com.solis.sns.data.llm.provider.IdeogramProvider
 import com.solis.sns.data.llm.provider.XaiGrokProvider
 import com.solis.sns.data.local.SolisDatabase
 import com.solis.sns.data.local.entity.AccountEntity
@@ -93,6 +94,7 @@ class SimulationMentionTest {
             geminiProvider = GeminiProvider(http),
             anthropicProvider = AnthropicProvider(http),
             xaiGrokProvider = XaiGrokProvider(http),
+            ideogramProvider = IdeogramProvider(http),
             openAiCompatibleProvider = OpenAiCompatibleProvider(http),
             moderationService = ModerationService(http),
         )

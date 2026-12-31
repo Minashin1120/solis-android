@@ -56,6 +56,15 @@ class ThreadChainTest {
     }
 
     @Test
+    fun `safety-hidden target is not revealed`() {
+        val posts = listOf(
+            post("root"),
+            post("hidden", replyTo = "root", hidden = true),
+        ).associateBy { it.id }
+        assertTrue(ThreadChain.ancestorChain(posts, "hidden").isEmpty())
+    }
+
+    @Test
     fun `reply cycle terminates`() {
         val posts = listOf(
             post("a", replyTo = "b"),

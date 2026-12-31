@@ -54,6 +54,16 @@ object ProviderSafetyPolicy {
             }
         }
 
+        // Ideogram keys must only ever go to the official API host.
+        if (providerType == ProviderType.IDEOGRAM && host != "api.ideogram.ai" &&
+            host != "127.0.0.1" && host != "localhost" && host != "10.0.2.2"
+        ) {
+            return EndpointValidationResult(
+                isValid = false,
+                errorMessage = "Ideogramのエンドポイントは公式API (https://api.ideogram.ai/v2) のみ利用できます。",
+            )
+        }
+
         val isLoopback = host == "127.0.0.1" || host == "localhost" || host == "10.0.2.2" || host == "::1"
         if (scheme != "https" && !(scheme == "http" && isLoopback)) {
             return EndpointValidationResult(

@@ -409,7 +409,7 @@ class LlmProviderTest {
                 temperature = 0.3,
                 expectJson = true,
                 cacheStablePrefix = true,
-                reasoningEffort = "low",
+                effort = LlmEffort.LOW,
             ),
         )
         val body = server.takeRequest().body.readUtf8()

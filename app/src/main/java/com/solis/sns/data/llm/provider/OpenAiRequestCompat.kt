@@ -17,6 +17,10 @@ import com.solis.sns.data.llm.ProviderType
  * - DeepSeek / Z.AI GLM: official parameter is `max_tokens`; `temperature`
  *   is accepted (DeepSeek: no effect in thinking mode). Z.AI
  *   `response_format` is only supported on GLM-5.3/5.4-series models.
+ * - Reasoning effort parameters are provider-specific (see
+ *   [com.solis.sns.data.llm.ReasoningEffortMapper]); a 400 naming
+ *   `reasoning_effort` / `reasoning` / `thinking` drops all effort
+ *   parameters and retries, so an unsupported model never hard-fails.
  * - OpenRouter: both `max_tokens` and `max_completion_tokens` are documented
  *   with the same semantics; parameters are forwarded to the upstream
  *   provider, so OpenAI reasoning models behind OpenRouter get the same
@@ -113,7 +117,9 @@ object OpenAiRequestCompat {
                 current.copy(includeTemperature = false)
             body.contains("response_format") && current.includeResponseFormat ->
                 current.copy(includeResponseFormat = false)
-            body.contains("reasoning_effort") && current.includeReasoningEffort ->
+            (body.contains("reasoning_effort") || body.contains("\"reasoning\"") ||
+                body.contains("reasoning.effort") || body.contains("thinking")) &&
+                current.includeReasoningEffort ->
                 current.copy(includeReasoningEffort = false)
             (body.contains("prompt_cache") || body.contains("cache_control")) &&
                 current.includePromptCacheBreakpoint ->

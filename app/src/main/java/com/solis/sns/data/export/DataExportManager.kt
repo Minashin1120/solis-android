@@ -16,6 +16,7 @@ import com.solis.sns.data.local.entity.NotificationEntity
 import com.solis.sns.data.local.entity.NotInterestedPostEntity
 import com.solis.sns.data.local.entity.PostAnalysisEntity
 import com.solis.sns.data.local.entity.PostEntity
+import com.solis.sns.data.local.entity.SafetyFlagEntity
 import com.solis.sns.data.local.entity.SearchHistoryEntity
 import com.solis.sns.data.local.entity.SettingsChatMessageEntity
 import com.solis.sns.data.local.entity.UserAuthorAffinityEntity
@@ -65,6 +66,8 @@ data class SolisExportPayload(
     /** Explicit not-interested marks; absent in older backups. */
     val notInterestedPosts: List<NotInterestedPostEntity> = emptyList(),
     val settingsChatMessages: List<SettingsChatMessageEntity> = emptyList(),
+    /** Safety-flag records; absent in older backups. Metadata only, no secrets. */
+    val safetyFlags: List<SafetyFlagEntity> = emptyList(),
     val searchHistory: List<SearchHistoryEntity>,
     val roleAssignments: List<ModelRoleAssignmentEntity>,
     val apiUsageLogs: List<ApiUsageLogEntity>,
@@ -121,6 +124,7 @@ class DataExportManager(
             mentions = db.mentionDao().getAll(),
             notInterestedPosts = db.algorithmDao().getAllNotInterestedPosts(),
             settingsChatMessages = db.settingsChatDao().getAll(),
+            safetyFlags = db.safetyFlagDao().getAll(),
             searchHistory = db.searchHistoryDao().getAll(),
             roleAssignments = db.llmConfigDao().getAllRoleAssignments(),
             apiUsageLogs = db.apiUsageDao().getAll(),
@@ -143,6 +147,7 @@ class DataExportManager(
             writeZipText(zos, "data/posts.json", json.encodeToString(payload.posts))
             writeZipText(zos, "data/post_analyses.json", json.encodeToString(payload.postAnalyses))
             writeZipText(zos, "data/search_history.json", json.encodeToString(payload.searchHistory))
+            writeZipText(zos, "data/safety_flags.json", json.encodeToString(payload.safetyFlags))
 
             val mediaDir = mediaStorage.getMediaDir()
             for (fileName in payload.manifest.mediaFiles) {
@@ -238,6 +243,7 @@ class DataExportManager(
         db.withTransaction {
             when (mode) {
                 ImportMode.REPLACE_ALL -> {
+                    db.safetyFlagDao().deleteAll()
                     db.postDao().deleteAll()
                     db.postAnalysisDao().deleteAll()
                     db.engagementDao().deleteAllFollows()
@@ -287,6 +293,7 @@ class DataExportManager(
                     db.engagementDao().insertLikes(payload.likes)
                     db.engagementDao().insertBookmarks(payload.bookmarks)
                     db.engagementDao().insertNotifications(payload.notifications)
+                    db.safetyFlagDao().insertAllIgnore(payload.safetyFlags)
                     db.mentionDao().insertAllIgnore(payload.mentions)
                     db.algorithmDao().insertNotInterestedPosts(payload.notInterestedPosts)
                     db.settingsChatDao().insertAll(payload.settingsChatMessages)
@@ -358,6 +365,18 @@ class DataExportManager(
                                 actorAccountId = authorIdRemap[n.actorAccountId] ?: n.actorAccountId,
                                 recipientAccountId = n.recipientAccountId?.let { authorIdRemap[it] ?: it },
                             )
+                        },
+                    )
+                    val mergedPostIds = existingPostIds + payload.posts.map { it.id }
+                    db.safetyFlagDao().insertAllIgnore(
+                        payload.safetyFlags.mapNotNull { flag ->
+                            val authorId = authorIdRemap[flag.authorAccountId]
+                                ?: flag.authorAccountId
+                            if (flag.postId in mergedPostIds && authorId in existingIds) {
+                                flag.copy(authorAccountId = authorId)
+                            } else {
+                                null
+                            }
                         },
                     )
                     db.mentionDao().insertAllIgnore(

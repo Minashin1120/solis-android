@@ -32,17 +32,29 @@ import com.solis.sns.data.local.prefs.SolisSettings
 import com.solis.sns.domain.algorithm.InteractionEventType
 import com.solis.sns.domain.algorithm.InteractionSnapshot
 import com.solis.sns.domain.algorithm.ScoredPost
+import com.solis.sns.data.llm.LlmImageInput
 import com.solis.sns.domain.safety.OutputSafetyFilter
+import com.solis.sns.domain.safety.SafetyBlockHistory
+import com.solis.sns.domain.safety.SafetyAppealOutcomeType
 import com.solis.sns.domain.safety.ProviderSafetyPolicy
 import com.solis.sns.domain.settings.SettingDanger
 import com.solis.sns.domain.settings.SettingValue
+import com.solis.sns.domain.analytics.ApiLimitStatus
+import com.solis.sns.domain.analytics.ApiLimitStatusBuilder
+import com.solis.sns.domain.analytics.ApiUsageAnalytics
+import com.solis.sns.data.local.entity.ApiUsageLogEntity
+import com.solis.sns.domain.algorithm.SelfImprovementResult
 import com.solis.sns.domain.settings.SettingsChangeProposal
+import com.solis.sns.domain.settings.SettingsChatActionProposal
+import com.solis.sns.domain.settings.SettingsChatActionType
+import com.solis.sns.domain.settings.SettingsChatPending
 import com.solis.sns.domain.settings.SettingsChangeValidator
 import com.solis.sns.domain.settings.SettingsChatProtocol
 import com.solis.sns.domain.settings.SettingsDocument
 import com.solis.sns.domain.settings.SettingsInputSanitizer
 import com.solis.sns.domain.settings.SettingsRegistry
 import com.solis.sns.domain.settings.ValidatedChange
+import com.solis.sns.domain.simulation.InstantResponderPolicy
 import com.solis.sns.domain.simulation.SimulationWorker
 import com.solis.sns.domain.update.AppUpdateAutoCheckGate
 import com.solis.sns.domain.update.AppVersion
@@ -99,6 +111,13 @@ class SolisViewModel(
     val bookmarks = db.engagementDao().observeAllBookmarks()
         .stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
 
+    /** Safety flags for every author kind, for the notifications tab appeal UI. */
+    val safetyFlags = db.safetyFlagDao().observeAll()
+        .stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
+
+    private val _appealingFlagIds = MutableStateFlow<Set<String>>(emptySet())
+    val appealingFlagIds: StateFlow<Set<String>> = _appealingFlagIds.asStateFlow()
+
     /** Owner-visible notifications only (external-agent mention rows are filtered out in SQL). */
     @OptIn(ExperimentalCoroutinesApi::class)
     val ownerNotifications: StateFlow<List<NotificationEntity>> =
@@ -147,8 +166,23 @@ class SolisViewModel(
     private val longDwellRecordedPostIds = mutableSetOf<String>()
     private val shortDwellRecordedPostIds = mutableSetOf<String>()
 
-    val apiUsageLogs = db.apiUsageDao().observeRecent()
+    val apiUsageLogs = db.apiUsageDao().observeAll()
         .stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
+
+    /** Current daily/provider budget-limit state for analytics and provider screens. */
+    fun currentApiLimitStatus(
+        logs: List<ApiUsageLogEntity>,
+        providers: List<LlmProviderEntity>,
+        settings: SolisSettings,
+    ): ApiLimitStatus = ApiLimitStatusBuilder.build(
+        logs = logs,
+        providers = providers,
+        todayDateKey = container.clock.todayDateKey(),
+        nowEpochMs = container.clock.nowMs(),
+        dailyCallLimit = settings.dailyApiCallLimit,
+        settingsChatBudgetSeparated = settings.settingsChatBudgetSeparated,
+        settingsChatDailyCallLimit = settings.settingsChatDailyCallLimit,
+    )
 
     val settingsChatMessages = db.settingsChatDao().observeAll()
         .stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
@@ -325,9 +359,29 @@ class SolisViewModel(
                 // values, then the append-only conversation history. Provider
                 // prefix caches can therefore reuse the fixed part; see
                 // SettingsDocument.
+                // Cost aggregates (no API keys / prompts) so the assistant can
+                // answer fee questions from recorded data instead of guessing.
+                val usageLogs = db.apiUsageDao().getAll()
+                val allProviders = db.llmConfigDao().getAllProviders()
+                val costSummary = ApiUsageAnalytics.summaryTextForAssistant(
+                    result = ApiUsageAnalytics.aggregate(
+                        logs = usageLogs,
+                        providerNames = allProviders.associate { it.id to it.displayName },
+                    ),
+                    todayDateKey = container.clock.todayDateKey(),
+                    limitStatus = currentApiLimitStatus(usageLogs, allProviders, current),
+                )
+                // Moderation aggregates only (counts by status/category/
+                // source): never a flagged post body, reason, or author.
+                val moderationSummary = SafetyBlockHistory.assistantSummary(
+                    flags = db.safetyFlagDao().getAll(),
+                    usageLogs = usageLogs,
+                )
                 val messages = buildList {
                     add(LlmMessage(role = "system", text = SettingsDocument.buildSystemPrompt()))
                     add(LlmMessage(role = "user", text = SettingsDocument.buildCurrentValues(current)))
+                    add(LlmMessage(role = "user", text = costSummary))
+                    add(LlmMessage(role = "user", text = moderationSummary))
                     history.forEach { m ->
                         val role = if (m.role == "user") "user" else "assistant"
                         add(LlmMessage(role = role, text = SettingsInputSanitizer.redact(m.text)))
@@ -341,7 +395,8 @@ class SolisViewModel(
                     temperature = 0.3,
                     expectJson = true,
                     cacheStablePrefix = true,
-                    reasoningEffort = "low",
+                    // Effort is resolved by the router from the user's
+                    // global / settings-assistant effort setting.
                 )
                 val result = container.llmRouter.completeForSettingsChat(
                     modelConfigId = modelConfigId,
@@ -359,21 +414,33 @@ class SolisViewModel(
                 val pendingProposals = valid
                     .map { SettingsChatProtocol.proposalOf(it.descriptor.key, it.newValue) }
                     .distinctBy { it.key }
+                val (validActions, rejectedActions) =
+                    SettingsChatProtocol.validateActions(reply.actions)
                 val baseMessage = SettingsInputSanitizer.redact(
                     reply.message.ifBlank {
-                        if (pendingProposals.isNotEmpty()) "設定変更を提案します。" else "了解しました。"
+                        when {
+                            validActions.isNotEmpty() -> "アクションを実行します。確認カードで適用してください。"
+                            pendingProposals.isNotEmpty() -> "設定変更を提案します。"
+                            else -> "了解しました。"
+                        }
                     },
                 )
-                val rejectedNote = if (rejected.isNotEmpty()) {
-                    "\n\n検証できなかった変更:\n" + rejected.joinToString("\n") { "- ${it.key}: ${it.reason}" }
-                } else {
-                    ""
+                val rejectedNote = buildString {
+                    if (rejected.isNotEmpty()) {
+                        append("\n\n検証できなかった変更:\n")
+                        append(rejected.joinToString("\n") { "- ${it.key}: ${it.reason}" })
+                    }
+                    if (rejectedActions.isNotEmpty()) {
+                        append("\n\n実行できないアクション:\n")
+                        append(rejectedActions.joinToString("\n") { "- $it" })
+                    }
                 }
                 insertAssistantChatMessage(
                     chatDao = chatDao,
                     text = baseMessage + rejectedNote,
                     modelLabel = result.label,
                     pendingChanges = pendingProposals,
+                    pendingActions = validActions,
                     afterMs = now,
                 )
             } catch (e: Exception) {
@@ -398,6 +465,7 @@ class SolisViewModel(
         modelLabel: String?,
         pendingChanges: List<SettingsChangeProposal>,
         afterMs: Long,
+        pendingActions: List<SettingsChatActionProposal> = emptyList(),
     ) {
         val latest = chatDao.getLatest(1).lastOrNull()?.createdAt ?: 0L
         val createdAt = maxOf(container.clock.nowMs(), afterMs + 1L, latest + 1L)
@@ -407,8 +475,10 @@ class SolisViewModel(
                 role = "assistant",
                 text = text,
                 modelLabel = modelLabel,
-                pendingChangesJson = if (pendingChanges.isNotEmpty()) {
-                    SettingsChatProtocol.encodeProposals(pendingChanges)
+                pendingChangesJson = if (pendingChanges.isNotEmpty() || pendingActions.isNotEmpty()) {
+                    SettingsChatProtocol.encodePending(
+                        SettingsChatPending(changes = pendingChanges, actions = pendingActions),
+                    )
                 } else {
                     null
                 },
@@ -421,8 +491,10 @@ class SolisViewModel(
         viewModelScope.launch(Dispatchers.IO) {
             val chatDao = db.settingsChatDao()
             val message = chatDao.getById(messageId) ?: return@launch
-            val proposals = SettingsChatProtocol.decodeProposals(message.pendingChangesJson)
-            if (proposals.isEmpty()) return@launch
+            val pending = SettingsChatProtocol.decodePending(message.pendingChangesJson)
+            val proposals = pending.changes
+            val (actions, _) = SettingsChatProtocol.validateActions(pending.actions)
+            if (proposals.isEmpty() && actions.isEmpty()) return@launch
             val current = container.preferences.current()
             val validated = SettingsChangeValidator.validateAll(
                 proposals = proposals,
@@ -443,6 +515,35 @@ class SolisViewModel(
                 applySettingsSideEffects(current, next)
             }
             chatDao.insert(message.copy(pendingChangesJson = null))
+            // Actions run only after this explicit user confirmation, with
+            // the settings as they stand after any confirmed changes above.
+            // The engine itself enforces its gates (minimum signals etc.) and
+            // reports why it skipped; settings are never adjusted to force it.
+            val actionResults = actions.map { action ->
+                when (action.type) {
+                    SettingsChatActionType.RUN_SELF_IMPROVEMENT -> {
+                        val settingsNow = container.preferences.current()
+                        when (val r = container.selfImprovementEngine
+                            .optimizeWithReport(settingsNow, force = true)) {
+                            is SelfImprovementResult.Applied -> buildString {
+                                appendLine("自己改善を実行しました（v${r.version}、行動ログ${r.signalCount}件）。")
+                                appendLine("診断: ${r.rationale}")
+                                if (r.weightChanges.isNotEmpty()) {
+                                    appendLine("重みの主な変化:")
+                                    r.weightChanges.forEach { appendLine("- $it") }
+                                } else {
+                                    appendLine("重みに目立った変化はありませんでした。")
+                                }
+                            }.trim()
+                            is SelfImprovementResult.Skipped ->
+                                "自己改善は実行しませんでした: ${r.reason}"
+                            is SelfImprovementResult.Failed ->
+                                "自己改善に失敗しました: ${r.reason}"
+                        }
+                    }
+                    else -> "実行できないアクションです: ${action.type}"
+                }
+            }
             val resultText = buildString {
                 if (valid.isNotEmpty()) {
                     appendLine("設定を適用しました:")
@@ -458,6 +559,10 @@ class SolisViewModel(
                     if (isNotEmpty()) appendLine()
                     appendLine("適用できなかった項目:")
                     rejected.forEach { appendLine("- ${it.key}: ${it.reason}") }
+                }
+                actionResults.forEach { actionText ->
+                    if (isNotEmpty()) appendLine()
+                    appendLine(actionText)
                 }
                 if (isEmpty()) append("適用できる変更がありませんでした。")
             }.trim()
@@ -479,7 +584,7 @@ class SolisViewModel(
             chatDao.insert(message.copy(pendingChangesJson = null))
             insertAssistantChatMessage(
                 chatDao = chatDao,
-                text = "変更案を破棄しました（設定は変更されていません）。",
+                text = "変更案・アクションを破棄しました（設定は変更されていません）。",
                 modelLabel = null,
                 pendingChanges = emptyList(),
                 afterMs = message.createdAt,
@@ -555,6 +660,22 @@ class SolisViewModel(
             }
             val now = container.clock.nowMs()
             val parent = replyToPostId?.let { db.postDao().getById(it) }
+            if (replyToPostId != null && (parent == null || parent.isHiddenBySafety)) {
+                showMessage("返信先の投稿が見つかりません")
+                withContext(Dispatchers.Main) { onDone() }
+                return@launch
+            }
+            val currentSettings = container.preferences.current()
+            // The human owner goes through the same pre-publish safety check
+            // as AI/MCP posts. A flagged post is stored safety-hidden with a
+            // flag notification (appealable), never silently dropped, and no
+            // mentions/reply counts/analysis are applied while it is hidden.
+            val imageInputs = savedPaths.take(currentSettings.maxVisionImagesPerPost.coerceIn(1, 4))
+                .mapNotNull { path ->
+                    container.mediaStorage.prepareForVisionBase64(path, maxDimension = 1024)
+                        ?.let { (mime, b64) -> LlmImageInput(mime, b64) }
+                }
+            val safetyCheck = container.safetyFlagService.check(trimmed, imageInputs)
             val post = PostEntity(
                 id = "human_post_${UUID.randomUUID()}",
                 authorId = owner.id,
@@ -564,11 +685,27 @@ class SolisViewModel(
                 replyToPostId = parent?.id,
                 rootThreadPostId = parent?.let { it.rootThreadPostId ?: it.id },
                 threadDepth = parent?.let { it.threadDepth + 1 } ?: 0,
-                analysisStatus = AnalysisStatus.PENDING,
+                analysisStatus = if (safetyCheck.allowed) {
+                    AnalysisStatus.PENDING
+                } else {
+                    AnalysisStatus.SKIPPED_SAFETY
+                },
+                isHiddenBySafety = !safetyCheck.allowed,
                 createdAt = now,
             )
             db.postDao().upsert(post)
-            val currentSettings = container.preferences.current()
+            if (!safetyCheck.allowed) {
+                container.safetyFlagService.recordFlag(
+                    post = post,
+                    author = owner,
+                    category = safetyCheck.category ?: "MODERATION",
+                    reason = safetyCheck.reason ?: "安全検査で検出",
+                    source = safetyCheck.source ?: "MODERATION",
+                )
+                showMessage("安全フラグが付き、投稿は非表示になりました。通知画面から異議申し立てできます")
+                withContext(Dispatchers.Main) { onDone() }
+                return@launch
+            }
             val mentioned = container.mentionService.recordMentions(
                 post, owner, currentSettings.snsOsNotificationsEnabled,
             )
@@ -583,6 +720,26 @@ class SolisViewModel(
             }
             withContext(Dispatchers.Main) { onDone() }
 
+            // Instant responders (rare fixed trait, active hours only) may
+            // reply within roughly ten seconds. Scheduled before analysis
+            // so analysis latency does not eat the window; the engine
+            // enforces trait, active hours, cap, cooldown, budget, safety.
+            launch {
+                delay(InstantResponderPolicy.MIN_DELAY_MS)
+                runCatching {
+                    container.simulationEngine.processInstantOwnerPostReaction(
+                        postId = post.id,
+                        settings = container.preferences.current(),
+                    )
+                }
+                runCatching {
+                    container.simulationEngine.processPendingMentions(
+                        settings = container.preferences.current(),
+                        forceDue = true,
+                        instantOnly = true,
+                    )
+                }
+            }
             // Analyze asynchronously in background (never blocks posting)
             runCatching { container.postAnalysisService.analyzePost(post, currentSettings) }
             // Mentions are priority events: short delay, then high-probability AI reply
@@ -652,8 +809,12 @@ class SolisViewModel(
     }
 
     fun repostAsHuman(post: PostEntity) {
+        if (post.isHiddenBySafety) return
         viewModelScope.launch(Dispatchers.IO) {
             val owner = db.accountDao().getHumanOwner() ?: return@launch
+            // Re-check: the post may have been flagged after it was rendered.
+            val current = db.postDao().getById(post.id)
+            if (current == null || current.isHiddenBySafety) return@launch
             if (db.postDao().countRepostsByAuthor(post.id, owner.id) > 0) {
                 showMessage("すでにリポスト済みです")
                 return@launch
@@ -813,6 +974,36 @@ class SolisViewModel(
         } ?: return
         viewModelScope.launch(Dispatchers.IO) {
             container.interactionTracker.undoNotInterested(snapshot)
+        }
+    }
+
+    /** Appeal a safety flag from the notifications tab (any author kind). */
+    fun appealSafetyFlag(flagId: String) {
+        if (flagId in _appealingFlagIds.value) return
+        _appealingFlagIds.value = _appealingFlagIds.value + flagId
+        viewModelScope.launch(Dispatchers.IO) {
+            try {
+                val settings = container.preferences.current()
+                val result = container.safetyFlagService.appeal(
+                    flagId = flagId,
+                    osNotificationsEnabled = settings.snsOsNotificationsEnabled,
+                )
+                showMessage(result.message)
+                if (result.type == SafetyAppealOutcomeType.OVERTURNED) {
+                    result.post?.let { post ->
+                        if (post.analysisStatus == AnalysisStatus.PENDING) {
+                            runCatching {
+                                container.postAnalysisService.analyzePost(
+                                    post,
+                                    container.preferences.current(),
+                                )
+                            }
+                        }
+                    }
+                }
+            } finally {
+                _appealingFlagIds.value = _appealingFlagIds.value - flagId
+            }
         }
     }
 
@@ -1143,8 +1334,13 @@ class SolisViewModel(
 
     fun runAlgorithmOptimizeNow() {
         viewModelScope.launch(Dispatchers.IO) {
-            val created = container.selfImprovementEngine.maybeOptimize(container.preferences.current(), force = true)
-            showMessage(if (created != null) "アルゴリズムを v${created.version} に更新しました" else "未処理の行動ログが不足しているか、モデルが未設定です")
+            when (val r = container.selfImprovementEngine
+                .optimizeWithReport(container.preferences.current(), force = true)) {
+                is SelfImprovementResult.Applied ->
+                    showMessage("アルゴリズムを v${r.version} に更新しました")
+                is SelfImprovementResult.Skipped -> showMessage(r.reason)
+                is SelfImprovementResult.Failed -> showMessage(r.reason)
+            }
         }
     }
 

@@ -41,8 +41,10 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
+import com.solis.sns.domain.profile.ProfileCollectionFilter
 import com.solis.sns.domain.profile.ProfilePostFilter
 import com.solis.sns.domain.profile.ProfilePostTab
+import com.solis.sns.domain.simulation.InstantResponderPolicy
 import com.solis.sns.ui.SolisTabIndicator
 import com.solis.sns.ui.solisAnimateItem
 import com.solis.sns.ui.SolisViewModel
@@ -102,9 +104,32 @@ fun ProfileScreen(
     var showEditDialog by remember { mutableStateOf(false) }
     var showDeleteConfirm by remember { mutableStateOf(false) }
     var selectedTab by remember(accountId) { mutableStateOf(ProfilePostTab.POSTS) }
-    val visibleEntries = remember(posts, targetAccount, selectedTab) {
+    val visibleEntries = remember(posts, targetAccount, selectedTab, likes, bookmarks, isOwnerProfile) {
         val id = targetAccount?.id ?: return@remember emptyList()
-        ProfilePostFilter.postsForTab(posts, id, selectedTab)
+        when (selectedTab) {
+            // Likes/bookmarks are the owner's private collections; they are
+            // only ever resolved on the owner's own profile.
+            ProfilePostTab.LIKES ->
+                if (isOwnerProfile) ProfileCollectionFilter.likedPosts(posts, likes, id) else emptyList()
+            ProfilePostTab.BOOKMARKS ->
+                if (isOwnerProfile) ProfileCollectionFilter.bookmarkedPosts(posts, bookmarks) else emptyList()
+            else -> ProfilePostFilter.postsForTab(posts, id, selectedTab)
+        }
+    }
+    val profileTabs = remember(isOwnerProfile) {
+        if (isOwnerProfile) {
+            listOf(
+                ProfilePostTab.POSTS to "投稿",
+                ProfilePostTab.REPLIES to "返信",
+                ProfilePostTab.LIKES to "いいね",
+                ProfilePostTab.BOOKMARKS to "ブックマーク",
+            )
+        } else {
+            listOf(
+                ProfilePostTab.POSTS to "投稿",
+                ProfilePostTab.REPLIES to "返信",
+            )
+        }
     }
 
     Scaffold(
@@ -200,6 +225,9 @@ fun ProfileScreen(
                                     FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                                         DebugPill(if (targetAccount.isExternalAgent) "外部MCPエージェント" else "自律AI住人")
                                         DebugPill(targetAccount.archetypeCategory)
+                                        if (InstantResponderPolicy.isInstantResponder(targetAccount)) {
+                                            DebugPill("即レス")
+                                        }
                                         targetAccount.assignedModelConfigId?.let { DebugPill(it) }
                                     }
                                     Text(
@@ -220,32 +248,32 @@ fun ProfileScreen(
                 }
 
                 item {
+                    val selectedTabIndex = profileTabs.indexOfFirst { it.first == selectedTab }
+                        .coerceAtLeast(0)
                     TabRow(
-                        selectedTabIndex = selectedTab.ordinal,
+                        selectedTabIndex = selectedTabIndex,
                         indicator = { tabPositions ->
-                            SolisTabIndicator(tabPositions, selectedTab.ordinal)
+                            SolisTabIndicator(tabPositions, selectedTabIndex)
                         },
                     ) {
-                        Tab(
-                            selected = selectedTab == ProfilePostTab.POSTS,
-                            onClick = { selectedTab = ProfilePostTab.POSTS },
-                            text = { Text("投稿") },
-                        )
-                        Tab(
-                            selected = selectedTab == ProfilePostTab.REPLIES,
-                            onClick = { selectedTab = ProfilePostTab.REPLIES },
-                            text = { Text("返信") },
-                        )
+                        profileTabs.forEach { (tab, label) ->
+                            Tab(
+                                selected = selectedTab == tab,
+                                onClick = { selectedTab = tab },
+                                text = { Text(label) },
+                            )
+                        }
                     }
                 }
 
                 if (visibleEntries.isEmpty()) {
                     item {
                         Text(
-                            text = if (selectedTab == ProfilePostTab.POSTS) {
-                                "まだ投稿がありません"
-                            } else {
-                                "まだ返信がありません"
+                            text = when (selectedTab) {
+                                ProfilePostTab.POSTS -> "まだ投稿がありません"
+                                ProfilePostTab.REPLIES -> "まだ返信がありません"
+                                ProfilePostTab.LIKES -> "まだいいねした投稿がありません"
+                                ProfilePostTab.BOOKMARKS -> "まだブックマークした投稿がありません"
                             },
                             style = MaterialTheme.typography.bodyMedium,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -261,7 +289,11 @@ fun ProfileScreen(
                     PostCard(
                         post = displayPost,
                         author = displayAuthor,
-                        repostedBy = if (originalPost != null) targetAccount else null,
+                        repostedBy = if (originalPost != null) {
+                            accountsById[entry.authorId] ?: targetAccount
+                        } else {
+                            null
+                        },
                         analysis = analysesByPostId[displayPost.id],
                         isLiked = displayPost.id in likedIds,
                         isBookmarked = displayPost.id in bookmarkedIds,

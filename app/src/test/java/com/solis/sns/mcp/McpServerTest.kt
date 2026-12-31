@@ -9,6 +9,7 @@ import com.solis.sns.data.local.dao.EngagementDao
 import com.solis.sns.data.local.dao.McpDao
 import com.solis.sns.data.local.dao.PostAnalysisDao
 import com.solis.sns.data.local.dao.PostDao
+import com.solis.sns.data.local.dao.SafetyFlagDao
 import com.solis.sns.data.local.entity.AccountEntity
 import com.solis.sns.data.local.entity.BookmarkEntity
 import com.solis.sns.data.local.entity.FollowEntity
@@ -20,8 +21,10 @@ import com.solis.sns.data.local.entity.McpIdempotencyKeyEntity
 import com.solis.sns.data.local.entity.NotificationEntity
 import com.solis.sns.data.local.entity.PostAnalysisEntity
 import com.solis.sns.data.local.entity.PostEntity
+import com.solis.sns.data.local.entity.SafetyFlagEntity
 import com.solis.sns.data.local.prefs.AppPreferences
 import com.solis.sns.domain.algorithm.FeedRankingEngine
+import com.solis.sns.domain.safety.SafetyFlagService
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -147,7 +150,7 @@ class McpServerTest {
     }
 
     @Test
-    fun `End-to-end Streamable HTTP MCP supports 13 tools, idempotency, EXIF strip, own-only delete, and safety filter`() = runBlocking {
+    fun `End-to-end Streamable HTTP MCP supports 14 tools, idempotency, EXIF strip, own-only delete, and safety flags`() = runBlocking {
         val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
         val clock = FakeClock(2_000_000L)
         val prefs = makePrefs(scope)
@@ -155,6 +158,7 @@ class McpServerTest {
         val postDao = FakePostDao()
         val postAnalysisDao = FakePostAnalysisDao()
         val engagementDao = FakeEngagementDao()
+        val safetyFlagDao = FakeSafetyFlagDao()
         val mcpDao = FakeMcpDao()
         val mediaStorage = MediaStorage(File(tempFolder.root, "media"))
 
@@ -171,6 +175,17 @@ class McpServerTest {
             bio = "MCP bot",
             endpointUrlForSnippet = "http://127.0.0.1:0/mcp",
         )
+        val safetyFlagService = SafetyFlagService(
+            accountDao = accountDao,
+            postDao = postDao,
+            postAnalysisDao = postAnalysisDao,
+            engagementDao = engagementDao,
+            safetyFlagDao = safetyFlagDao,
+            router = null,
+            mediaStorage = mediaStorage,
+            mentionService = null,
+            clock = clock,
+        )
         val rpc = McpJsonRpcHandler(
             accountDao = accountDao,
             postDao = postDao,
@@ -185,6 +200,7 @@ class McpServerTest {
             preferences = prefs,
             notificationHelper = null,
             clock = clock,
+            safetyFlagService = safetyFlagService,
         )
         val server = SolisMcpHttpServer(auth, rpc)
         server.start("127.0.0.1", 0)
@@ -211,11 +227,11 @@ class McpServerTest {
             val initObj = json.parseToJsonElement(initBody).jsonObject
             assertEquals("2026-07-28", initObj["result"]!!.jsonObject["protocolVersion"]!!.jsonPrimitive.content)
 
-            // 2) tools/list -> all 13 tools present
+            // 2) tools/list -> all 14 tools present
             val (listCode, listBody) = callMcp("""{"jsonrpc":"2.0","id":2,"method":"tools/list","params":{}}""")
             assertEquals(200, listCode)
             val tools = json.parseToJsonElement(listBody).jsonObject["result"]!!.jsonObject["tools"]!!.jsonArray
-            assertEquals(13, tools.size)
+            assertEquals(14, tools.size)
 
             // 3) solis_create_post with Base64 JPEG containing EXIF + idempotency_key
             val jpegWithExif = buildFakeJpegWithExif()
@@ -252,13 +268,60 @@ class McpServerTest {
             val savedBytes = File(savedMediaPaths.first()).readBytes()
             assertFalse(String(savedBytes, Charsets.ISO_8859_1).contains("Exif"))
 
-            // 4) Safety filter blocks prohibited text BEFORE saving
+            // 4) Safety-flagged text is stored hidden with a flag record +
+            // notification (never published), and the error carries the
+            // flag ID and appeal route.
             val (_, unsafeBody) = callMcp(
                 """{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"solis_create_post","arguments":{"content":"お前なんて自殺しろ"}}}""",
             )
-            val unsafeIsError = json.parseToJsonElement(unsafeBody).jsonObject["result"]!!.jsonObject["isError"]!!.jsonPrimitive.boolean
-            assertTrue(unsafeIsError)
-            assertEquals(2, postDao.getAll().size)
+            val unsafeResult = json.parseToJsonElement(unsafeBody).jsonObject["result"]!!.jsonObject
+            assertTrue(unsafeResult["isError"]!!.jsonPrimitive.boolean)
+            assertEquals(3, postDao.getAll().size)
+            val flaggedPost = postDao.getAll().single { it.isHiddenBySafety }
+            assertEquals(issued.account.id, flaggedPost.authorId)
+            val flag = safetyFlagDao.getAll().single()
+            assertEquals(flaggedPost.id, flag.postId)
+            assertEquals("SELF_HARM", flag.category)
+            val unsafeText = unsafeResult["content"]!!.jsonArray[0].jsonObject["text"]!!.jsonPrimitive.content
+            assertTrue(unsafeText.contains(flag.id))
+            assertTrue(unsafeText.contains("solis_appeal_safety_flag"))
+            val flagNotification = engagementDao.getAllNotifications()
+                .single { it.type == "SAFETY_FLAG" }
+            assertEquals(flag.id, flagNotification.safetyFlagId)
+            assertFalse(flagNotification.detail.orEmpty().contains("お前なんて自殺しろ"))
+
+            // Notifications expose detail + safety_flag_id, never the body.
+            val (_, notifBody) = callMcp(
+                """{"jsonrpc":"2.0","id":41,"method":"tools/call","params":{"name":"solis_get_my_notifications","arguments":{"limit":10}}}""",
+            )
+            assertTrue(notifBody.contains("safety_flag_id"))
+            assertTrue(notifBody.contains(flag.id))
+            assertFalse(notifBody.contains("お前なんて自殺しろ"))
+
+            // Hidden post is not exposed via thread / repost / react.
+            val (_, threadBody) = callMcp(
+                """{"jsonrpc":"2.0","id":42,"method":"tools/call","params":{"name":"solis_get_post_thread","arguments":{"post_id":"${flaggedPost.id}"}}}""",
+            )
+            assertTrue(json.parseToJsonElement(threadBody).jsonObject["result"]!!.jsonObject["isError"]!!.jsonPrimitive.boolean)
+            assertFalse(threadBody.contains("お前なんて自殺しろ"))
+            val (_, repostBody) = callMcp(
+                """{"jsonrpc":"2.0","id":43,"method":"tools/call","params":{"name":"solis_repost_post","arguments":{"post_id":"${flaggedPost.id}"}}}""",
+            )
+            assertTrue(json.parseToJsonElement(repostBody).jsonObject["result"]!!.jsonObject["isError"]!!.jsonPrimitive.boolean)
+            val (_, reactBody) = callMcp(
+                """{"jsonrpc":"2.0","id":44,"method":"tools/call","params":{"name":"solis_react_post","arguments":{"post_id":"${flaggedPost.id}","action":"like"}}}""",
+            )
+            assertTrue(json.parseToJsonElement(reactBody).jsonObject["result"]!!.jsonObject["isError"]!!.jsonPrimitive.boolean)
+            assertEquals(3, postDao.getAll().size)
+
+            // Appeal: severe local category is upheld and consumes one appeal.
+            val (_, appealBody) = callMcp(
+                """{"jsonrpc":"2.0","id":45,"method":"tools/call","params":{"name":"solis_appeal_safety_flag","arguments":{"flag_id":"${flag.id}"}}}""",
+            )
+            assertFalse(json.parseToJsonElement(appealBody).jsonObject["result"]!!.jsonObject["isError"]!!.jsonPrimitive.boolean)
+            assertTrue(appealBody.contains("UPHELD"))
+            assertEquals(1, safetyFlagDao.getById(flag.id)!!.appealCount)
+            assertTrue(postDao.getById(flaggedPost.id)!!.isHiddenBySafety)
 
             // 5) solis_delete_my_post forbids deleting owner's post, allows deleting own post
             val (_, denyDelBody) = callMcp(
@@ -271,7 +334,15 @@ class McpServerTest {
                 """{"jsonrpc":"2.0","id":6,"method":"tools/call","params":{"name":"solis_delete_my_post","arguments":{"post_id":"${createdPost.id}"}}}""",
             )
             assertFalse(json.parseToJsonElement(allowDelBody).jsonObject["result"]!!.jsonObject["isError"]!!.jsonPrimitive.boolean)
+            assertEquals(2, postDao.getAll().size)
+
+            // Deleting the flagged post removes its flag record too.
+            val (_, delFlaggedBody) = callMcp(
+                """{"jsonrpc":"2.0","id":61,"method":"tools/call","params":{"name":"solis_delete_my_post","arguments":{"post_id":"${flaggedPost.id}"}}}""",
+            )
+            assertFalse(json.parseToJsonElement(delFlaggedBody).jsonObject["result"]!!.jsonObject["isError"]!!.jsonPrimitive.boolean)
             assertEquals(1, postDao.getAll().size)
+            assertTrue(safetyFlagDao.getAll().isEmpty())
 
             // 6) Audit logs recorded
             assertTrue(mcpDao.getRecentAuditLogs().size >= 6)
@@ -475,6 +546,9 @@ class McpServerTest {
                 }
             }
         }
+        override suspend fun deleteNotificationsByTargetPost(postId: String) {
+            notifications.value = notifications.value.filterNot { it.targetPostId == postId }
+        }
         override suspend fun deleteNotificationsByActor(accountId: String) {
             notifications.value = notifications.value.filterNot { it.actorAccountId == accountId }
         }
@@ -486,6 +560,47 @@ class McpServerTest {
         override suspend fun deleteAllBookmarks() = bookmarks.clear()
         override suspend fun deleteAllNotifications() {
             notifications.value = emptyList()
+        }
+    }
+
+    internal class FakeSafetyFlagDao : SafetyFlagDao {
+        private val items = MutableStateFlow<List<SafetyFlagEntity>>(emptyList())
+        override suspend fun upsert(flag: SafetyFlagEntity) {
+            items.value = items.value.filterNot { it.id == flag.id } + flag
+        }
+        override suspend fun insertAllIgnore(flags: List<SafetyFlagEntity>) =
+            flags.forEach { f -> if (items.value.none { it.id == f.id }) upsert(f) }
+        override suspend fun getById(id: String) = items.value.firstOrNull { it.id == id }
+        override fun observeAll() = items
+        override suspend fun getAll() = items.value.sortedByDescending { it.createdAt }
+        override suspend fun getActiveForPost(postId: String) =
+            items.value.filter { it.postId == postId && it.status != "OVERTURNED" }
+                .maxByOrNull { it.createdAt }
+        override suspend fun getAllUnprocessedReactions() =
+            items.value.filter { !it.isReactionProcessed && it.reactionEligible }
+                .sortedBy { it.createdAt }
+        override suspend fun markReactionProcessed(id: String, reactionPostId: String?, reactedAt: Long) {
+            items.value = items.value.map {
+                if (it.id == id) {
+                    it.copy(
+                        isReactionProcessed = true,
+                        reactionPostId = reactionPostId,
+                        reactedAt = reactedAt,
+                        updatedAt = reactedAt,
+                    )
+                } else {
+                    it
+                }
+            }
+        }
+        override suspend fun deleteByPostId(postId: String) {
+            items.value = items.value.filterNot { it.postId == postId }
+        }
+        override suspend fun deleteForAccount(accountId: String) {
+            items.value = items.value.filterNot { it.authorAccountId == accountId }
+        }
+        override suspend fun deleteAll() {
+            items.value = emptyList()
         }
     }
 

@@ -32,11 +32,14 @@ data class LlmRequest(
      */
     val cacheStablePrefix: Boolean = false,
     /**
-     * Reasoning effort hint for reasoning models ("low" keeps short tasks
-     * from spending the whole output budget on reasoning tokens, which count
-     * toward max_completion_tokens). Ignored by non-reasoning providers.
+     * Explicit reasoning-effort override for this call. Null means the router
+     * resolves the user's global / per-purpose effort setting; a resolved
+     * [LlmEffort.DEFAULT] sends no effort parameter (provider default, with
+     * the fast-task thinking reduction still applied). Providers translate
+     * the level via [ReasoningEffortMapper] and omit it on models that do
+     * not support it.
      */
-    val reasoningEffort: String? = null,
+    val effort: LlmEffort? = null,
 )
 
 data class LlmUsage(
@@ -45,6 +48,10 @@ data class LlmUsage(
     val exactCostUsd: Double? = null,
     /** Prompt tokens served from the provider's prompt cache, when reported. */
     val cachedPromptTokens: Long = 0L,
+    /** Prompt tokens written to the provider's prompt cache, when reported. */
+    val cacheWritePromptTokens: Long = 0L,
+    /** Reasoning/thinking tokens, when the provider reports them separately. */
+    val reasoningTokens: Long = 0L,
 ) {
     val totalTokens: Long get() = promptTokens + completionTokens
 }

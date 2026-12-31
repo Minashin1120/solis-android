@@ -12,6 +12,7 @@ import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import com.solis.sns.core.crypto.CryptoUtils
 import com.solis.sns.core.crypto.SecretCipher
+import com.solis.sns.data.llm.LlmEffort
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
@@ -66,6 +67,12 @@ data class SolisSettings(
     val settingsChatDailyCallLimit: Int = DEFAULT_SETTINGS_CHAT_DAILY_CALL_LIMIT, // finite limit (only used when separated)
     val settingsChatModelConfigId: String? = null,
     val appUpdateAutoCheckEnabled: Boolean = true,
+    /** Global reasoning effort; per-purpose values below override it when not DEFAULT. */
+    val llmEffortGlobal: LlmEffort = LlmEffort.DEFAULT,
+    val llmEffortGeneration: LlmEffort = LlmEffort.DEFAULT,
+    val llmEffortAnalysis: LlmEffort = LlmEffort.DEFAULT,
+    val llmEffortSelfImprovement: LlmEffort = LlmEffort.DEFAULT,
+    val llmEffortSettingsChat: LlmEffort = LlmEffort.DEFAULT,
 ) {
     companion object {
         const val CURRENT_TOS_VERSION = 1
@@ -146,6 +153,11 @@ class AppPreferences(
             },
             settingsChatModelConfigId = prefs[KEY_SETTINGS_CHAT_MODEL_ID],
             appUpdateAutoCheckEnabled = prefs[KEY_APP_UPDATE_AUTO_CHECK] ?: true,
+            llmEffortGlobal = effortPref(prefs[KEY_LLM_EFFORT_GLOBAL]),
+            llmEffortGeneration = effortPref(prefs[KEY_LLM_EFFORT_GENERATION]),
+            llmEffortAnalysis = effortPref(prefs[KEY_LLM_EFFORT_ANALYSIS]),
+            llmEffortSelfImprovement = effortPref(prefs[KEY_LLM_EFFORT_SELF_IMPROVEMENT]),
+            llmEffortSettingsChat = effortPref(prefs[KEY_LLM_EFFORT_SETTINGS_CHAT]),
         )
     }
 
@@ -200,6 +212,11 @@ class AppPreferences(
                 prefs[KEY_SETTINGS_CHAT_MODEL_ID] = settingsChatModelId
             }
             prefs[KEY_APP_UPDATE_AUTO_CHECK] = updated.appUpdateAutoCheckEnabled
+            prefs[KEY_LLM_EFFORT_GLOBAL] = updated.llmEffortGlobal.name
+            prefs[KEY_LLM_EFFORT_GENERATION] = updated.llmEffortGeneration.name
+            prefs[KEY_LLM_EFFORT_ANALYSIS] = updated.llmEffortAnalysis.name
+            prefs[KEY_LLM_EFFORT_SELF_IMPROVEMENT] = updated.llmEffortSelfImprovement.name
+            prefs[KEY_LLM_EFFORT_SETTINGS_CHAT] = updated.llmEffortSettingsChat.name
         }
     }
 
@@ -267,5 +284,14 @@ class AppPreferences(
         private val KEY_SETTINGS_CHAT_MODEL_ID = stringPreferencesKey("settings_chat_model_config_id")
         private val KEY_APP_UPDATE_AUTO_CHECK = booleanPreferencesKey("app_update_auto_check")
         private val KEY_DEVICE_INSTANCE_ID_ENC = stringPreferencesKey("device_instance_id_enc")
+        private val KEY_LLM_EFFORT_GLOBAL = stringPreferencesKey("llm_effort_global")
+        private val KEY_LLM_EFFORT_GENERATION = stringPreferencesKey("llm_effort_generation")
+        private val KEY_LLM_EFFORT_ANALYSIS = stringPreferencesKey("llm_effort_analysis")
+        private val KEY_LLM_EFFORT_SELF_IMPROVEMENT = stringPreferencesKey("llm_effort_self_improvement")
+        private val KEY_LLM_EFFORT_SETTINGS_CHAT = stringPreferencesKey("llm_effort_settings_chat")
+
+        private fun effortPref(raw: String?): LlmEffort =
+            runCatching { LlmEffort.valueOf(raw ?: LlmEffort.DEFAULT.name) }
+                .getOrDefault(LlmEffort.DEFAULT)
     }
 }

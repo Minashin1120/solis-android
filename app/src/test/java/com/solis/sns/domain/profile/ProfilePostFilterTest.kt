@@ -1,5 +1,7 @@
 package com.solis.sns.domain.profile
 
+import com.solis.sns.data.local.entity.BookmarkEntity
+import com.solis.sns.data.local.entity.LikeEntity
 import com.solis.sns.data.local.entity.PostEntity
 import org.junit.Assert.assertEquals
 import org.junit.Test
@@ -97,6 +99,60 @@ class ProfilePostFilterTest {
         assertEquals(
             listOf("repost_missing_original"),
             ProfilePostFilter.postsForTab(posts, "me", ProfilePostTab.POSTS).map { it.id },
+        )
+    }
+
+    @Test
+    fun `liked posts are owner only newest first and skip missing or hidden`() {
+        val posts = listOf(
+            post("a", "other"),
+            post("b", "other"),
+            post("hidden", "other", hidden = true),
+            post("repost_hidden", "other", repostOf = "hidden"),
+        )
+        val likes = listOf(
+            LikeEntity(accountId = "me", postId = "a", createdAt = 10L),
+            LikeEntity(accountId = "me", postId = "b", createdAt = 30L),
+            LikeEntity(accountId = "me", postId = "hidden", createdAt = 40L),
+            LikeEntity(accountId = "me", postId = "gone", createdAt = 50L),
+            LikeEntity(accountId = "me", postId = "repost_hidden", createdAt = 60L),
+            LikeEntity(accountId = "someone_else", postId = "a", createdAt = 70L),
+        )
+        assertEquals(
+            listOf("b", "a"),
+            ProfileCollectionFilter.likedPosts(posts, likes, "me").map { it.id },
+        )
+    }
+
+    @Test
+    fun `bookmarked posts are newest bookmark first and skip missing or hidden`() {
+        val posts = listOf(
+            post("a", "other"),
+            post("b", "me"),
+            post("hidden", "other", hidden = true),
+        )
+        val bookmarks = listOf(
+            BookmarkEntity(postId = "a", createdAt = 10L),
+            BookmarkEntity(postId = "b", createdAt = 20L),
+            BookmarkEntity(postId = "hidden", createdAt = 30L),
+            BookmarkEntity(postId = "gone", createdAt = 40L),
+        )
+        assertEquals(
+            listOf("b", "a"),
+            ProfileCollectionFilter.bookmarkedPosts(posts, bookmarks).map { it.id },
+        )
+    }
+
+    @Test
+    fun `collection tabs never match by authorship`() {
+        val posts = listOf(post("own", "me"))
+        assertEquals(
+            emptyList<String>(),
+            ProfilePostFilter.postsForTab(posts, "me", ProfilePostTab.LIKES).map { it.id },
+        )
+        assertEquals(
+            emptyList<String>(),
+            ProfilePostFilter.postsForTab(posts, "me", ProfilePostTab.BOOKMARKS).map { it.id },
         )
     }
 }

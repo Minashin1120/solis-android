@@ -1,6 +1,8 @@
 package com.solis.sns.data.llm.provider
 
 import com.solis.sns.data.llm.LlmCallException
+import com.solis.sns.data.llm.LlmEffort
+import com.solis.sns.data.llm.ReasoningEffortMapper
 import com.solis.sns.data.llm.LlmProviderClient
 import com.solis.sns.data.llm.LlmRequest
 import com.solis.sns.data.llm.LlmResponse
@@ -111,32 +113,62 @@ class OpenAiCompatibleProvider(
             if (variant.includeResponseFormat) {
                 put("response_format", buildJsonObject { put("type", "json_object") })
             }
-            // Reasoning models spend output budget on reasoning tokens; keep
-            // short/fast tasks at low effort so visible output still fits.
-            val effort = request.reasoningEffort
-                ?: if (request.fastTask && model.disableThinkingForFastTasks) "low" else null
-            if (effort != null && variant.includeReasoningEffort &&
-                OpenAiRequestCompat.isReasoningModel(model.modelId)
-            ) {
-                put("reasoning_effort", effort)
-            }
-            if (variant.includePromptCacheBreakpoint) {
-                // Explicit-only caching: only the stable system prefix (marked
-                // with a breakpoint below) is cache-written; the dynamic tail
-                // does not incur a cache-write charge.
-                put(
-                    "prompt_cache_options",
-                    buildJsonObject {
-                        put("mode", "explicit")
-                        put("ttl", "30m")
-                    },
-                )
-            }
-            // DeepSeek & Z.AI GLM support `thinking: { "type": "disabled" }` for fast short-form/JSON tasks
-            if (request.fastTask && model.disableThinkingForFastTasks &&
-                (provider.providerType == ProviderType.DEEPSEEK || provider.providerType == ProviderType.ZAI_GLM)
-            ) {
-                put("thinking", buildJsonObject { put("type", "disabled") })
+            // Reasoning effort: an explicit user level (global / per-purpose
+            // setting, resolved by the router) is translated per provider by
+            // ReasoningEffortMapper and omitted/clamped on unsupported models.
+            // DEFAULT keeps the previous fast-task behaviour (low effort or
+            // thinking disabled for short SNS tasks).
+            val effort = request.effort ?: LlmEffort.DEFAULT
+            val explicitEffort = effort != LlmEffort.DEFAULT
+            val fastDisableThinking = request.fastTask && model.disableThinkingForFastTasks
+            if (variant.includeReasoningEffort) {
+                when (provider.providerType) {
+                    ProviderType.DEEPSEEK -> {
+                        if (explicitEffort) {
+                            put("thinking", buildJsonObject { put("type", "enabled") })
+                            ReasoningEffortMapper.deepSeekEffort(effort)?.let {
+                                put("reasoning_effort", it)
+                            }
+                        } else if (fastDisableThinking) {
+                            put("thinking", buildJsonObject { put("type", "disabled") })
+                        }
+                    }
+                    ProviderType.ZAI_GLM -> {
+                        if (explicitEffort) {
+                            put("thinking", buildJsonObject { put("type", "enabled") })
+                            ReasoningEffortMapper.zaiEffort(effort, model.modelId)?.let {
+                                put("reasoning_effort", it)
+                            }
+                        } else if (fastDisableThinking &&
+                            !ReasoningEffortMapper.zaiForcedThinking(model.modelId)
+                        ) {
+                            // GLM-5.3+ forced thinking rejects type=disabled.
+                            put("thinking", buildJsonObject { put("type", "disabled") })
+                        }
+                    }
+                    ProviderType.OPENROUTER -> {
+                        // Unified reasoning object; dynamic router models
+                        // (openrouter/auto, openrouter/free) omit it upstream.
+                        if (explicitEffort && !model.modelId.lowercase().startsWith("openrouter/")) {
+                            ReasoningEffortMapper.openRouterEffort(effort)?.let {
+                                put("reasoning", buildJsonObject { put("effort", it) })
+                            }
+                        }
+                    }
+                    else -> {
+                        // OpenAI and custom compatible endpoints.
+                        if (OpenAiRequestCompat.isReasoningModel(model.modelId)) {
+                            val value = if (explicitEffort) {
+                                ReasoningEffortMapper.openAiChatEffort(effort)
+                            } else if (fastDisableThinking) {
+                                "low"
+                            } else {
+                                null
+                            }
+                            value?.let { put("reasoning_effort", it) }
+                        }
+                    }
+                }
             }
             put(
                 "messages",
@@ -278,13 +310,21 @@ class OpenAiCompatibleProvider(
                 ?: usageObj?.get("prompt_cache_hit_tokens")?.jsonPrimitive?.longOrNull
                 ?: 0L
 
+            val reasoningTokens = (usageObj?.get("completion_tokens_details") as? JsonObject)
+                ?.get("reasoning_tokens")?.jsonPrimitive?.longOrNull ?: 0L
+            // OpenRouter reports the exact charged cost in usage.cost (USD).
+            val exactCostUsd = usageObj?.get("cost")?.jsonPrimitive
+                ?.let { runCatching { it.contentOrNull?.toDouble() }.getOrNull() }
+
             return LlmResponse(
                 text = content,
                 modelId = root["model"]?.jsonPrimitive?.contentOrNull ?: model.modelId,
                 usage = LlmUsage(
                     promptTokens = promptTokens,
                     completionTokens = completionTokens,
+                    exactCostUsd = exactCostUsd,
                     cachedPromptTokens = cachedTokens,
+                    reasoningTokens = reasoningTokens,
                 ),
                 finishReason = finishReason,
             )

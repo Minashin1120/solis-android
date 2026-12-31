@@ -16,6 +16,7 @@ import com.solis.sns.data.local.entity.PostEntity
 import com.solis.sns.data.local.entity.SafetyStatus
 import com.solis.sns.data.local.prefs.SolisSettings
 import com.solis.sns.domain.safety.OutputSafetyFilter
+import com.solis.sns.domain.safety.SafetyFlagService
 import com.solis.sns.domain.safety.SafetyConstitution
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.encodeToString
@@ -44,7 +45,10 @@ private data class LlmAnalysisJson(
  * Analyzes EVERY post (human, AI, and external MCP — including photos & AI-generated images)
  * into an 8-dimensional feature vector, quality score, safety flag, and topic tags.
  * Routes text-only posts to `POST_TEXT_ANALYSIS` and image posts to `IMAGE_VISION_ANALYSIS`.
- * Protects user API keys by pre-checking human posts before external LLM submission (`SKIPPED_SAFETY`).
+ * Every author kind is pre-checked before external LLM submission; a flagged
+ * post is safety-hidden, recorded as a safety flag with a notification, and
+ * never sent for analysis (`SKIPPED_SAFETY`). An analysis `BLOCKED` verdict
+ * likewise hides and flags the post regardless of author, human included.
  */
 class PostAnalysisService(
     private val postDao: PostDao,
@@ -53,6 +57,7 @@ class PostAnalysisService(
     private val router: LlmRouter,
     private val mediaStorage: MediaStorage,
     private val clock: Clock,
+    private val safetyFlagService: SafetyFlagService? = null,
     private val json: Json = Json { ignoreUnknownKeys = true; isLenient = true },
 ) {
     suspend fun analyzePost(
@@ -60,6 +65,7 @@ class PostAnalysisService(
         settings: SolisSettings,
         isHumanTriggered: Boolean = false,
     ): PostAnalysisEntity? {
+        if (post.isHiddenBySafety) return null
         val author = accountDao.getById(post.authorId)
         val imageUris = extractImageUris(post)
         val visionLimit = settings.maxVisionImagesPerPost.coerceIn(1, 4)
@@ -69,18 +75,50 @@ class PostAnalysisService(
             }
         }
 
-        // Pre-API safety guard for human posts: local post stays untouched, external API call skipped if high risk
-        if (author?.isHumanOwner == true) {
-            val localCheck = OutputSafetyFilter.inspectPostText(post.content)
-            if (!localCheck.allowed) {
-                postDao.updateAnalysisStatus(post.id, AnalysisStatus.SKIPPED_SAFETY)
-                return null
+        // Pre-API safety guard for every author kind: a flagged post is
+        // safety-hidden and recorded/notified as a safety flag, and the
+        // external analysis call is skipped so its body never leaves the
+        // device as analysis context.
+        val preCheck = safetyFlagService?.check(post.content, imageInputs)
+            ?: run {
+                val local = OutputSafetyFilter.inspectPostText(post.content)
+                if (!local.allowed) {
+                    com.solis.sns.domain.safety.SafetyFlagCheck(
+                        allowed = false,
+                        category = local.category ?: "LOCAL_FILTER",
+                        reason = local.reason ?: "ローカル安全フィルタで検出",
+                        source = com.solis.sns.data.local.entity.SafetyFlagSource.LOCAL_FILTER,
+                    )
+                } else {
+                    val mod = router.moderateIfConfigured(post.content, imageInputs)
+                    if (!mod.allowed) {
+                        com.solis.sns.domain.safety.SafetyFlagCheck(
+                            allowed = false,
+                            category = mod.flaggedCategories.firstOrNull()?.uppercase() ?: "MODERATION",
+                            reason = mod.reason ?: "モデレーションで検出",
+                            source = com.solis.sns.data.local.entity.SafetyFlagSource.MODERATION,
+                        )
+                    } else {
+                        com.solis.sns.domain.safety.SafetyFlagCheck(allowed = true)
+                    }
+                }
             }
-            val modCheck = router.moderateIfConfigured(post.content, imageInputs)
-            if (!modCheck.allowed) {
-                postDao.updateAnalysisStatus(post.id, AnalysisStatus.SKIPPED_SAFETY)
-                return null
+        if (!preCheck.allowed) {
+            postDao.setHiddenBySafety(post.id, true)
+            postDao.updateAnalysisStatus(post.id, AnalysisStatus.SKIPPED_SAFETY)
+            if (author != null) {
+                safetyFlagService?.recordFlag(
+                    post = post.copy(isHiddenBySafety = true),
+                    author = author,
+                    category = preCheck.category ?: "MODERATION",
+                    reason = preCheck.reason ?: "安全検査で検出",
+                    source = preCheck.source
+                        ?: com.solis.sns.data.local.entity.SafetyFlagSource.MODERATION,
+                    // Mentions/reply counts were applied when the post was saved.
+                    sideEffectsApplied = true,
+                )
             }
+            return null
         }
 
         val role = if (imageInputs.isNotEmpty()) ModelRole.IMAGE_VISION_ANALYSIS else ModelRole.POST_TEXT_ANALYSIS
@@ -158,8 +196,19 @@ JSON出力例:
 
         postAnalysisDao.upsert(entity)
         postDao.updateAnalysisStatus(post.id, AnalysisStatus.DONE)
-        if (safeStatus == SafetyStatus.BLOCKED && author?.isHumanOwner != true) {
+        if (safeStatus == SafetyStatus.BLOCKED) {
+            // Analysis flags apply to every author, human owner included.
             postDao.setHiddenBySafety(post.id, true)
+            if (author != null) {
+                safetyFlagService?.recordFlag(
+                    post = post.copy(isHiddenBySafety = true),
+                    author = author,
+                    category = "ANALYSIS_BLOCKED",
+                    reason = "投稿分析で安全判定BLOCKED",
+                    source = com.solis.sns.data.local.entity.SafetyFlagSource.ANALYSIS,
+                    sideEffectsApplied = true,
+                )
+            }
         }
         return entity
     }

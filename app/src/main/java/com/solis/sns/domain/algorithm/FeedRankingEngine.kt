@@ -67,13 +67,17 @@ class FeedRankingEngine(
         notInterestedPosts: Map<String, Long> = emptyMap(),
         nowMs: Long,
     ): List<ScoredPost> {
+        val postsById = posts.associateBy { it.id }
         val visible = posts.filter { post ->
             if (post.isHiddenBySafety) return@filter false
+            if (post.repostOfPostId?.let { postsById[it]?.isHiddenBySafety } == true) {
+                return@filter false
+            }
             if (post.replyToPostId != null) return@filter false
             val author = accountsById[post.authorId] ?: return@filter false
             if (author.isMuted || author.isBlocked) return@filter false
             val analysis = analysesByPostId[post.id]
-            if (analysis?.safetyStatus == SafetyStatus.BLOCKED && !author.isHumanOwner) return@filter false
+            if (analysis?.safetyStatus == SafetyStatus.BLOCKED) return@filter false
             true
         }
 
@@ -112,9 +116,13 @@ class FeedRankingEngine(
         ownerId: String?,
     ): List<ScoredPost> {
         val allowedAuthors = followingIds + listOfNotNull(ownerId)
+        val postsById = posts.associateBy { it.id }
         return posts
             .filter { post ->
                 if (post.isHiddenBySafety) return@filter false
+                if (post.repostOfPostId?.let { postsById[it]?.isHiddenBySafety } == true) {
+                    return@filter false
+                }
                 if (post.replyToPostId != null) return@filter false
                 if (post.authorId !in allowedAuthors) return@filter false
                 val author = accountsById[post.authorId] ?: return@filter false
@@ -132,7 +140,7 @@ class FeedRankingEngine(
     /**
      * Global timeline: every visible post and reply from all accounts,
      * newest first, with no ranking. Safety-hidden posts (and posts whose
-     * analysis is BLOCKED, except the owner's own) never appear; muted and
+     * analysis is BLOCKED) never appear; muted and
      * blocked authors are excluded as in the other timelines.
      */
     fun buildGlobalTimeline(
@@ -140,13 +148,17 @@ class FeedRankingEngine(
         analysesByPostId: Map<String, PostAnalysisEntity>,
         accountsById: Map<String, AccountEntity>,
     ): List<ScoredPost> {
+        val postsById = posts.associateBy { it.id }
         return posts
             .filter { post ->
                 if (post.isHiddenBySafety) return@filter false
+                if (post.repostOfPostId?.let { postsById[it]?.isHiddenBySafety } == true) {
+                    return@filter false
+                }
                 val author = accountsById[post.authorId] ?: return@filter false
                 if (author.isMuted || author.isBlocked) return@filter false
                 val analysis = analysesByPostId[post.id]
-                if (analysis?.safetyStatus == SafetyStatus.BLOCKED && !author.isHumanOwner) return@filter false
+                if (analysis?.safetyStatus == SafetyStatus.BLOCKED) return@filter false
                 true
             }
             .sortedWith(compareByDescending<PostEntity> { it.createdAt }.thenByDescending { it.id })
@@ -198,6 +210,7 @@ class FeedRankingEngine(
 
         val candidatePosts = posts.filter { p ->
             !p.isHiddenBySafety &&
+                p.repostOfPostId?.let { postsById[it]?.isHiddenBySafety } != true &&
                 p.authorId != viewerAi.id &&
                 p.replyToPostId == null &&
                 accountsById[p.authorId]?.isBlocked != true

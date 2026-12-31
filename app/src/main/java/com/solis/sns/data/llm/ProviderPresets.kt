@@ -12,6 +12,7 @@ object ProviderType {
     const val XAI_GROK = "XAI_GROK"
     const val OPENROUTER = "OPENROUTER"
     const val OPENAI_COMPATIBLE = "OPENAI_COMPATIBLE"
+    const val IDEOGRAM = "IDEOGRAM"
 
     val ALL = listOf(
         GEMINI,
@@ -22,6 +23,7 @@ object ProviderType {
         XAI_GROK,
         OPENROUTER,
         OPENAI_COMPATIBLE,
+        IDEOGRAM,
     )
 }
 
@@ -362,6 +364,21 @@ object ProviderPresets {
                     supportsVision = false,
                     inputPricePerMillionUsd = 0.08,
                     outputPricePerMillionUsd = 0.08,
+                ),
+            ),
+        ),
+        ProviderPresetInfo(
+            providerType = ProviderType.IDEOGRAM,
+            displayName = "Ideogram",
+            defaultBaseUrl = "https://api.ideogram.ai/v2",
+            policyNoticeJa = "画像生成専用プロバイダーです。公式API（Api-Key認証）でIdeogram 4.6を呼び出します。生成画像の来歴メタデータ／透かしは除去せず保持し、安全チェックでブロックされた場合は1回で即自動停止します。料金は公式価格（low品質・2Kまで1枚$0.03）で見積もります。",
+            models = listOf(
+                PresetModelSpec(
+                    modelId = "ideogram-4-6",
+                    displayName = "Ideogram 4.6 (画像生成・low $0.03/枚)",
+                    capability = ModelCapability.IMAGE_GENERATION,
+                    supportsVision = false,
+                    pricePerImageUsd = 0.03,
                 ),
             ),
         ),

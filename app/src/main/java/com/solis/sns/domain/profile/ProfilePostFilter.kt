@@ -1,10 +1,14 @@
 package com.solis.sns.domain.profile
 
+import com.solis.sns.data.local.entity.BookmarkEntity
+import com.solis.sns.data.local.entity.LikeEntity
 import com.solis.sns.data.local.entity.PostEntity
 
 enum class ProfilePostTab {
     POSTS,
     REPLIES,
+    LIKES,
+    BOOKMARKS,
 }
 
 /**
@@ -39,6 +43,9 @@ object ProfilePostFilter {
         return when (tab) {
             ProfilePostTab.POSTS -> belongsOnPostsTab(post, postsById, accountId)
             ProfilePostTab.REPLIES -> isReply(post)
+            // Owner-only collections are resolved by [ProfileCollectionFilter],
+            // not by authorship, so they never match here.
+            ProfilePostTab.LIKES, ProfilePostTab.BOOKMARKS -> false
         }
     }
 
@@ -84,5 +91,48 @@ object ProfilePostFilter {
         val declaredRootId = post.rootThreadPostId
         if (declaredRootId != null && declaredRootId != current.id) return null
         return current
+    }
+}
+
+/**
+ * Resolves the human owner's private collections (liked / bookmarked posts)
+ * for the owner-only profile tabs. Newest engagement first; missing or
+ * safety-hidden posts (including a hidden repost original) are skipped.
+ */
+object ProfileCollectionFilter {
+
+    fun likedPosts(
+        posts: List<PostEntity>,
+        likes: List<LikeEntity>,
+        ownerAccountId: String,
+    ): List<PostEntity> {
+        val postsById = posts.associateBy { it.id }
+        return likes
+            .filter { it.accountId == ownerAccountId }
+            .sortedByDescending { it.createdAt }
+            .mapNotNull { visiblePost(postsById, it.postId) }
+            .distinctBy { it.id }
+    }
+
+    fun bookmarkedPosts(
+        posts: List<PostEntity>,
+        bookmarks: List<BookmarkEntity>,
+    ): List<PostEntity> {
+        val postsById = posts.associateBy { it.id }
+        return bookmarks
+            .sortedByDescending { it.createdAt }
+            .mapNotNull { visiblePost(postsById, it.postId) }
+            .distinctBy { it.id }
+    }
+
+    private fun visiblePost(postsById: Map<String, PostEntity>, postId: String): PostEntity? {
+        val post = postsById[postId] ?: return null
+        if (post.isHiddenBySafety) return null
+        val originalId = post.repostOfPostId
+        if (originalId != null) {
+            val original = postsById[originalId] ?: return null
+            if (original.isHiddenBySafety) return null
+        }
+        return post
     }
 }

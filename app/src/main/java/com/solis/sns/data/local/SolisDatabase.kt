@@ -16,6 +16,7 @@ import com.solis.sns.data.local.dao.McpDao
 import com.solis.sns.data.local.dao.MentionDao
 import com.solis.sns.data.local.dao.PostAnalysisDao
 import com.solis.sns.data.local.dao.PostDao
+import com.solis.sns.data.local.dao.SafetyFlagDao
 import com.solis.sns.data.local.dao.SearchHistoryDao
 import com.solis.sns.data.local.dao.SettingsChatDao
 import com.solis.sns.data.local.entity.AccountEntity
@@ -36,6 +37,7 @@ import com.solis.sns.data.local.entity.NotificationEntity
 import com.solis.sns.data.local.entity.NotInterestedPostEntity
 import com.solis.sns.data.local.entity.PostAnalysisEntity
 import com.solis.sns.data.local.entity.PostEntity
+import com.solis.sns.data.local.entity.SafetyFlagEntity
 import com.solis.sns.data.local.entity.SearchHistoryEntity
 import com.solis.sns.data.local.entity.SettingsChatMessageEntity
 import com.solis.sns.data.local.entity.UserAuthorAffinityEntity
@@ -67,6 +69,7 @@ import com.solis.sns.data.local.entity.UserTopicAffinityEntity
         MentionEntity::class,
         SettingsChatMessageEntity::class,
         NotInterestedPostEntity::class,
+        SafetyFlagEntity::class,
     ],
     version = SolisDatabase.SCHEMA_VERSION,
     exportSchema = true,
@@ -83,6 +86,7 @@ abstract class SolisDatabase : RoomDatabase() {
     abstract fun apiUsageDao(): ApiUsageDao
     abstract fun mentionDao(): MentionDao
     abstract fun settingsChatDao(): SettingsChatDao
+    abstract fun safetyFlagDao(): SafetyFlagDao
 
     /**
      * Safely deletes a non-human (AI or external agent) account and cleans up its posts,
@@ -92,8 +96,9 @@ abstract class SolisDatabase : RoomDatabase() {
         val target = accountDao().getById(accountId) ?: return false
         if (target.isHumanOwner) return false
         withTransaction {
-            // Delete mentions before posts so the postId subquery in deleteForAccount can still see them.
+            // Delete mentions/flags before posts so postId subqueries can still see them.
             mentionDao().deleteForAccount(accountId)
+            safetyFlagDao().deleteForAccount(accountId)
             postDao().deleteByAuthor(accountId)
             postAnalysisDao().deleteOrphans()
             engagementDao().deleteFollowsForAccount(accountId)
@@ -122,6 +127,7 @@ abstract class SolisDatabase : RoomDatabase() {
             engagementDao().deleteAllBookmarks()
             engagementDao().deleteAllNotifications()
             mentionDao().deleteAll()
+            safetyFlagDao().deleteAll()
             algorithmDao().deleteAllInteractions()
             algorithmDao().deleteAllTopicAffinities()
             algorithmDao().deleteAllAuthorAffinities()
@@ -152,14 +158,14 @@ abstract class SolisDatabase : RoomDatabase() {
     }
 
     companion object {
-        const val SCHEMA_VERSION = 5
+        const val SCHEMA_VERSION = 7
         private const val DB_NAME = "solis.db"
 
         fun create(context: Context): SolisDatabase {
             // NOTE: fallbackToDestructiveMigration() is intentionally NOT used.
             // Future schema changes must provide explicit Migration(from, to) definitions.
             return Room.databaseBuilder(context.applicationContext, SolisDatabase::class.java, DB_NAME)
-                .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5)
+                .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7)
                 .addCallback(singleHumanOwnerTriggerCallback())
                 .build()
         }
@@ -295,6 +301,77 @@ abstract class SolisDatabase : RoomDatabase() {
                     "CREATE INDEX IF NOT EXISTS `index_not_interested_posts_createdAt` " +
                         "ON `not_interested_posts` (`createdAt`)",
                 )
+            }
+        }
+
+        /**
+         * v6: API cost analytics breakdowns on `api_usage_logs` (cache /
+         * reasoning tokens and a provider type+name snapshot). Existing rows
+         * keep zero/blank defaults; past breakdowns cannot be backfilled.
+         */
+        val MIGRATION_5_6 = object : Migration(5, 6) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    "ALTER TABLE `api_usage_logs` ADD COLUMN `cachedPromptTokens` INTEGER NOT NULL DEFAULT 0",
+                )
+                db.execSQL(
+                    "ALTER TABLE `api_usage_logs` ADD COLUMN `cacheWritePromptTokens` INTEGER NOT NULL DEFAULT 0",
+                )
+                db.execSQL(
+                    "ALTER TABLE `api_usage_logs` ADD COLUMN `reasoningTokens` INTEGER NOT NULL DEFAULT 0",
+                )
+                db.execSQL(
+                    "ALTER TABLE `api_usage_logs` ADD COLUMN `providerType` TEXT NOT NULL DEFAULT ''",
+                )
+                db.execSQL(
+                    "ALTER TABLE `api_usage_logs` ADD COLUMN `providerName` TEXT NOT NULL DEFAULT ''",
+                )
+            }
+        }
+
+        /**
+         * v7: safety flags and appeals (`safety_flags`) for posts by any
+         * author, plus notification detail/flag linkage so flag and appeal
+         * results can be shown and acted on from the notifications tab.
+         */
+        val MIGRATION_6_7 = object : Migration(6, 7) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `safety_flags` (
+                        `id` TEXT NOT NULL,
+                        `postId` TEXT NOT NULL,
+                        `authorAccountId` TEXT NOT NULL,
+                        `category` TEXT NOT NULL,
+                        `reason` TEXT NOT NULL,
+                        `source` TEXT NOT NULL,
+                        `status` TEXT NOT NULL,
+                        `appealCount` INTEGER NOT NULL,
+                        `lastAppealAt` INTEGER,
+                        `resolvedAt` INTEGER,
+                        `sideEffectsApplied` INTEGER NOT NULL,
+                        `reactionEligible` INTEGER NOT NULL,
+                        `isReactionProcessed` INTEGER NOT NULL,
+                        `reactionPostId` TEXT,
+                        `reactedAt` INTEGER,
+                        `createdAt` INTEGER NOT NULL,
+                        `updatedAt` INTEGER NOT NULL,
+                        PRIMARY KEY(`id`)
+                    )
+                    """.trimIndent(),
+                )
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_safety_flags_postId` ON `safety_flags` (`postId`)")
+                db.execSQL(
+                    "CREATE INDEX IF NOT EXISTS `index_safety_flags_authorAccountId` " +
+                        "ON `safety_flags` (`authorAccountId`)",
+                )
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_safety_flags_status` ON `safety_flags` (`status`)")
+                db.execSQL(
+                    "CREATE INDEX IF NOT EXISTS `index_safety_flags_isReactionProcessed_createdAt` " +
+                        "ON `safety_flags` (`isReactionProcessed`, `createdAt`)",
+                )
+                db.execSQL("ALTER TABLE `notifications` ADD COLUMN `detail` TEXT")
+                db.execSQL("ALTER TABLE `notifications` ADD COLUMN `safetyFlagId` TEXT")
             }
         }
 

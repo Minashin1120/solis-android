@@ -77,8 +77,10 @@ fun ExploreScreen(
     }
     val bookmarkedIds = remember(bookmarks) { bookmarks.map { it.postId }.toSet() }
 
-    val topTrends = remember(analyses) {
+    val postsById = remember(posts) { posts.associateBy { it.id } }
+    val topTrends = remember(analyses, postsById) {
         analyses
+            .filter { postsById[it.postId]?.isHiddenBySafety != true }
             .flatMap { viewModel.container.feedRankingEngine.parseTopics(it.topicsJson) }
             .groupingBy { it }
             .eachCount()
@@ -92,6 +94,9 @@ fun ExploreScreen(
         if (q.isBlank()) return@remember emptyList()
         posts.filter { p ->
             if (p.isHiddenBySafety) return@filter false
+            if (p.repostOfPostId?.let { postsById[it]?.isHiddenBySafety } == true) {
+                return@filter false
+            }
             val author = accountsById[p.authorId]
             if (author?.isBlocked == true) return@filter false
             val topics = viewModel.container.feedRankingEngine.parseTopics(analysesByPostId[p.id]?.topicsJson)

@@ -13,6 +13,7 @@ import com.solis.sns.data.local.entity.NotificationEntity
 import com.solis.sns.data.local.entity.NotInterestedPostEntity
 import com.solis.sns.data.local.entity.UserTopicAffinityEntity
 import com.solis.sns.data.local.entity.PostEntity
+import com.solis.sns.data.local.entity.SafetyFlagEntity
 import com.solis.sns.data.local.entity.SettingsChatMessageEntity
 import kotlinx.coroutines.test.runTest
 import org.junit.After
@@ -245,6 +246,19 @@ class DataExportManagerTest {
                 ),
             ),
         )
+        db.safetyFlagDao().upsert(
+            SafetyFlagEntity(
+                id = "flag_rt",
+                postId = "post_rt",
+                authorAccountId = "ai_rt",
+                category = "MODERATION",
+                reason = "モデレーションで検出",
+                source = "MODERATION",
+                appealCount = 1,
+                createdAt = clock.nowMs(),
+                updatedAt = clock.nowMs(),
+            ),
+        )
         db.engagementDao().insertNotifications(
             listOf(
                 NotificationEntity(
@@ -254,6 +268,16 @@ class DataExportManagerTest {
                     recipientAccountId = "human_rt",
                     targetPostId = "post_rt",
                     createdAt = clock.nowMs(),
+                ),
+                NotificationEntity(
+                    id = "notif_flag_rt",
+                    type = "SAFETY_FLAG",
+                    actorAccountId = "ai_rt",
+                    recipientAccountId = "ai_rt",
+                    targetPostId = "post_rt",
+                    createdAt = clock.nowMs(),
+                    detail = "カテゴリ: MODERATION / 判定経路: MODERATION / 理由: モデレーションで検出",
+                    safetyFlagId = "flag_rt",
                 ),
             ),
         )
@@ -273,8 +297,18 @@ class DataExportManagerTest {
         manager.importZip(ByteArrayInputStream(zipBytes), ImportMode.REPLACE_ALL)
 
         assertEquals(listOf("human_rt"), db.mentionDao().getByPostId("post_rt").map { it.mentionedAccountId })
-        val restoredNotification = db.engagementDao().getAllNotifications().single()
-        assertEquals("human_rt", restoredNotification.recipientAccountId)
+        val restoredNotifications = db.engagementDao().getAllNotifications()
+        assertEquals(
+            "human_rt",
+            restoredNotifications.single { it.id == "notif_rt" }.recipientAccountId,
+        )
+        val restoredFlag = db.safetyFlagDao().getById("flag_rt")
+        assertNotNull(restoredFlag)
+        assertEquals("MODERATION", restoredFlag?.category)
+        assertEquals(1, restoredFlag?.appealCount)
+        val restoredFlagNotification = restoredNotifications.single { it.id == "notif_flag_rt" }
+        assertEquals("flag_rt", restoredFlagNotification.safetyFlagId)
+        assertTrue(restoredFlagNotification.detail.orEmpty().contains("MODERATION"))
         assertEquals(listOf("履歴テスト"), db.settingsChatDao().getAll().map { it.text })
     }
     @Test

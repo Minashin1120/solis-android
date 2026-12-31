@@ -15,6 +15,7 @@ import com.solis.sns.data.llm.provider.AnthropicProvider
 import com.solis.sns.data.llm.provider.GeminiProvider
 import com.solis.sns.data.llm.provider.ModerationService
 import com.solis.sns.data.llm.provider.OpenAiCompatibleProvider
+import com.solis.sns.data.llm.provider.IdeogramProvider
 import com.solis.sns.data.llm.provider.XaiGrokProvider
 import com.solis.sns.data.local.SolisDatabase
 import com.solis.sns.data.local.prefs.AppPreferences
@@ -24,6 +25,7 @@ import com.solis.sns.domain.algorithm.FeedRankingEngine
 import com.solis.sns.domain.algorithm.InteractionTracker
 import com.solis.sns.domain.algorithm.PostAnalysisService
 import com.solis.sns.domain.mention.MentionService
+import com.solis.sns.domain.safety.SafetyFlagService
 import com.solis.sns.domain.simulation.AiAccountGenerator
 import com.solis.sns.domain.simulation.AiContentGenerator
 import com.solis.sns.domain.simulation.AiImageGenerator
@@ -58,6 +60,7 @@ class SolisAppContainer(
     val geminiProvider = GeminiProvider(httpClient)
     val anthropicProvider = AnthropicProvider(httpClient)
     val xaiGrokProvider = XaiGrokProvider(httpClient)
+    val ideogramProvider = IdeogramProvider(httpClient)
     val openAiCompatibleProvider = OpenAiCompatibleProvider(httpClient)
     val moderationService = ModerationService(httpClient)
 
@@ -81,6 +84,7 @@ class SolisAppContainer(
         geminiProvider = geminiProvider,
         anthropicProvider = anthropicProvider,
         xaiGrokProvider = xaiGrokProvider,
+        ideogramProvider = ideogramProvider,
         openAiCompatibleProvider = openAiCompatibleProvider,
         moderationService = moderationService,
         onCircuitBreakerTripped = { providerName, reason ->
@@ -93,6 +97,26 @@ class SolisAppContainer(
 
     val feedRankingEngine = FeedRankingEngine()
 
+    val mentionService = MentionService(
+        accountDao = database.accountDao(),
+        mentionDao = database.mentionDao(),
+        engagementDao = database.engagementDao(),
+        notificationHelper = notificationHelper,
+        clock = clock,
+    )
+
+    val safetyFlagService = SafetyFlagService(
+        accountDao = database.accountDao(),
+        postDao = database.postDao(),
+        postAnalysisDao = database.postAnalysisDao(),
+        engagementDao = database.engagementDao(),
+        safetyFlagDao = database.safetyFlagDao(),
+        router = llmRouter,
+        mediaStorage = mediaStorage,
+        mentionService = mentionService,
+        clock = clock,
+    )
+
     val postAnalysisService = PostAnalysisService(
         postDao = database.postDao(),
         postAnalysisDao = database.postAnalysisDao(),
@@ -100,6 +124,7 @@ class SolisAppContainer(
         router = llmRouter,
         mediaStorage = mediaStorage,
         clock = clock,
+        safetyFlagService = safetyFlagService,
     )
 
     val interactionTracker = InteractionTracker(
@@ -112,14 +137,6 @@ class SolisAppContainer(
         algorithmDao = database.algorithmDao(),
         postAnalysisDao = database.postAnalysisDao(),
         router = llmRouter,
-        clock = clock,
-    )
-
-    val mentionService = MentionService(
-        accountDao = database.accountDao(),
-        mentionDao = database.mentionDao(),
-        engagementDao = database.engagementDao(),
-        notificationHelper = notificationHelper,
         clock = clock,
     )
 
@@ -147,6 +164,7 @@ class SolisAppContainer(
         postAnalysisService = postAnalysisService,
         clock = clock,
         mentionService = mentionService,
+        safetyFlagService = safetyFlagService,
     )
 
     val simulationEngine = SimulationEngine(
@@ -155,6 +173,7 @@ class SolisAppContainer(
         postAnalysisDao = database.postAnalysisDao(),
         engagementDao = database.engagementDao(),
         mentionDao = database.mentionDao(),
+        safetyFlagDao = database.safetyFlagDao(),
         searchHistoryDao = database.searchHistoryDao(),
         algorithmDao = database.algorithmDao(),
         preferences = preferences,
@@ -200,6 +219,7 @@ class SolisAppContainer(
         preferences = preferences,
         notificationHelper = notificationHelper,
         clock = clock,
+        safetyFlagService = safetyFlagService,
     )
 
     val appUpdateClient = GitHubAppUpdateClient(

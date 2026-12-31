@@ -137,8 +137,13 @@ object MentionReactionPolicy {
         return (BASE_PROBABILITY * massMentionFactor * repeatFactor).coerceIn(0.0, 0.95)
     }
 
-    fun isDue(mentionCreatedAtMs: Long, nowMs: Long, forceDue: Boolean): Boolean =
-        forceDue || nowMs - mentionCreatedAtMs >= MIN_DELAY_MS
+    fun isDue(
+        mentionCreatedAtMs: Long,
+        nowMs: Long,
+        forceDue: Boolean,
+        minDelayMs: Long = MIN_DELAY_MS,
+    ): Boolean =
+        forceDue || nowMs - mentionCreatedAtMs >= minDelayMs
 
     fun isExpired(mentionCreatedAtMs: Long, nowMs: Long): Boolean =
         nowMs - mentionCreatedAtMs > EXPIRY_MS

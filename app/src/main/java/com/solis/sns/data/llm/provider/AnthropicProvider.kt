@@ -1,6 +1,8 @@
 package com.solis.sns.data.llm.provider
 
 import com.solis.sns.data.llm.LlmCallException
+import com.solis.sns.data.llm.LlmEffort
+import com.solis.sns.data.llm.ReasoningEffortMapper
 import com.solis.sns.data.llm.LlmProviderClient
 import com.solis.sns.data.llm.LlmRequest
 import com.solis.sns.data.llm.LlmResponse
@@ -40,6 +42,25 @@ class AnthropicProvider(
         model: LlmModelConfigEntity,
         request: LlmRequest,
     ): LlmResponse = withContext(Dispatchers.IO) {
+        try {
+            executeOnce(provider, apiKey, model, request, includeEffort = true)
+        } catch (e: EffortRejectedException) {
+            // A model that rejects output_config.effort (unknown/newer model
+            // shape) is retried once without it; a rejected request
+            // generates nothing, so the retry is the first billable attempt.
+            executeOnce(provider, apiKey, model, request, includeEffort = false)
+        }
+    }
+
+    private class EffortRejectedException : Exception()
+
+    private fun executeOnce(
+        provider: LlmProviderEntity,
+        apiKey: String,
+        model: LlmModelConfigEntity,
+        request: LlmRequest,
+        includeEffort: Boolean,
+    ): LlmResponse {
         val base = provider.baseUrl.trimEnd('/')
         val url = if (base.endsWith("/messages")) base else "$base/messages"
 
@@ -50,6 +71,14 @@ class AnthropicProvider(
             put("model", model.modelId)
             put("max_tokens", request.maxTokens)
             put("temperature", request.temperature.coerceIn(0.0, 1.0))
+            if (includeEffort) {
+                ReasoningEffortMapper.anthropicEffort(
+                    request.effort ?: LlmEffort.DEFAULT,
+                    model.modelId,
+                )?.let { effort ->
+                    put("output_config", buildJsonObject { put("effort", effort) })
+                }
+            }
             if (systemText.isNotBlank()) {
                 if (request.cacheStablePrefix) {
                     // Anthropic caching is opt-in via cache_control. Only the
@@ -136,6 +165,11 @@ class AnthropicProvider(
                 throw LlmCallException.AuthOrForbidden("Anthropic 認証エラー (${resp.code}): $raw", resp.code)
             }
             if (!resp.isSuccessful) {
+                if (resp.code == 400 && includeEffort &&
+                    (raw.contains("output_config") || raw.contains("effort"))
+                ) {
+                    throw EffortRejectedException()
+                }
                 if (raw.contains("policy", ignoreCase = true) || raw.contains("safety", ignoreCase = true) || raw.contains("refus", ignoreCase = true)) {
                     throw LlmCallException.SafetyRefusal("Anthropic ポリシー拒否 (${resp.code}): $raw", resp.code)
                 }
@@ -165,6 +199,9 @@ class AnthropicProvider(
             val inputTokens = usageObj?.get("input_tokens")?.jsonPrimitive?.longOrNull ?: 0L
             val outputTokens = usageObj?.get("output_tokens")?.jsonPrimitive?.longOrNull ?: 0L
             val cachedTokens = usageObj?.get("cache_read_input_tokens")?.jsonPrimitive?.longOrNull ?: 0L
+            val cacheWriteTokens = usageObj?.get("cache_creation_input_tokens")?.jsonPrimitive?.longOrNull ?: 0L
+            val reasoningTokens = (usageObj?.get("output_tokens_details") as? JsonObject)
+                ?.get("thinking_tokens")?.jsonPrimitive?.longOrNull ?: 0L
 
             LlmResponse(
                 text = text,
@@ -173,6 +210,8 @@ class AnthropicProvider(
                     promptTokens = inputTokens,
                     completionTokens = outputTokens,
                     cachedPromptTokens = cachedTokens,
+                    cacheWritePromptTokens = cacheWriteTokens,
+                    reasoningTokens = reasoningTokens,
                 ),
                 finishReason = stopReason,
             )

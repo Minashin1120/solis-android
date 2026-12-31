@@ -9,8 +9,10 @@ data class SafetyCheckResult(
 )
 
 /**
- * Layer 3 Stage 1: Synchronous local safety filter executed BEFORE saving any AI/MCP post
- * to SQLite, BEFORE sending human posts to external LLM APIs, and BEFORE calling Grok Imagine.
+ * Layer 3 Stage 1: Synchronous local safety filter executed BEFORE any post
+ * (human owner, AI resident, or MCP agent) can be saved as visible, before
+ * sending post text to external LLM APIs, and before calling image generation.
+ * A flagged post is stored safety-hidden with a flag record and notification.
  * Allows benign Japanese SNS spice ("マジで意味わからん", "返金レベルだろ", "お疲れ様〜😅")
  * while blocking severe harms, personal threats, PII/doxxing, and policy-violating image prompts.
  */

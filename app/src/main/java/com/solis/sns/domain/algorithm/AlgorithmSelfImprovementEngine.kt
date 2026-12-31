@@ -20,6 +20,21 @@ private data class WeightProposalResponse(
     val rationale: String = "行動ログに基づく重み微調整",
 )
 
+sealed class SelfImprovementResult {
+    data class Applied(
+        val version: Int,
+        val rationale: String,
+        val signalCount: Int,
+        val weightChanges: List<String>,
+    ) : SelfImprovementResult()
+
+    /** Conditions not met; nothing was changed and no model call was made. */
+    data class Skipped(val reason: String) : SelfImprovementResult()
+
+    /** The model call failed (no model configured, budget, provider error). */
+    data class Failed(val reason: String) : SelfImprovementResult()
+}
+
 /**
  * Periodically asks the `ALGORITHM_SELF_IMPROVEMENT` role model to diagnose user engagement
  * statistics and propose updated ranking weights, guarded by WeightSafetyGuard and stored
@@ -56,7 +71,24 @@ class AlgorithmSelfImprovementEngine(
     suspend fun maybeOptimize(
         settings: SolisSettings,
         force: Boolean = false,
-    ): AlgorithmWeightVersionEntity? {
+    ): AlgorithmWeightVersionEntity? =
+        when (val result = optimizeWithReport(settings, force)) {
+            is SelfImprovementResult.Applied ->
+                algorithmDao.getAllWeightVersions().firstOrNull { it.version == result.version }
+            else -> null
+        }
+
+    /**
+     * Runs one self-improvement cycle and reports exactly what happened.
+     * [force] (manual / settings-assistant execution) bypasses only the
+     * interval gate; the minimum-signal gate always applies, so a forced run
+     * on too little data is [SelfImprovementResult.Skipped] with the reason
+     * instead of silently lowering the threshold.
+     */
+    suspend fun optimizeWithReport(
+        settings: SolisSettings,
+        force: Boolean = false,
+    ): SelfImprovementResult {
         val active = ensureInitialWeights()
         val unprocessed = algorithmDao.getUnprocessedInteractions()
         val elapsedHours = (clock.nowMs() - active.createdAt) / 3_600_000L
@@ -65,9 +97,18 @@ class AlgorithmSelfImprovementEngine(
         // interactions the model keeps guessing "quality up, controversy
         // down" and the feed drifts bland. Time alone is not a signal.
         val minSignals = settings.selfImproveMinInteractions.coerceAtLeast(MIN_SIGNALS_FLOOR)
-        if (unprocessed.size < minSignals) return null
+        if (unprocessed.size < minSignals) {
+            return SelfImprovementResult.Skipped(
+                "未処理の行動ログが${unprocessed.size}件で、最小行動数${minSignals}件" +
+                    "（下限${MIN_SIGNALS_FLOOR}件）に達していないため見送りました。" +
+                    "設定は変更していません。いいね・滞在などの行動がたまると実行できます",
+            )
+        }
         if (!force && elapsedHours < settings.selfImproveIntervalHours && unprocessed.size < minSignals * 2) {
-            return null
+            return SelfImprovementResult.Skipped(
+                "前回の自己改善から${elapsedHours}時間で、実行間隔${settings.selfImproveIntervalHours}時間に" +
+                    "達していないため見送りました",
+            )
         }
 
         val currentWeights = runCatching { json.decodeFromString<RankingWeights>(active.weightsJson) }
@@ -119,7 +160,11 @@ $metricsSummary
                 ),
                 settings = settings,
             )
-        }.getOrNull() ?: return null
+        }.getOrElse { e ->
+            return SelfImprovementResult.Failed(
+                "自己改善モデルの呼び出しに失敗しました: ${e.message ?: e.javaClass.simpleName}",
+            )
+        }
 
         val cleaned = PostAnalysisService.extractJsonObjectString(routed.response.text)
         val proposal = runCatching { json.decodeFromString<WeightProposalResponse>(cleaned) }
@@ -138,7 +183,39 @@ $metricsSummary
         algorithmDao.upsertWeightVersion(newEntity)
         algorithmDao.activateWeightVersion(nextVersionNum)
         algorithmDao.markInteractionsProcessed(unprocessed.map { it.id })
-        return newEntity
+        return SelfImprovementResult.Applied(
+            version = nextVersionNum,
+            rationale = newEntity.rationale,
+            signalCount = unprocessed.size,
+            weightChanges = weightChangeSummary(currentWeights, guardedWeights),
+        )
+    }
+
+    /** Largest weight movements, formatted for chat / insight display. */
+    fun weightChangeSummary(before: RankingWeights, after: RankingWeights): List<String> {
+        val fields = listOf(
+            "sentiment" to (before.sentiment to after.sentiment),
+            "informativeness" to (before.informativeness to after.informativeness),
+            "humor" to (before.humor to after.humor),
+            "relatability" to (before.relatability to after.relatability),
+            "controversy" to (before.controversy to after.controversy),
+            "creativity" to (before.creativity to after.creativity),
+            "conversational" to (before.conversational to after.conversational),
+            "depth" to (before.depth to after.depth),
+            "qualityScore" to (before.qualityScore to after.qualityScore),
+            "topicAffinity" to (before.topicAffinity to after.topicAffinity),
+            "authorAffinity" to (before.authorAffinity to after.authorAffinity),
+            "socialEngagement" to (before.socialEngagement to after.socialEngagement),
+            "freshness" to (before.freshness to after.freshness),
+            "explorationRate" to (before.explorationRate to after.explorationRate),
+        )
+        return fields
+            .filter { (_, pair) -> kotlin.math.abs(pair.second - pair.first) >= 0.005 }
+            .sortedByDescending { (_, pair) -> kotlin.math.abs(pair.second - pair.first) }
+            .take(6)
+            .map { (name, pair) ->
+                "$name: ${"%.2f".format(pair.first)} → ${"%.2f".format(pair.second)}"
+            }
     }
 
     companion object {

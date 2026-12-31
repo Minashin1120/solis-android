@@ -28,6 +28,8 @@ private data class GeneratedPersonaJson(
     val speakingStyle: String = "",
     val personalitySummary: String = "",
     val activeHours: List<Int> = emptyList(),
+    /** Fixed at persona generation: rare fast-reply trait (see InstantResponderPolicy). */
+    val instantResponder: Boolean = false,
 )
 
 /**
@@ -100,6 +102,17 @@ class AiAccountGenerator(
         }
 
         val activeHoursPreset = pickActiveHoursPreset()
+        // Rare fixed trait, decided once here together with the active
+        // hours: instant responders reply to the owner within roughly ten
+        // seconds, but only inside those hours. The population cap keeps
+        // them scarce even if the probability roll keeps succeeding.
+        val existingInstantResponders = accountDao.getAutonomousAiAccounts()
+            .count { InstantResponderPolicy.isInstantResponder(it) }
+        val instantResponder = InstantResponderPolicy.shouldSpawn(
+            randomValue = random.nextDouble(),
+            currentPopulation = currentCount,
+            existingInstantResponders = existingInstantResponders,
+        )
         val prompt = buildString {
             appendLine("日本のSNSにいそうな架空の一般ユーザー（成人・年齢非公開）のプロフィールとペルソナを1名分 JSON で生成してください。")
             appendLine("アーキタイプ: ${spec.labelJa}")
@@ -110,6 +123,9 @@ class AiAccountGenerator(
             appendLine("表示名はリアルな日本のネットネーム（ひらがな・漢字・カタカナ・英字を適度に混ぜる）にし、handle は半角英数字とアンダースコアのみ（4〜15文字）にしてください。")
             appendLine("表示名と handle は完全に架空のものにしてください。実在の著名人・配信者・YouTuber・VTuber・ブランド・企業名と同一または紛らわしい名前は絶対に使わないでください。")
             appendLine("speakingStyle は常体（タメ口）を基本とし、この住民だけの語彙・口癖・語尾の癖を具体的に書いてください。同じアーキタイプの他住民と被る定型句は避けてください。")
+            if (instantResponder) {
+                appendLine("この住民は通知に気づくのが早く、活動時間帯 $activeHoursPreset の間はよくSNSを見ていて返信が速いタイプです。personalitySummary と speakingStyle にその雰囲気を自然に含め、activeHours は $activeHoursPreset のままにしてください。")
+            }
             appendLine("JSON出力例:")
             appendLine("""{"displayName":"もっちー@珈琲","handle":"mocchi_coffee","bio":"在宅エンジニア。美味しいコーヒーとキーボード沼。","interests":["コーヒー","プログラミング","散歩"],"speakingStyle":"やわらかいタメ口、たまに絵文字","personalitySummary":"穏やかで好奇心旺盛","activeHours":[8,9,12,13,19,20,21,22,23]}""")
         }
@@ -168,11 +184,18 @@ class AiAccountGenerator(
             if (isEmpty()) addAll(spec.defaultTopics)
         }.distinct().take(6)
 
-        val activeHours = parsed?.activeHours
-            ?.filter { it in 0..23 }
-            ?.distinct()
-            ?.takeIf { it.size >= 4 }
-            ?: activeHoursPreset
+        // Instant responders keep the preset hours decided above so the
+        // trait and its active window stay fixed as a pair; everyone else
+        // may keep the hours the persona model proposed.
+        val activeHours = if (instantResponder) {
+            activeHoursPreset
+        } else {
+            parsed?.activeHours
+                ?.filter { it in 0..23 }
+                ?.distinct()
+                ?.takeIf { it.size >= 4 }
+                ?: activeHoursPreset
+        }
 
         val personaJson = json.encodeToString(
             GeneratedPersonaJson(
@@ -186,6 +209,7 @@ class AiAccountGenerator(
                 ).joinToString("。"),
                 personalitySummary = parsed?.personalitySummary.orEmpty().ifBlank { spec.labelJa },
                 activeHours = activeHours,
+                instantResponder = instantResponder,
             ),
         )
 
@@ -203,7 +227,11 @@ class AiAccountGenerator(
             personaJson = personaJson,
             interestTopicsJson = json.encodeToString(interests),
             assignedModelConfigId = postingTarget.model.id,
-            activityLevel = 0.35 + random.nextDouble() * 0.55,
+            activityLevel = if (instantResponder) {
+                0.75 + random.nextDouble() * 0.20
+            } else {
+                0.35 + random.nextDouble() * 0.55
+            },
             activeHoursJson = json.encodeToString(activeHours),
             createdAt = clock.nowMs(),
         )

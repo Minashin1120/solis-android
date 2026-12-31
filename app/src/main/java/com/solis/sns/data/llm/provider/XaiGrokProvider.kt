@@ -4,6 +4,8 @@ import com.solis.sns.data.llm.ImageGenProviderClient
 import com.solis.sns.data.llm.ImageGenRequest
 import com.solis.sns.data.llm.ImageGenResponse
 import com.solis.sns.data.llm.LlmCallException
+import com.solis.sns.data.llm.LlmEffort
+import com.solis.sns.data.llm.ReasoningEffortMapper
 import com.solis.sns.data.llm.LlmProviderClient
 import com.solis.sns.data.llm.LlmRequest
 import com.solis.sns.data.llm.LlmResponse
@@ -55,23 +57,15 @@ class XaiGrokProvider(
             put("max_output_tokens", request.maxTokens)
             put("temperature", request.temperature.coerceIn(0.0, 1.0))
 
-            // Reasoning effort per SpaceXSI official spec:
-            // - grok-4.3 supports "none" / "low" / "medium"
-            // - grok-4.5 / 4.6 / 4.7 do NOT allow "none" (400 error); use "low" for SNS/fast tasks
-            // - non-reasoning models omit reasoning field
-            val lowerModel = model.modelId.lowercase()
-            if (!lowerModel.contains("non-reasoning")) {
-                when {
-                    lowerModel.startsWith("grok-4.3") -> {
-                        val effort = if (request.fastTask && model.disableThinkingForFastTasks) "none" else "low"
-                        put("reasoning", buildJsonObject { put("effort", effort) })
-                    }
-                    lowerModel.startsWith("grok-4.5") ||
-                        lowerModel.startsWith("grok-4.6") ||
-                        lowerModel.startsWith("grok-4.7") -> {
-                        put("reasoning", buildJsonObject { put("effort", "low") })
-                    }
-                }
+            // Reasoning effort per SpaceXSI official spec, clamped per model
+            // by ReasoningEffortMapper (only grok-4.3 accepts "none"; high
+            // needs grok-4.5+, xhigh grok-4.6+; non-reasoning models omit it).
+            ReasoningEffortMapper.xaiEffort(
+                effort = request.effort ?: LlmEffort.DEFAULT,
+                modelId = model.modelId,
+                fastTaskDisable = request.fastTask && model.disableThinkingForFastTasks,
+            )?.let { effort ->
+                put("reasoning", buildJsonObject { put("effort", effort) })
             }
 
             if (request.expectJson) {
@@ -252,10 +246,16 @@ class XaiGrokProvider(
         val outputTokens = usageObj["output_tokens"]?.jsonPrimitive?.longOrNull ?: 0L
         val ticks = usageObj["cost_in_usd_ticks"]?.jsonPrimitive?.longOrNull
         val exactCostUsd = ticks?.let { it.toDouble() / TICKS_PER_USD }
+        val cachedTokens = (usageObj["input_tokens_details"] as? JsonObject)
+            ?.get("cached_tokens")?.jsonPrimitive?.longOrNull ?: 0L
+        val reasoningTokens = (usageObj["output_tokens_details"] as? JsonObject)
+            ?.get("reasoning_tokens")?.jsonPrimitive?.longOrNull ?: 0L
         return LlmUsage(
             promptTokens = inputTokens,
             completionTokens = outputTokens,
             exactCostUsd = exactCostUsd,
+            cachedPromptTokens = cachedTokens,
+            reasoningTokens = reasoningTokens,
         )
     }
 

@@ -83,6 +83,8 @@ class SettingsRegistryTest {
         assertTrue(SettingsRegistry.filterSettings(" ").size == SettingsRegistry.descriptors.size)
 
         assertTrue(SettingsRegistry.filterNavItems("アルゴリズム").any { it.key == "algorithm" })
+        assertTrue(SettingsRegistry.filterNavItems("モデレーション").any { it.key == "moderation" })
+        assertTrue(SettingsRegistry.filterNavItems("安全フラグ").any { it.key == "moderation" })
         assertTrue(SettingsRegistry.filterNavItems("XYZ").isEmpty())
     }
 

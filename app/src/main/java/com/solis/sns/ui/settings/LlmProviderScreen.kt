@@ -42,6 +42,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
+import com.solis.sns.domain.analytics.ApiLimitStatusBuilder
 import com.solis.sns.data.llm.ProviderPresets
 import com.solis.sns.data.llm.ProviderType
 import com.solis.sns.data.local.entity.LlmProviderEntity
@@ -55,6 +56,14 @@ fun LlmProviderScreen(
 ) {
     val providers by viewModel.providers.collectAsState()
     val models by viewModel.models.collectAsState()
+    val usageLogs by viewModel.apiUsageLogs.collectAsState()
+    val settings by viewModel.settings.collectAsState()
+    val limitStatus = remember(usageLogs, providers, settings) {
+        viewModel.currentApiLimitStatus(usageLogs, providers, settings)
+    }
+    val providerLimitById = remember(limitStatus) {
+        limitStatus.providers.associateBy { it.providerId }
+    }
 
     var selectedPresetType by remember { mutableStateOf(ProviderPresets.presets.first().providerType) }
     var apiKeyInput by remember { mutableStateOf("") }
@@ -171,6 +180,18 @@ fun LlmProviderScreen(
             HorizontalDivider()
 
             Text("登録済みプロバイダー (${providers.size})", style = MaterialTheme.typography.titleMedium)
+            Text(
+                text = ApiLimitStatusBuilder.summaryLines(limitStatus).first(),
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            if (limitStatus.settingsChatBudgetSeparated) {
+                Text(
+                    text = ApiLimitStatusBuilder.summaryLines(limitStatus)[1],
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
 
             providers.forEach { prov ->
                 val provModels = models.filter { it.providerId == prov.id }
@@ -215,6 +236,18 @@ fun LlmProviderScreen(
                             append(" (超過停止 ${prov.budgetPauseDurationMinutes / 60}時間)")
                         }
                         Text(budgetText, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        providerLimitById[prov.id]?.let { limit ->
+                            Text(
+                                text = "使用量: " + ApiLimitStatusBuilder.providerLine(limit)
+                                    .substringAfter(": "),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = if (limit.isBudgetPaused) {
+                                    MaterialTheme.colorScheme.error
+                                } else {
+                                    MaterialTheme.colorScheme.onSurfaceVariant
+                                },
+                            )
+                        }
 
                         FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                             OutlinedButton(onClick = { viewModel.testProviderConnection(prov) }) { Text("接続テスト") }

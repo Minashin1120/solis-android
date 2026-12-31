@@ -4,6 +4,7 @@ import com.solis.sns.core.crypto.SecretCipher
 import com.solis.sns.core.time.Clock
 import com.solis.sns.data.llm.provider.AnthropicProvider
 import com.solis.sns.data.llm.provider.GeminiProvider
+import com.solis.sns.data.llm.provider.IdeogramProvider
 import com.solis.sns.data.llm.provider.ModerationResult
 import com.solis.sns.data.llm.provider.ModerationService
 import com.solis.sns.data.llm.provider.OpenAiCompatibleProvider
@@ -47,6 +48,7 @@ class LlmRouter(
     private val geminiProvider: GeminiProvider,
     private val anthropicProvider: AnthropicProvider,
     private val xaiGrokProvider: XaiGrokProvider,
+    private val ideogramProvider: IdeogramProvider,
     private val openAiCompatibleProvider: OpenAiCompatibleProvider,
     private val moderationService: ModerationService,
     private val onCircuitBreakerTripped: (providerName: String, reason: String) -> Unit = { _, _ -> },
@@ -198,6 +200,10 @@ class LlmRouter(
     ): Result<String> = runCatching {
         val validation = ProviderSafetyPolicy.validateEndpointUrl(provider.providerType, provider.baseUrl)
         require(validation.isValid) { validation.errorMessage ?: "不正なURLです" }
+        if (provider.providerType == ProviderType.IDEOGRAM) {
+            // Image-only provider: dry_run price quote, no generation/billing.
+            return@runCatching ideogramProvider.testConnection(provider, plainApiKey, model)
+        }
         val client = resolveTextClient(provider.providerType)
         val resp = client.complete(
             provider = provider,
@@ -244,10 +250,23 @@ class LlmRouter(
             is ReservationResult.Rejected -> throw LlmCallException.BudgetExceeded(res.reason)
         }
 
+        // Resolve the user's global / per-purpose reasoning effort unless the
+        // caller pinned an explicit level for this call.
+        val effectiveRequest = if (request.effort != null) {
+            request
+        } else {
+            val purposeBucket = if (purpose == ApiPurpose.SETTINGS_CHAT) {
+                LlmEffortPurpose.SETTINGS_CHAT
+            } else {
+                LlmEffortResolver.purposeForRole(purpose)
+            }
+            request.copy(effort = LlmEffortResolver.resolve(settings, purposeBucket))
+        }
+
         val startMs = clock.nowMs()
         try {
             val client = resolveTextClient(target.provider.providerType)
-            val response = client.complete(target.provider, apiKey, target.model, request)
+            val response = client.complete(target.provider, apiKey, target.model, effectiveRequest)
             quotaManager.settleReservation(
                 reservation = reservation,
                 model = target.model,
@@ -289,11 +308,13 @@ class LlmRouter(
         ProviderType.GEMINI -> geminiProvider
         ProviderType.ANTHROPIC -> anthropicProvider
         ProviderType.XAI_GROK -> xaiGrokProvider
+        ProviderType.IDEOGRAM -> ideogramProvider
         else -> openAiCompatibleProvider
     }
 
     private fun resolveImageClient(providerType: String): ImageGenProviderClient? = when (providerType) {
         ProviderType.XAI_GROK -> xaiGrokProvider
+        ProviderType.IDEOGRAM -> ideogramProvider
         else -> null
     }
 }

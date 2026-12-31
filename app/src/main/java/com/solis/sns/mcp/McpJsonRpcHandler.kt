@@ -3,6 +3,7 @@ package com.solis.sns.mcp
 import com.solis.sns.core.media.MediaStorage
 import com.solis.sns.core.notification.SolisNotificationHelper
 import com.solis.sns.core.time.Clock
+import com.solis.sns.data.llm.LlmImageInput
 import com.solis.sns.data.llm.LlmRouter
 import com.solis.sns.data.local.dao.AccountDao
 import com.solis.sns.data.local.dao.EngagementDao
@@ -23,6 +24,9 @@ import com.solis.sns.domain.algorithm.FeedRankingEngine
 import com.solis.sns.domain.algorithm.PostAnalysisService
 import com.solis.sns.domain.mention.MentionService
 import com.solis.sns.domain.safety.OutputSafetyFilter
+import com.solis.sns.domain.safety.SafetyAppealPolicy
+import com.solis.sns.domain.safety.SafetyFlagCheck
+import com.solis.sns.domain.safety.SafetyFlagService
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
@@ -42,7 +46,9 @@ import java.util.UUID
 /**
  * Handles JSON-RPC 2.0 requests compliant with MCP protocol version `2026-07-28`.
  * Enforces rate limits, idempotency keys, own-account authorization boundaries,
- * pre-publish OutputSafetyFilter + ModerationService, EXIF stripping for Base64 images,
+ * the shared pre-publish safety check (OutputSafetyFilter + ModerationService
+ * when configured) with safety-flag recording and appeals, EXIF stripping
+ * for Base64 images,
  * and full audit logging.
  */
 class McpJsonRpcHandler(
@@ -61,6 +67,7 @@ class McpJsonRpcHandler(
     private val preferences: AppPreferences,
     private val notificationHelper: SolisNotificationHelper?,
     private val clock: Clock,
+    private val safetyFlagService: SafetyFlagService? = null,
     private val json: Json = Json { ignoreUnknownKeys = true; isLenient = true },
 ) {
     suspend fun handleRequest(
@@ -184,7 +191,8 @@ class McpJsonRpcHandler(
             add(toolSchema("solis_follow_account", "Follow or unfollow an account", mapOf("account_id" to "string", "follow" to "boolean", "idempotency_key" to "string"), listOf("account_id")))
             add(toolSchema("solis_mute_account", "Mute or unmute an account", mapOf("account_id" to "string", "mute" to "boolean", "idempotency_key" to "string"), listOf("account_id")))
             add(toolSchema("solis_block_account", "Block or unblock an account", mapOf("account_id" to "string", "block" to "boolean", "idempotency_key" to "string"), listOf("account_id")))
-            add(toolSchema("solis_get_my_notifications", "Read notifications for this agent (mentions and reactions to its posts)", mapOf("limit" to "integer")))
+            add(toolSchema("solis_get_my_notifications", "Read notifications for this agent (mentions, reactions, and safety-flag notices with detail and safety_flag_id)", mapOf("limit" to "integer")))
+            add(toolSchema("solis_appeal_safety_flag", "Appeal one of this agent's own safety flags (max 3 appeals; re-review may overturn or uphold)", mapOf("flag_id" to "string", "idempotency_key" to "string"), listOf("flag_id")))
             add(toolSchema("solis_update_my_profile", "Update this agent's display name or bio", mapOf("display_name" to "string", "bio" to "string", "idempotency_key" to "string")))
         }
         return jsonRpcResult(id, buildJsonObject { put("tools", tools) })
@@ -240,7 +248,8 @@ class McpJsonRpcHandler(
             "solis_get_post_thread" -> {
                 val postId = args["post_id"]?.jsonPrimitive?.contentOrNull
                     ?: return toolErrorResult(id, "post_id is required")
-                val root = postDao.getById(postId) ?: return toolErrorResult(id, "Post not found: $postId")
+                val root = postDao.getById(postId)?.takeUnless { it.isHiddenBySafety }
+                    ?: return toolErrorResult(id, "Post not found: $postId")
                 val replies = postDao.getReplies(postId)
                 val accounts = accountDao.getAll().associateBy { it.id }
                 val obj = buildJsonObject {
@@ -262,26 +271,28 @@ class McpJsonRpcHandler(
 
             "solis_create_post" -> {
                 val content = args["content"]?.jsonPrimitive?.contentOrNull.orEmpty().trim()
-                val safety = OutputSafetyFilter.inspectPostText(content)
-                if (!safety.allowed) {
-                    return toolErrorResult(id, "Blocked by safety filter: ${safety.reason}")
-                }
-                if (router != null) {
-                    val mod = router.moderateIfConfigured(content)
-                    if (!mod.allowed) {
-                        return toolErrorResult(id, "Blocked by moderation service: ${mod.reason}")
-                    }
-                }
                 val savedImagePaths = saveBase64Images(args["images_base64"] as? JsonArray)
+                if (content.isBlank() && savedImagePaths.isEmpty()) {
+                    return toolErrorResult(id, "content is required")
+                }
+                val safety = checkMcpSafety(content, savedImagePaths)
                 val post = PostEntity(
                     id = "mcp_post_${UUID.randomUUID()}",
                     authorId = agent.id,
                     content = OutputSafetyFilter.normalize(content),
                     imageUri = savedImagePaths.firstOrNull(),
                     imageUrisJson = json.encodeToString(savedImagePaths),
-                    analysisStatus = AnalysisStatus.PENDING,
+                    analysisStatus = if (safety.allowed) {
+                        AnalysisStatus.PENDING
+                    } else {
+                        AnalysisStatus.SKIPPED_SAFETY
+                    },
+                    isHiddenBySafety = !safety.allowed,
                     createdAt = now,
                 )
+                if (!safety.allowed) {
+                    return recordMcpFlagOrError(id, post, agent, safety, savedImagePaths)
+                }
                 postDao.upsert(post)
                 val mentioned = mentionService?.recordMentions(post, agent, settings.snsOsNotificationsEnabled)
                     .orEmpty()
@@ -295,20 +306,14 @@ class McpJsonRpcHandler(
             "solis_reply_post" -> {
                 val targetId = args["post_id"]?.jsonPrimitive?.contentOrNull
                     ?: return toolErrorResult(id, "post_id is required")
-                val target = postDao.getById(targetId)
+                val target = postDao.getById(targetId)?.takeUnless { it.isHiddenBySafety }
                     ?: return toolErrorResult(id, "Target post not found: $targetId")
                 val content = args["content"]?.jsonPrimitive?.contentOrNull.orEmpty().trim()
-                val safety = OutputSafetyFilter.inspectPostText(content)
-                if (!safety.allowed) {
-                    return toolErrorResult(id, "Blocked by safety filter: ${safety.reason}")
-                }
-                if (router != null) {
-                    val mod = router.moderateIfConfigured(content)
-                    if (!mod.allowed) {
-                        return toolErrorResult(id, "Blocked by moderation service: ${mod.reason}")
-                    }
-                }
                 val savedImagePaths = saveBase64Images(args["images_base64"] as? JsonArray)
+                if (content.isBlank() && savedImagePaths.isEmpty()) {
+                    return toolErrorResult(id, "content is required")
+                }
+                val safety = checkMcpSafety(content, savedImagePaths)
                 val reply = PostEntity(
                     id = "mcp_reply_${UUID.randomUUID()}",
                     authorId = agent.id,
@@ -318,9 +323,17 @@ class McpJsonRpcHandler(
                     replyToPostId = target.id,
                     rootThreadPostId = target.rootThreadPostId ?: target.id,
                     threadDepth = target.threadDepth + 1,
-                    analysisStatus = AnalysisStatus.PENDING,
+                    analysisStatus = if (safety.allowed) {
+                        AnalysisStatus.PENDING
+                    } else {
+                        AnalysisStatus.SKIPPED_SAFETY
+                    },
+                    isHiddenBySafety = !safety.allowed,
                     createdAt = now,
                 )
+                if (!safety.allowed) {
+                    return recordMcpFlagOrError(id, reply, agent, safety, savedImagePaths)
+                }
                 postDao.upsert(reply)
                 val mentioned = mentionService?.recordMentions(reply, agent, settings.snsOsNotificationsEnabled)
                     .orEmpty()
@@ -353,8 +366,12 @@ class McpJsonRpcHandler(
             "solis_repost_post" -> {
                 val targetId = args["post_id"]?.jsonPrimitive?.contentOrNull
                     ?: return toolErrorResult(id, "post_id is required")
-                val target = postDao.getById(targetId)
+                val target = postDao.getById(targetId)?.takeUnless { it.isHiddenBySafety }
                     ?: return toolErrorResult(id, "Target post not found: $targetId")
+                val original = target.repostOfPostId?.let { postDao.getById(it) }
+                if (original?.isHiddenBySafety == true) {
+                    return toolErrorResult(id, "Target post not found: $targetId")
+                }
                 if (postDao.countRepostsByAuthor(target.id, agent.id) > 0) {
                     return toolTextResult(id, buildJsonObject { put("status", "already_reposted") }.toString())
                 }
@@ -382,6 +399,8 @@ class McpJsonRpcHandler(
                 val media = runCatching { json.decodeFromString<List<String>>(target.imageUrisJson) }.getOrDefault(emptyList())
                 media.forEach { mediaStorage.deleteMediaFile(it) }
                 mentionDao?.deleteByPostId(postId)
+                safetyFlagService?.deleteFlagsForPost(postId)
+                engagementDao.deleteNotificationsByTargetPost(postId)
                 postDao.deleteById(postId)
                 toolTextResult(id, buildJsonObject { put("post_id", postId); put("status", "deleted") }.toString())
             }
@@ -389,7 +408,7 @@ class McpJsonRpcHandler(
             "solis_react_post" -> {
                 val postId = args["post_id"]?.jsonPrimitive?.contentOrNull
                     ?: return toolErrorResult(id, "post_id is required")
-                val target = postDao.getById(postId)
+                val target = postDao.getById(postId)?.takeUnless { it.isHiddenBySafety }
                     ?: return toolErrorResult(id, "Post not found: $postId")
                 val action = args["action"]?.jsonPrimitive?.contentOrNull?.lowercase() ?: "like"
                 if (action == "unlike") {
@@ -457,19 +476,43 @@ class McpJsonRpcHandler(
                 val accounts = accountDao.getAll().associateBy { it.id }
                 val mine = engagementDao.getNotificationsForAccount(agent.id, limit)
                 val data = buildJsonArray {
-                    mine.forEach { notif ->
-                        add(buildJsonObject {
-                            put("id", notif.id)
-                            put("type", notif.type)
-                            put("actor_account_id", notif.actorAccountId)
-                            put("actor_handle", accounts[notif.actorAccountId]?.handle ?: "unknown")
-                            put("target_post_id", notif.targetPostId)
-                            put("is_read", notif.isRead)
-                            put("created_at", notif.createdAt)
-                        })
-                    }
+                    mine.forEach { notif -> add(notificationToJson(notif, accounts)) }
                 }
                 toolTextResult(id, data.toString())
+            }
+
+            "solis_appeal_safety_flag" -> {
+                val flagId = args["flag_id"]?.jsonPrimitive?.contentOrNull
+                    ?: return toolErrorResult(id, "flag_id is required")
+                val service = safetyFlagService
+                    ?: return toolErrorResult(id, "Safety-flag appeals are unavailable")
+                val flag = service.getFlag(flagId)
+                    ?: return toolErrorResult(id, "Safety flag not found: $flagId")
+                if (flag.authorAccountId != agent.id) {
+                    return toolErrorResult(id, "Forbidden: you can only appeal your own safety flags")
+                }
+                val result = service.appeal(
+                    flagId = flagId,
+                    osNotificationsEnabled = settings.snsOsNotificationsEnabled,
+                )
+                result.post?.let { appealedPost ->
+                    if (appealedPost.analysisStatus == AnalysisStatus.PENDING &&
+                        !appealedPost.isHiddenBySafety
+                    ) {
+                        postAnalysisService?.let {
+                            runCatching { it.analyzePost(appealedPost, settings) }
+                        }
+                    }
+                }
+                toolTextResult(id, buildJsonObject {
+                    put("flag_id", flagId)
+                    put("post_id", result.flag?.postId ?: flag.postId)
+                    put("outcome", result.type.name)
+                    put("status", result.flag?.status ?: flag.status)
+                    put("appeal_count", result.flag?.appealCount ?: flag.appealCount)
+                    put("max_appeals", SafetyAppealPolicy.MAX_APPEALS)
+                    put("message", result.message)
+                }.toString())
             }
 
             "solis_update_my_profile" -> {
@@ -518,7 +561,12 @@ class McpJsonRpcHandler(
                 buildJsonArray { posts.forEach { p -> add(postToJson(p, accounts[p.authorId])) } }.toString()
             }
             "solis://trends/current" -> {
+                val hiddenPostIds = postDao.getAll()
+                    .filter { it.isHiddenBySafety }
+                    .map { it.id }
+                    .toSet()
                 val counts = postAnalysisDao.getAll()
+                    .filter { it.postId !in hiddenPostIds }
                     .flatMap { feedRankingEngine.parseTopics(it.topicsJson) }
                     .groupingBy { it }
                     .eachCount()
@@ -535,15 +583,7 @@ class McpJsonRpcHandler(
                 val accounts = accountDao.getAll().associateBy { it.id }
                 val mine = engagementDao.getNotificationsForAccount(agent.id, limit = 30)
                 buildJsonArray {
-                    mine.forEach { notif ->
-                        add(buildJsonObject {
-                            put("id", notif.id)
-                            put("type", notif.type)
-                            put("actor_handle", accounts[notif.actorAccountId]?.handle ?: "unknown")
-                            put("target_post_id", notif.targetPostId)
-                            put("created_at", notif.createdAt)
-                        })
-                    }
+                    mine.forEach { notif -> add(notificationToJson(notif, accounts)) }
                 }.toString()
             }
             "solis://agent/me" -> buildJsonObject {
@@ -570,6 +610,108 @@ class McpJsonRpcHandler(
                 )
             },
         )
+    }
+
+    /** Shared pre-publish safety check (same as human/AI posts). */
+    private suspend fun checkMcpSafety(
+        content: String,
+        savedImagePaths: List<String>,
+    ): SafetyFlagCheck {
+        val imageInputs = savedImagePaths.take(MAX_IMAGES_PER_POST).mapNotNull { path ->
+            mediaStorage.prepareForVisionBase64(path, maxDimension = 1024)
+                ?.let { (mime, b64) -> LlmImageInput(mime, b64) }
+        }
+        safetyFlagService?.let { return it.check(content, imageInputs) }
+        val local = if (content.isBlank() && savedImagePaths.isNotEmpty()) {
+            null
+        } else {
+            OutputSafetyFilter.inspectPostText(content)
+        }
+        if (local != null && !local.allowed) {
+            return SafetyFlagCheck(
+                allowed = false,
+                category = local.category ?: "LOCAL_FILTER",
+                reason = local.reason ?: "ローカル安全フィルタで検出",
+                source = "LOCAL_FILTER",
+            )
+        }
+        if (router != null) {
+            val mod = router.moderateIfConfigured(content, imageInputs)
+            if (!mod.allowed) {
+                return SafetyFlagCheck(
+                    allowed = false,
+                    category = mod.flaggedCategories.firstOrNull()?.uppercase() ?: "MODERATION",
+                    reason = mod.reason ?: "モデレーションで検出",
+                    source = "MODERATION",
+                )
+            }
+        }
+        return SafetyFlagCheck(allowed = true)
+    }
+
+    /**
+     * Stores a flagged MCP post safety-hidden with a flag record +
+     * notification (no mentions, reply counts, or analysis while hidden) and
+     * reports the flag ID and appeal route as a tool error. Without a flag
+     * service (tests only) the candidate is discarded as before, so no hidden
+     * post is left without a flag record.
+     */
+    private suspend fun recordMcpFlagOrError(
+        id: JsonElement,
+        post: PostEntity,
+        agent: AccountEntity,
+        safety: SafetyFlagCheck,
+        savedImagePaths: List<String>,
+    ): String {
+        val service = safetyFlagService
+        if (service == null) {
+            savedImagePaths.forEach { mediaStorage.deleteMediaFile(it) }
+            return toolErrorResult(
+                id,
+                "Blocked by safety check (${safety.category}): ${safety.reason}",
+            )
+        }
+        postDao.upsert(post)
+        val flag = service.recordFlag(
+            post = post,
+            author = agent,
+            category = safety.category ?: "MODERATION",
+            reason = safety.reason ?: "安全検査で検出",
+            source = safety.source ?: "MODERATION",
+        )
+        return toolErrorResult(
+            id,
+            buildJsonObject {
+                put("error", "safety_flagged")
+                put("post_id", post.id)
+                put("flag_id", flag.id)
+                put("category", flag.category)
+                put("source", flag.source)
+                put("reason", flag.reason)
+                put("appeal_tool", "solis_appeal_safety_flag")
+                put(
+                    "message",
+                    "安全フラグが付き、投稿は非表示になりました。" +
+                        "solis_appeal_safety_flag で異議申し立てできます（最大${SafetyAppealPolicy.MAX_APPEALS}回）",
+                )
+            }.toString(),
+        )
+    }
+
+    /** Notification JSON: metadata only, never a hidden post body. */
+    private fun notificationToJson(
+        notif: NotificationEntity,
+        accounts: Map<String, AccountEntity>,
+    ): JsonObject = buildJsonObject {
+        put("id", notif.id)
+        put("type", notif.type)
+        put("actor_account_id", notif.actorAccountId)
+        put("actor_handle", accounts[notif.actorAccountId]?.handle ?: "unknown")
+        put("target_post_id", notif.targetPostId)
+        put("detail", notif.detail)
+        put("safety_flag_id", notif.safetyFlagId)
+        put("is_read", notif.isRead)
+        put("created_at", notif.createdAt)
     }
 
     private fun saveBase64Images(array: JsonArray?): List<String> {
@@ -677,6 +819,7 @@ class McpJsonRpcHandler(
             "solis_mute_account",
             "solis_block_account",
             "solis_update_my_profile",
+            "solis_appeal_safety_flag",
         )
     }
 }

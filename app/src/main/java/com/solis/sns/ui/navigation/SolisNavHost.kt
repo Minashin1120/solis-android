@@ -46,10 +46,12 @@ import com.solis.sns.ui.home.HomeScreen
 import com.solis.sns.ui.notifications.NotificationsScreen
 import com.solis.sns.ui.profile.ProfileScreen
 import com.solis.sns.ui.settings.AlgorithmInsightScreen
+import com.solis.sns.ui.settings.ApiCostAnalyticsScreen
 import com.solis.sns.ui.settings.EcosystemCustomizationScreen
 import com.solis.sns.ui.settings.LlmProviderScreen
 import com.solis.sns.ui.settings.McpSettingsScreen
 import com.solis.sns.ui.settings.ModelRoutingScreen
+import com.solis.sns.ui.settings.ModerationHistoryScreen
 import com.solis.sns.ui.settings.SettingsChatScreen
 import com.solis.sns.ui.settings.SettingsScreen
 import com.solis.sns.ui.settings.TermsScreen
@@ -70,6 +72,8 @@ private object Routes {
     const val SETTINGS_ECOSYSTEM = "settings/ecosystem"
     const val SETTINGS_MCP = "settings/mcp"
     const val SETTINGS_ALGORITHM = "settings/algorithm"
+    const val SETTINGS_API_COST = "settings/api-cost"
+    const val SETTINGS_MODERATION = "settings/moderation"
     const val SETTINGS_TERMS = "settings/terms"
 }
 
@@ -200,6 +204,7 @@ fun SolisNavHost(
                         viewModel = viewModel,
                         onPostClick = { id -> navController.navigate("post/$id") },
                         onProfileClick = { id -> navController.navigate("profile/$id") },
+                        onReplyClick = { id -> navController.navigate("reply/$id") },
                     )
                 }
                 composable(Routes.MY_PROFILE) {
@@ -266,6 +271,8 @@ fun SolisNavHost(
                         onOpenEcosystem = { navController.navigate(Routes.SETTINGS_ECOSYSTEM) },
                         onOpenMcp = { navController.navigate(Routes.SETTINGS_MCP) },
                         onOpenAlgorithmInsight = { navController.navigate(Routes.SETTINGS_ALGORITHM) },
+                        onOpenApiCostAnalytics = { navController.navigate(Routes.SETTINGS_API_COST) },
+                        onOpenModeration = { navController.navigate(Routes.SETTINGS_MODERATION) },
                         onOpenTerms = { navController.navigate(Routes.SETTINGS_TERMS) },
                         onOpenSettingsChat = { navController.navigate(Routes.SETTINGS_CHAT) },
                     )
@@ -289,7 +296,17 @@ fun SolisNavHost(
                     McpSettingsScreen(viewModel = viewModel, onBack = { navController.popBackStack() })
                 }
                 composable(Routes.SETTINGS_ALGORITHM) {
-                    AlgorithmInsightScreen(viewModel = viewModel, onBack = { navController.popBackStack() })
+                    AlgorithmInsightScreen(
+                        viewModel = viewModel,
+                        onBack = { navController.popBackStack() },
+                        onOpenModeration = { navController.navigate(Routes.SETTINGS_MODERATION) },
+                    )
+                }
+                composable(Routes.SETTINGS_MODERATION) {
+                    ModerationHistoryScreen(viewModel = viewModel, onBack = { navController.popBackStack() })
+                }
+                composable(Routes.SETTINGS_API_COST) {
+                    ApiCostAnalyticsScreen(viewModel = viewModel, onBack = { navController.popBackStack() })
                 }
                 composable(Routes.SETTINGS_TERMS) {
                     TermsScreen(onBack = { navController.popBackStack() })

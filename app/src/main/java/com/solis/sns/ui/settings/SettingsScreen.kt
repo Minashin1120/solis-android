@@ -70,6 +70,8 @@ fun SettingsScreen(
     onOpenEcosystem: () -> Unit,
     onOpenMcp: () -> Unit,
     onOpenAlgorithmInsight: () -> Unit,
+    onOpenApiCostAnalytics: () -> Unit,
+    onOpenModeration: () -> Unit,
     onOpenTerms: () -> Unit,
     onOpenSettingsChat: () -> Unit,
 ) {
@@ -112,6 +114,8 @@ fun SettingsScreen(
             "ecosystem" -> onOpenEcosystem
             "mcp" -> onOpenMcp
             "algorithm" -> onOpenAlgorithmInsight
+            "apiCostAnalytics" -> onOpenApiCostAnalytics
+            "moderation" -> onOpenModeration
             "terms" -> onOpenTerms
             else -> ({})
         }

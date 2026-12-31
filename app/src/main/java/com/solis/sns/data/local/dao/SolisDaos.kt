@@ -24,6 +24,7 @@ import com.solis.sns.data.local.entity.NotificationEntity
 import com.solis.sns.data.local.entity.NotInterestedPostEntity
 import com.solis.sns.data.local.entity.PostAnalysisEntity
 import com.solis.sns.data.local.entity.PostEntity
+import com.solis.sns.data.local.entity.SafetyFlagEntity
 import com.solis.sns.data.local.entity.SearchHistoryEntity
 import com.solis.sns.data.local.entity.SettingsChatMessageEntity
 import com.solis.sns.data.local.entity.UserAuthorAffinityEntity
@@ -96,7 +97,12 @@ interface PostDao {
     @Query("SELECT * FROM posts WHERE id = :id LIMIT 1")
     suspend fun getById(id: String): PostEntity?
 
-    @Query("SELECT * FROM posts WHERE isHiddenBySafety = 0 ORDER BY createdAt DESC LIMIT :limit")
+    @Query(
+        "SELECT * FROM posts WHERE isHiddenBySafety = 0 AND " +
+            "(repostOfPostId IS NULL OR repostOfPostId NOT IN " +
+            "(SELECT id FROM posts WHERE isHiddenBySafety = 1)) " +
+            "ORDER BY createdAt DESC LIMIT :limit",
+    )
     suspend fun getRecentVisible(limit: Int = 200): List<PostEntity>
 
     @Query("SELECT * FROM posts ORDER BY createdAt DESC")
@@ -105,19 +111,37 @@ interface PostDao {
     @Query("SELECT * FROM posts ORDER BY createdAt DESC")
     suspend fun getAll(): List<PostEntity>
 
-    @Query("SELECT * FROM posts WHERE authorId = :authorId AND isHiddenBySafety = 0 ORDER BY createdAt DESC LIMIT :limit")
+    @Query(
+        "SELECT * FROM posts WHERE authorId = :authorId AND isHiddenBySafety = 0 AND " +
+            "(repostOfPostId IS NULL OR repostOfPostId NOT IN " +
+            "(SELECT id FROM posts WHERE isHiddenBySafety = 1)) " +
+            "ORDER BY createdAt DESC LIMIT :limit",
+    )
     suspend fun getByAuthor(authorId: String, limit: Int = 50): List<PostEntity>
 
-    @Query("SELECT * FROM posts WHERE replyToPostId = :postId AND isHiddenBySafety = 0 ORDER BY createdAt ASC")
+    @Query(
+        "SELECT * FROM posts WHERE replyToPostId = :postId AND isHiddenBySafety = 0 AND " +
+            "(repostOfPostId IS NULL OR repostOfPostId NOT IN " +
+            "(SELECT id FROM posts WHERE isHiddenBySafety = 1)) ORDER BY createdAt ASC",
+    )
     suspend fun getReplies(postId: String): List<PostEntity>
 
-    @Query("SELECT * FROM posts WHERE rootThreadPostId = :rootId AND isHiddenBySafety = 0 ORDER BY createdAt ASC")
+    @Query(
+        "SELECT * FROM posts WHERE rootThreadPostId = :rootId AND isHiddenBySafety = 0 AND " +
+            "(repostOfPostId IS NULL OR repostOfPostId NOT IN " +
+            "(SELECT id FROM posts WHERE isHiddenBySafety = 1)) ORDER BY createdAt ASC",
+    )
     suspend fun getThread(rootId: String): List<PostEntity>
 
-    @Query("SELECT * FROM posts WHERE analysisStatus = 'PENDING' ORDER BY createdAt ASC LIMIT :limit")
+    @Query("SELECT * FROM posts WHERE analysisStatus = 'PENDING' AND isHiddenBySafety = 0 ORDER BY createdAt ASC LIMIT :limit")
     suspend fun getPendingAnalysis(limit: Int = 20): List<PostEntity>
 
-    @Query("SELECT * FROM posts WHERE isHiddenBySafety = 0 AND content LIKE '%' || :query || '%' ORDER BY createdAt DESC LIMIT :limit")
+    @Query(
+        "SELECT * FROM posts WHERE isHiddenBySafety = 0 AND " +
+            "(repostOfPostId IS NULL OR repostOfPostId NOT IN " +
+            "(SELECT id FROM posts WHERE isHiddenBySafety = 1)) AND " +
+            "content LIKE '%' || :query || '%' ORDER BY createdAt DESC LIMIT :limit",
+    )
     suspend fun searchByContent(query: String, limit: Int = 100): List<PostEntity>
 
     @Query("UPDATE posts SET analysisStatus = :status WHERE id = :postId")
@@ -252,8 +276,12 @@ interface EngagementDao {
     @Query("SELECT * FROM notifications ORDER BY createdAt DESC LIMIT :limit")
     fun observeNotifications(limit: Int = 200): Flow<List<NotificationEntity>>
 
+    // Safety-flag notifications are owner-visible regardless of the flagged
+    // author (human, AI resident, or MCP agent) so every flag can be appealed
+    // from the notifications tab; other rows stay recipient-scoped.
     @Query(
         "SELECT * FROM notifications WHERE recipientAccountId IS NULL OR recipientAccountId = :ownerAccountId " +
+            "OR type IN ('SAFETY_FLAG', 'SAFETY_APPEAL_RESULT') " +
             "ORDER BY createdAt DESC LIMIT :limit",
     )
     fun observeNotificationsForOwner(ownerAccountId: String?, limit: Int = 200): Flow<List<NotificationEntity>>
@@ -271,8 +299,14 @@ interface EngagementDao {
     @Query("UPDATE notifications SET isRead = 1")
     suspend fun markAllNotificationsRead()
 
-    @Query("UPDATE notifications SET isRead = 1 WHERE recipientAccountId IS NULL OR recipientAccountId = :ownerAccountId")
+    @Query(
+        "UPDATE notifications SET isRead = 1 WHERE recipientAccountId IS NULL OR recipientAccountId = :ownerAccountId " +
+            "OR type IN ('SAFETY_FLAG', 'SAFETY_APPEAL_RESULT')",
+    )
     suspend fun markOwnerNotificationsRead(ownerAccountId: String?)
+
+    @Query("DELETE FROM notifications WHERE targetPostId = :postId")
+    suspend fun deleteNotificationsByTargetPost(postId: String)
 
     @Query("DELETE FROM notifications WHERE actorAccountId = :accountId")
     suspend fun deleteNotificationsByActor(accountId: String)
@@ -604,6 +638,9 @@ interface ApiUsageDao {
     @Query("SELECT * FROM api_usage_logs ORDER BY createdAt DESC")
     suspend fun getAll(): List<ApiUsageLogEntity>
 
+    @Query("SELECT * FROM api_usage_logs ORDER BY createdAt DESC")
+    fun observeAll(): Flow<List<ApiUsageLogEntity>>
+
     @Query("SELECT COUNT(*) FROM api_usage_logs WHERE dateKey = :dateKey AND success = 1")
     suspend fun countCallsForDate(dateKey: String): Int
 
@@ -716,5 +753,54 @@ interface SettingsChatDao {
     suspend fun getById(id: String): SettingsChatMessageEntity?
 
     @Query("DELETE FROM settings_chat_messages")
+    suspend fun deleteAll()
+}
+
+@Dao
+interface SafetyFlagDao {
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsert(flag: SafetyFlagEntity)
+
+    @Insert(onConflict = OnConflictStrategy.IGNORE)
+    suspend fun insertAllIgnore(flags: List<SafetyFlagEntity>)
+
+    @Query("SELECT * FROM safety_flags WHERE id = :id LIMIT 1")
+    suspend fun getById(id: String): SafetyFlagEntity?
+
+    @Query("SELECT * FROM safety_flags ORDER BY createdAt DESC")
+    fun observeAll(): Flow<List<SafetyFlagEntity>>
+
+    @Query("SELECT * FROM safety_flags ORDER BY createdAt DESC")
+    suspend fun getAll(): List<SafetyFlagEntity>
+
+    /** Latest still-active (not overturned) flag for a post, if any. */
+    @Query(
+        "SELECT * FROM safety_flags WHERE postId = :postId AND status != 'OVERTURNED' " +
+            "ORDER BY createdAt DESC LIMIT 1",
+    )
+    suspend fun getActiveForPost(postId: String): SafetyFlagEntity?
+
+    @Query(
+        "SELECT * FROM safety_flags WHERE isReactionProcessed = 0 AND reactionEligible = 1 " +
+            "ORDER BY createdAt ASC",
+    )
+    suspend fun getAllUnprocessedReactions(): List<SafetyFlagEntity>
+
+    @Query(
+        "UPDATE safety_flags SET isReactionProcessed = 1, reactionPostId = :reactionPostId, " +
+            "reactedAt = :reactedAt, updatedAt = :reactedAt WHERE id = :id",
+    )
+    suspend fun markReactionProcessed(id: String, reactionPostId: String?, reactedAt: Long)
+
+    @Query("DELETE FROM safety_flags WHERE postId = :postId")
+    suspend fun deleteByPostId(postId: String)
+
+    @Query(
+        "DELETE FROM safety_flags WHERE authorAccountId = :accountId " +
+            "OR postId IN (SELECT id FROM posts WHERE authorId = :accountId)",
+    )
+    suspend fun deleteForAccount(accountId: String)
+
+    @Query("DELETE FROM safety_flags")
     suspend fun deleteAll()
 }

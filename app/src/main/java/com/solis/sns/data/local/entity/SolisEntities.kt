@@ -239,13 +239,71 @@ data class BookmarkEntity(
 )
 data class NotificationEntity(
     @PrimaryKey val id: String,
-    val type: String, // LIKE, REPLY, REPOST, FOLLOW, MENTION
+    val type: String, // LIKE, REPLY, REPOST, FOLLOW, MENTION, SAFETY_FLAG, SAFETY_APPEAL_RESULT
     val actorAccountId: String,
     /** Recipient account; null means the human owner (legacy rows). */
     val recipientAccountId: String? = null,
     val targetPostId: String? = null,
     val isRead: Boolean = false,
     val createdAt: Long,
+    /** Metadata-only detail (for example a safety category); never a hidden post body. */
+    val detail: String? = null,
+    /** Safety flag this notification refers to, when [type] is a safety type. */
+    val safetyFlagId: String? = null,
+)
+
+object SafetyFlagStatus {
+    const val FLAGGED = "FLAGGED"
+    const val UPHELD = "UPHELD"
+    const val OVERTURNED = "OVERTURNED"
+}
+
+object SafetyFlagSource {
+    const val LOCAL_FILTER = "LOCAL_FILTER"
+    const val MODERATION = "MODERATION"
+    const val ANALYSIS = "ANALYSIS"
+}
+
+/**
+ * A safety flag on a post by any author (human owner, autonomous AI, or
+ * external MCP agent). The flagged post is stored safety-hidden: it is not
+ * shown in timelines/profiles/search and its body is never sent to an
+ * external API as generation or analysis context. Only the metadata in this
+ * row (author, category, source, appeal state) may leave the device, for
+ * example so a resident can react to the fact that a flag happened.
+ * [sideEffectsApplied] records whether mentions/reply counts were already
+ * applied before the flag (analysis flags) or still need applying if an
+ * appeal overturns a pre-publish flag.
+ */
+@Serializable
+@Entity(
+    tableName = "safety_flags",
+    indices = [
+        Index(value = ["postId"]),
+        Index(value = ["authorAccountId"]),
+        Index(value = ["status"]),
+        Index(value = ["isReactionProcessed", "createdAt"]),
+    ],
+)
+data class SafetyFlagEntity(
+    @PrimaryKey val id: String,
+    val postId: String,
+    val authorAccountId: String,
+    val category: String,
+    val reason: String,
+    val source: String,
+    val status: String = SafetyFlagStatus.FLAGGED,
+    val appealCount: Int = 0,
+    val lastAppealAt: Long? = null,
+    val resolvedAt: Long? = null,
+    val sideEffectsApplied: Boolean = false,
+    /** False for flags raised by a flag-reaction post itself (prevents chains). */
+    val reactionEligible: Boolean = true,
+    val isReactionProcessed: Boolean = false,
+    val reactionPostId: String? = null,
+    val reactedAt: Long? = null,
+    val createdAt: Long,
+    val updatedAt: Long,
 )
 
 @Entity(tableName = "llm_providers")
@@ -450,6 +508,16 @@ data class ApiUsageLogEntity(
     val safetyBlocked: Boolean = false,
     val latencyMs: Long = 0L,
     val createdAt: Long,
+    // v6 analytics breakdowns. Rows recorded before v6 keep the defaults
+    // (0 / blank): cache and reasoning tokens and the provider snapshot
+    // cannot be reconstructed retroactively for those rows.
+    val cachedPromptTokens: Long = 0L,
+    val cacheWritePromptTokens: Long = 0L,
+    val reasoningTokens: Long = 0L,
+    /** Provider type snapshot at call time (survives provider deletion). */
+    val providerType: String = "",
+    /** Provider display-name snapshot at call time. */
+    val providerName: String = "",
 )
 
 /**
@@ -491,7 +559,11 @@ data class SettingsChatMessageEntity(
     val role: String, // "user" or "assistant"
     val text: String,
     val modelLabel: String? = null,
-    /** JSON array of [com.solis.sns.domain.settings.SettingsChangeProposal] awaiting user confirmation. */
+    /**
+     * JSON [com.solis.sns.domain.settings.SettingsChatPending] (changes +
+     * actions) awaiting user confirmation. Legacy rows hold a bare JSON
+     * array of change proposals and still decode.
+     */
     val pendingChangesJson: String? = null,
     val createdAt: Long,
 )

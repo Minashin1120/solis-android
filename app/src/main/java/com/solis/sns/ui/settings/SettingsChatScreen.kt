@@ -50,6 +50,7 @@ import com.solis.sns.data.local.entity.ModelCapability
 import com.solis.sns.data.local.entity.SettingsChatMessageEntity
 import com.solis.sns.domain.settings.SettingDanger
 import com.solis.sns.domain.settings.SettingsChangeValidator
+import com.solis.sns.domain.settings.SettingsChatActionType
 import com.solis.sns.domain.settings.SettingsChatProtocol
 import com.solis.sns.domain.settings.SettingsRegistry
 import com.solis.sns.domain.settings.ValidatedChange
@@ -174,7 +175,7 @@ fun SettingsChatScreen(
                     contentAlignment = Alignment.Center,
                 ) {
                     Text(
-                        text = "設定の意味を尋ねる、曖昧な要望から設定案をもらう、設定変更を提案・適用する、といった操作ができます。APIキーなどの秘密情報は扱いません。",
+                        text = "設定の意味を尋ねる、曖昧な要望から設定案をもらう、設定変更を提案・適用する、「自己改善して」と実行させる、API費用を尋ねる、といった操作ができます。APIキーなどの秘密情報は扱いません。",
                         style = MaterialTheme.typography.bodyMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
@@ -338,11 +339,12 @@ private fun SettingsChatMessageRow(
                     }
                 }
             }
-            val proposals = SettingsChatProtocol.decodeProposals(message.pendingChangesJson)
-            if (proposals.isNotEmpty()) {
+            val pending = SettingsChatProtocol.decodePending(message.pendingChangesJson)
+            if (pending.changes.isNotEmpty() || pending.actions.isNotEmpty()) {
                 Spacer(Modifier.height(6.dp))
                 PendingChangesCard(
-                    proposals = proposals,
+                    proposals = pending.changes,
+                    actions = pending.actions,
                     settings = settings,
                     onApply = { onApply(message.id) },
                     onDiscard = { onDiscard(message.id) },
@@ -355,6 +357,7 @@ private fun SettingsChatMessageRow(
 @Composable
 private fun PendingChangesCard(
     proposals: List<com.solis.sns.domain.settings.SettingsChangeProposal>,
+    actions: List<com.solis.sns.domain.settings.SettingsChatActionProposal> = emptyList(),
     settings: com.solis.sns.data.local.prefs.SolisSettings,
     onApply: () -> Unit,
     onDiscard: () -> Unit,
@@ -366,7 +369,7 @@ private fun PendingChangesCard(
             current = settings,
         )
     }
-    val hasApplicable = validated.any { it is ValidatedChange.Proposed }
+    val hasApplicable = validated.any { it is ValidatedChange.Proposed } || actions.isNotEmpty()
     Card(
         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
         modifier = Modifier.fillMaxWidth(),
@@ -376,7 +379,7 @@ private fun PendingChangesCard(
             verticalArrangement = Arrangement.spacedBy(6.dp),
         ) {
             Text(
-                text = "変更案（まだ適用されていません）",
+                text = if (actions.isNotEmpty() && proposals.isEmpty()) "アクション（まだ実行されていません）" else "変更案・アクション（まだ適用・実行されていません）",
                 style = MaterialTheme.typography.labelMedium,
                 fontWeight = FontWeight.Bold,
             )
@@ -434,6 +437,23 @@ private fun PendingChangesCard(
                     }
                 }
             }
+            actions.forEach { action ->
+                Column(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalArrangement = Arrangement.spacedBy(2.dp),
+                ) {
+                    Text(
+                        text = SettingsChatActionType.labelJa(action.type),
+                        style = MaterialTheme.typography.bodyMedium,
+                        fontWeight = FontWeight.Medium,
+                    )
+                    Text(
+                        text = SettingsChatActionType.descriptionJa(action.type),
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+            }
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -449,7 +469,7 @@ private fun PendingChangesCard(
                         onClick = onApply,
                         modifier = Modifier.weight(1f),
                     ) {
-                        Text("この変更を適用")
+                        Text(if (actions.isNotEmpty()) "適用して実行" else "この変更を適用")
                     }
                 }
             }

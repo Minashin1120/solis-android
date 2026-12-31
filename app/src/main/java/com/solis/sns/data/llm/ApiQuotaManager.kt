@@ -13,6 +13,8 @@ import java.util.UUID
 data class BudgetReservation(
     val id: String,
     val providerId: String,
+    val providerType: String = "",
+    val providerName: String = "",
     val estimatedTokens: Long,
     val estimatedCostUsd: Double,
     val createdAtMs: Long,
@@ -156,6 +158,8 @@ class ApiQuotaManager(
         val reservation = BudgetReservation(
             id = UUID.randomUUID().toString(),
             providerId = freshProvider.id,
+            providerType = freshProvider.providerType,
+            providerName = freshProvider.displayName,
             estimatedTokens = estimate.estimatedTotalTokens,
             estimatedCostUsd = estimate.estimatedCostUsd,
             createdAtMs = now,
@@ -199,6 +203,11 @@ class ApiQuotaManager(
                 safetyBlocked = safetyBlocked,
                 latencyMs = latencyMs,
                 createdAt = now,
+                cachedPromptTokens = usage.cachedPromptTokens,
+                cacheWritePromptTokens = usage.cacheWritePromptTokens,
+                reasoningTokens = usage.reasoningTokens,
+                providerType = reservation.providerType,
+                providerName = reservation.providerName,
             ),
         )
 

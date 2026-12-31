@@ -1,5 +1,6 @@
 package com.solis.sns.domain.settings
 
+import com.solis.sns.data.llm.LlmEffort
 import com.solis.sns.data.local.prefs.ActivityPace
 import com.solis.sns.data.local.prefs.McpBindMode
 import com.solis.sns.data.local.prefs.SearchTopicStrength
@@ -24,6 +25,7 @@ enum class SettingCategory(val labelJa: String) {
     UPDATE("アプリ更新"),
     PROVIDERS("AIプロバイダー・モデル"),
     ALGORITHM("アルゴリズム"),
+    MODERATION("モデレーション"),
     DATA("データ管理"),
     LEGAL("利用規約"),
 }
@@ -323,6 +325,47 @@ object SettingsRegistry {
             set = { s, v -> s.copy(humanReservePercent = v.coerceIn(0, 50)) },
         ))
 
+        // Reasoning effort (推論の強さ): one global level plus per-purpose
+        // overrides. DEFAULT sends no effort parameter (provider default,
+        // fast-task thinking reduction preserved); a per-purpose DEFAULT
+        // inherits the global level. Unsupported models clamp or omit the
+        // parameter per provider instead of failing.
+        add(effortEnum(
+            key = "llmEffortGlobal",
+            nameJa = "推論の強さ（全体）",
+            descriptionJa = "全LLM呼び出し共通の推論の強さ。既定はプロバイダ既定。上げるほど品質が上がる場合がありますが、トークン消費・料金・待ち時間が増えます。非対応モデルでは自動で丸めるか無効化されます",
+            get = { it.llmEffortGlobal },
+            set = { s, v -> s.copy(llmEffortGlobal = v) },
+        ))
+        add(effortEnum(
+            key = "llmEffortGeneration",
+            nameJa = "推論の強さ（投稿・ペルソナ生成）",
+            descriptionJa = "AI住民の投稿生成とペルソナ生成の推論の強さ。既定は全体設定に従います",
+            get = { it.llmEffortGeneration },
+            set = { s, v -> s.copy(llmEffortGeneration = v) },
+        ))
+        add(effortEnum(
+            key = "llmEffortAnalysis",
+            nameJa = "推論の強さ（投稿分析）",
+            descriptionJa = "投稿テキスト・画像分析の推論の強さ。既定は全体設定に従います",
+            get = { it.llmEffortAnalysis },
+            set = { s, v -> s.copy(llmEffortAnalysis = v) },
+        ))
+        add(effortEnum(
+            key = "llmEffortSelfImprovement",
+            nameJa = "推論の強さ（自己改善）",
+            descriptionJa = "アルゴリズム自己改善の重み診断の推論の強さ。既定は全体設定に従います",
+            get = { it.llmEffortSelfImprovement },
+            set = { s, v -> s.copy(llmEffortSelfImprovement = v) },
+        ))
+        add(effortEnum(
+            key = "llmEffortSettingsChat",
+            nameJa = "推論の強さ（設定アシスタント）",
+            descriptionJa = "この設定アシスタント自身の推論の強さ。既定は全体設定に従います",
+            get = { it.llmEffortSettingsChat },
+            set = { s, v -> s.copy(llmEffortSettingsChat = v) },
+        ))
+
         add(bool(
             key = "snsOsNotificationsEnabled",
             category = SettingCategory.DISPLAY,
@@ -457,10 +500,22 @@ object SettingsRegistry {
             descriptionJa = "エージェントトークン・公開鍵の登録/失効",
         ),
         SettingNavItem(
+            key = "apiCostAnalytics",
+            category = SettingCategory.BUDGET,
+            nameJa = "API費用アナリティクス",
+            descriptionJa = "プロバイダ別・モデル別・用途別・日別のトークンと推定費用のグラフ",
+        ),
+        SettingNavItem(
             key = "algorithm",
             category = SettingCategory.ALGORITHM,
             nameJa = "アルゴリズム解析・バージョン管理",
             descriptionJa = "学習済み重みの確認・ロールバック・使用統計",
+        ),
+        SettingNavItem(
+            key = "moderation",
+            category = SettingCategory.MODERATION,
+            nameJa = "モデレーション履歴",
+            descriptionJa = "安全フラグ・ブロック履歴の閲覧専用一覧（いつ・誰の・どの投稿/生成が・どの理由カテゴリで止まったか）。本文は端末内表示のみで外部APIへ送らない。解除などの管理操作はなく、異議申し立ては通知画面から行う",
         ),
         SettingNavItem(
             key = "terms",
@@ -583,6 +638,31 @@ object SettingsRegistry {
         options = options,
         read = { SettingValue.EnumVal(get(it)) },
         apply = { s, v -> set(s, (v as SettingValue.EnumVal).value) },
+    )
+
+    private fun effortEnum(
+        key: String,
+        nameJa: String,
+        descriptionJa: String,
+        get: (SolisSettings) -> LlmEffort,
+        set: (SolisSettings, LlmEffort) -> SolisSettings,
+    ) = enum(
+        key = key,
+        category = SettingCategory.PROVIDERS,
+        nameJa = nameJa,
+        descriptionJa = descriptionJa,
+        options = enumOptions(LlmEffort.entries) {
+            when (it) {
+                LlmEffort.DEFAULT -> "既定"
+                LlmEffort.LOW -> "低"
+                LlmEffort.MEDIUM -> "中"
+                LlmEffort.HIGH -> "高"
+                LlmEffort.XHIGH -> "特高"
+                LlmEffort.MAX -> "最大"
+            }
+        },
+        get = { get(it).name },
+        set = { s, v -> set(s, LlmEffort.valueOf(v)) },
     )
 
     private fun <E : Enum<E>> enumOptions(entries: List<E>, label: (E) -> String): List<SettingOption> =

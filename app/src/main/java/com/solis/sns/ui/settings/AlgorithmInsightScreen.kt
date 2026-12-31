@@ -1,5 +1,6 @@
 package com.solis.sns.ui.settings
 
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -12,6 +13,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
@@ -33,6 +35,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import com.solis.sns.domain.algorithm.PersonalizationProfile
 import com.solis.sns.domain.algorithm.RankingWeights
+import com.solis.sns.domain.safety.SafetyBlockHistory
 import com.solis.sns.ui.SolisViewModel
 import kotlinx.serialization.json.Json
 
@@ -43,11 +46,13 @@ private val insightJson = Json { ignoreUnknownKeys = true }
 fun AlgorithmInsightScreen(
     viewModel: SolisViewModel,
     onBack: () -> Unit,
+    onOpenModeration: () -> Unit = {},
 ) {
     val versions by viewModel.weightVersions.collectAsState()
     val topics by viewModel.topicAffinities.collectAsState()
     val notInterested by viewModel.notInterestedPosts.collectAsState()
     val usageLogs by viewModel.apiUsageLogs.collectAsState()
+    val safetyFlags by viewModel.safetyFlags.collectAsState()
 
     val activeVersion = remember(versions) { versions.firstOrNull { it.isActive } }
     val activeWeights = remember(activeVersion) {
@@ -56,7 +61,12 @@ fun AlgorithmInsightScreen(
     }
     val totalTokens = remember(usageLogs) { usageLogs.sumOf { it.promptTokens + it.completionTokens } }
     val totalCost = remember(usageLogs) { usageLogs.sumOf { it.costUsd } }
-    val safetyBlockedCount = remember(usageLogs) { usageLogs.count { it.safetyBlocked } }
+    // Same records as flag notifications/appeals and the settings
+    // moderation history, plus legacy/API-refusal usage logs that have no
+    // flag row (see SafetyBlockHistory for the no-double-count rule).
+    val safetySummary = remember(safetyFlags, usageLogs) {
+        SafetyBlockHistory.summarize(safetyFlags, usageLogs)
+    }
 
     Scaffold(
         topBar = {
@@ -85,7 +95,32 @@ fun AlgorithmInsightScreen(
                 Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                     Text("API 使用・安全保護サマリー (直近 ${usageLogs.size}件)", style = MaterialTheme.typography.titleSmall)
                     Text("累計トークン: $totalTokens / 推定コスト: \$${"%.4f".format(totalCost)}", style = MaterialTheme.typography.bodySmall)
-                    Text("安全フィルタ・規約ブロック件数: ${safetyBlockedCount}件", style = MaterialTheme.typography.bodySmall)
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable { onOpenModeration() }
+                            .padding(vertical = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                "安全フィルタ・規約ブロック件数: ${safetySummary.totalCount}件",
+                                style = MaterialTheme.typography.bodySmall,
+                            )
+                            Text(
+                                "フラグ記録 ${safetySummary.flagCount}件 / " +
+                                    "旧記録・API安全拒否 ${safetySummary.unlinkedUsageLogCount}件" +
+                                    "（タップで一覧・詳細）",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                        Icon(
+                            Icons.AutoMirrored.Filled.KeyboardArrowRight,
+                            contentDescription = "モデレーション履歴を開く",
+                        )
+                    }
                 }
             }
 

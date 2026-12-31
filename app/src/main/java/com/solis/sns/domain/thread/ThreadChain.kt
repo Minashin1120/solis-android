@@ -12,7 +12,8 @@ import com.solis.sns.data.local.entity.PostEntity
 object ThreadChain {
 
     fun ancestorChain(postsById: Map<String, PostEntity>, targetPostId: String): List<PostEntity> {
-        val target = postsById[targetPostId] ?: return emptyList()
+        val target = postsById[targetPostId]?.takeUnless { it.isHiddenBySafety }
+            ?: return emptyList()
         val chain = mutableListOf(target)
         val visited = mutableSetOf(target.id)
         var current = target

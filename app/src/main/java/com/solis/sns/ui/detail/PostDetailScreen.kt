@@ -61,7 +61,9 @@ fun PostDetailScreen(
 
     val accountsById = remember(accounts) { accounts.associateBy { it.id } }
     val analysesByPostId = remember(analyses) { analyses.associateBy { it.postId } }
-    val post = remember(posts, postId) { posts.firstOrNull { it.id == postId } }
+    val post = remember(posts, postId) {
+        posts.firstOrNull { it.id == postId && !it.isHiddenBySafety }
+    }
     // Root post -> ... -> tapped post, so the conversation context above the
     // tapped reply is visible instead of starting mid-thread.
     val ancestorChain = remember(posts, postId) {

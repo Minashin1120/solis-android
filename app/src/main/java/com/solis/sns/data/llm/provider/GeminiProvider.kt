@@ -1,6 +1,8 @@
 package com.solis.sns.data.llm.provider
 
 import com.solis.sns.data.llm.LlmCallException
+import com.solis.sns.data.llm.LlmEffort
+import com.solis.sns.data.llm.ReasoningEffortMapper
 import com.solis.sns.data.llm.LlmProviderClient
 import com.solis.sns.data.llm.LlmRequest
 import com.solis.sns.data.llm.LlmResponse
@@ -42,6 +44,24 @@ class GeminiProvider(
         model: LlmModelConfigEntity,
         request: LlmRequest,
     ): LlmResponse = withContext(Dispatchers.IO) {
+        try {
+            executeOnce(provider, apiKey, model, request, includeEffort = true)
+        } catch (e: EffortRejectedException) {
+            // thinkingConfig errors on models without thinking support;
+            // retry once without it instead of failing the call.
+            executeOnce(provider, apiKey, model, request, includeEffort = false)
+        }
+    }
+
+    private class EffortRejectedException : Exception()
+
+    private fun executeOnce(
+        provider: LlmProviderEntity,
+        apiKey: String,
+        model: LlmModelConfigEntity,
+        request: LlmRequest,
+        includeEffort: Boolean,
+    ): LlmResponse {
         val base = provider.baseUrl.trimEnd('/')
         val url = "$base/models/${model.modelId}:generateContent"
 
@@ -103,6 +123,17 @@ class GeminiProvider(
                     if (request.expectJson) {
                         put("responseMimeType", "application/json")
                     }
+                    if (includeEffort) {
+                        ReasoningEffortMapper.geminiThinkingLevel(
+                            request.effort ?: LlmEffort.DEFAULT,
+                            model.modelId,
+                        )?.let { level ->
+                            put(
+                                "thinkingConfig",
+                                buildJsonObject { put("thinkingLevel", level) },
+                            )
+                        }
+                    }
                 },
             )
             // Keep default or stricter safety settings; never lower to BLOCK_NONE
@@ -139,6 +170,12 @@ class GeminiProvider(
                 throw LlmCallException.AuthOrForbidden("Gemini 認証エラー (${resp.code}): $raw", resp.code)
             }
             if (!resp.isSuccessful) {
+                if (resp.code == 400 && includeEffort &&
+                    (raw.contains("thinkingConfig") || raw.contains("thinking_level") ||
+                        raw.contains("thinkingLevel") || raw.contains("Thinking level"))
+                ) {
+                    throw EffortRejectedException()
+                }
                 if (raw.contains("SAFETY", ignoreCase = true) || raw.contains("PROHIBITED", ignoreCase = true)) {
                     throw LlmCallException.SafetyRefusal("Gemini 安全拒否 (${resp.code}): $raw", resp.code)
                 }
@@ -169,6 +206,7 @@ class GeminiProvider(
             val completionTokens = usageObj?.get("candidatesTokenCount")?.jsonPrimitive?.longOrNull ?: 0L
             // Implicit context caching is automatic; just record cache reads.
             val cachedTokens = usageObj?.get("cachedContentTokenCount")?.jsonPrimitive?.longOrNull ?: 0L
+            val reasoningTokens = usageObj?.get("thoughtsTokenCount")?.jsonPrimitive?.longOrNull ?: 0L
 
             LlmResponse(
                 text = text,
@@ -177,6 +215,7 @@ class GeminiProvider(
                     promptTokens = promptTokens,
                     completionTokens = completionTokens,
                     cachedPromptTokens = cachedTokens,
+                    reasoningTokens = reasoningTokens,
                 ),
                 finishReason = finishReason,
             )

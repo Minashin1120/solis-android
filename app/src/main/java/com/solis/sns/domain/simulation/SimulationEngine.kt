@@ -8,6 +8,7 @@ import com.solis.sns.data.local.dao.EngagementDao
 import com.solis.sns.data.local.dao.MentionDao
 import com.solis.sns.data.local.dao.PostAnalysisDao
 import com.solis.sns.data.local.dao.PostDao
+import com.solis.sns.data.local.dao.SafetyFlagDao
 import com.solis.sns.data.local.dao.SearchHistoryDao
 import com.solis.sns.data.local.entity.AccountEntity
 import com.solis.sns.data.local.entity.AnalysisStatus
@@ -44,8 +45,12 @@ data class SimulationCycleReport(
  * Autonomous SNS ecosystem simulation engine:
  * - Starts from an empty timeline (0 AI residents, 0 posts) and organically grows up to `settings.maxAiResidents` (default 50).
  * - Respects time-of-day active hours (`activeHoursJson`) when `settings.timeOfDaySyncEnabled` is ON.
- * - No instant reactions to human posts; delayed organic reactions default to 0 (ignored) with rare interest-matched
- *   replies/reposts that can cascade through other AIs' For You / Following feeds into buzz or mini-flames (up to viral caps).
+ * - No instant reactions to human posts from ordinary residents; delayed organic reactions default to 0
+ *   (ignored) with rare interest-matched replies/reposts. The exception is the rare fixed
+ *   instant-responder trait (see [InstantResponderPolicy]): at most one such resident, only inside
+ *   their fixed active hours, may reply to an owner post within roughly ten seconds.
+ *   Ordinary reactions can cascade through other AIs' For You / Following feeds into buzz or
+ *   mini-flames (up to viral caps).
  * - Picks safe `search_history` queries probabilistically (never real-time on search) to organically weave into future posts.
  */
 class SimulationEngine(
@@ -54,6 +59,7 @@ class SimulationEngine(
     private val postAnalysisDao: PostAnalysisDao,
     private val engagementDao: EngagementDao,
     private val mentionDao: MentionDao,
+    private val safetyFlagDao: SafetyFlagDao? = null,
     private val searchHistoryDao: SearchHistoryDao,
     /** Owner interest profile access for not-interested diffusion suppression. */
     private val algorithmDao: AlgorithmDao? = null,
@@ -68,6 +74,12 @@ class SimulationEngine(
     private val random: Random = Random.Default,
     private val json: Json = Json { ignoreUnknownKeys = true },
 ) {
+    /** Last instant reaction (or attempt) per resident, for the instant-responder cooldown. */
+    private val lastInstantReactionAt = mutableMapOf<String, Long>()
+
+    /** Owner posts with an instant reaction already in flight, to avoid duplicates. */
+    private val instantInFlightPostIds = mutableSetOf<String>()
+
     suspend fun runCycle(
         manualTrigger: Boolean = false,
         overrideSettings: SolisSettings? = null,
@@ -92,6 +104,10 @@ class SimulationEngine(
 
         // 1b) Priority: react to pending @mentions of AI residents
         repliesCreated += processPendingMentions(settings, manualTrigger = manualTrigger)
+
+        // 1c) Safety-flag events: a resident may (or may not) post about a
+        // flag, depending on persona. Only flag metadata is shared.
+        postsCreated += processPendingSafetyFlagReactions(settings, manualTrigger = manualTrigger)
 
         // 2) Optionally pick a deferred search keyword (never real-time on search)
         val pickedSearchEntry = pickDeferredSearchEntry(settings)
@@ -312,6 +328,7 @@ class SimulationEngine(
         manualTrigger: Boolean = false,
         forceDue: Boolean = false,
         limit: Int = 3,
+        instantOnly: Boolean = false,
     ): Int {
         if (settings.globalSimulationPaused && !manualTrigger) return 0
         val now = clock.nowMs()
@@ -334,7 +351,24 @@ class SimulationEngine(
                 mentionDao.markReactionProcessed(mention.postId, mention.mentionedAccountId, null, null)
                 continue
             }
-            if (!MentionReactionPolicy.isDue(mention.createdAt, now, forceDue || manualTrigger)) continue
+            val instantResponder = InstantResponderPolicy.isInstantResponder(target)
+            if (instantOnly && !instantResponder) continue // leave for the normal mention pass
+            val minDelayMs = if (instantResponder) {
+                InstantResponderPolicy.delayMsFor(target.id)
+            } else {
+                MentionReactionPolicy.MIN_DELAY_MS
+            }
+            if (!MentionReactionPolicy.isDue(
+                    mention.createdAt, now, forceDue || manualTrigger, minDelayMs,
+                )
+            ) continue
+            if (instantResponder &&
+                !InstantResponderPolicy.isActiveAtHour(target, currentHour)
+            ) {
+                // Instant responders never react outside their fixed active
+                // hours; the mention stays queued for when they are active.
+                continue
+            }
             if (settings.timeOfDaySyncEnabled && !manualTrigger && !forceDue &&
                 !isAiActiveAtHour(target, currentHour)
             ) {
@@ -367,12 +401,152 @@ class SimulationEngine(
             )
             if (reply != null) {
                 created++
+                if (instantResponder) lastInstantReactionAt[target.id] = clock.nowMs()
                 val postAuthor = accountDao.getById(post.authorId)
                 if (postAuthor?.isHumanOwner == true && !mentionsAccount(reply, postAuthor.id)) {
                     notifyHuman(
                         target, "REPLY", reply.id,
                         "${target.displayName}: ${reply.content.take(60)}", settings, clock.nowMs(),
                     )
+                }
+            }
+        }
+        return created
+    }
+
+    /**
+     * Instant-responder reaction to a fresh owner post. Called by the UI
+     * roughly [InstantResponderPolicy.MIN_DELAY_MS]..[InstantResponderPolicy.MAX_DELAY_MS]
+     * after the owner posts; generation latency comes on top, landing the
+     * reply at roughly ten seconds. At most one resident reacts, only
+     * inside their fixed active hours and past their cooldown, and the
+     * reply goes through the normal budget/safety generation pipeline, so
+     * budget pauses or provider limits simply mean no (or a late) reply.
+     * Residents already mentioned in the post are excluded; their mention
+     * reaction handles them. Returns 1 when a reply was created.
+     */
+    suspend fun processInstantOwnerPostReaction(
+        postId: String,
+        settings: SolisSettings,
+    ): Int {
+        if (settings.globalSimulationPaused) return 0
+        synchronized(instantInFlightPostIds) {
+            if (!instantInFlightPostIds.add(postId)) return 0
+        }
+        try {
+            val post = postDao.getById(postId) ?: return 0
+            val owner = accountDao.getById(post.authorId) ?: return 0
+            if (!owner.isHumanOwner || post.isHiddenBySafety ||
+                post.analysisStatus == AnalysisStatus.SKIPPED_SAFETY ||
+                post.replyCount >= settings.viralMaxRepliesPerPost
+            ) {
+                return 0
+            }
+            val now = clock.nowMs()
+            val mentionedIds = MentionParser.resolveMentionedAccounts(
+                content = post.content,
+                authorId = post.authorId,
+                accounts = accountDao.getAll(),
+            ).map { it.id }.toSet()
+            val responder = InstantResponderPolicy.selectResponders(
+                accounts = accountDao.getAutonomousAiAccounts(),
+                hour = clock.currentHourOfDay(),
+                nowMs = now,
+                lastReactionAtByAccount = lastInstantReactionAt,
+                excludeAccountIds = mentionedIds,
+            ).firstOrNull() ?: return 0
+            // Record the attempt either way so frequent owner posts do not
+            // re-roll the same resident every few seconds.
+            lastInstantReactionAt[responder.id] = now
+            val diffusion = algorithmDao?.getAllNotInterestedPosts()
+                ?.firstOrNull { it.postId == post.id }
+                ?.let { NotInterestedSuppression.diffusionMultiplier(it.createdAt, now) } ?: 1.0
+            if (random.nextDouble() >=
+                InstantResponderPolicy.OWNER_POST_REACTION_PROBABILITY * diffusion
+            ) {
+                return 0
+            }
+            val reply = contentGenerator.generateReply(responder, post, settings) ?: return 0
+            if (!mentionsAccount(reply, owner.id)) {
+                notifyHuman(
+                    responder, "REPLY", reply.id,
+                    "${responder.displayName}: ${reply.content.take(60)}",
+                    settings, clock.nowMs(),
+                )
+            }
+            return 1
+        } finally {
+            synchronized(instantInFlightPostIds) { instantInFlightPostIds.remove(postId) }
+        }
+    }
+
+    /**
+     * Considers pending safety-flag events for an optional resident reaction.
+     * The flagged resident reacts to its own flag when it is an autonomous AI;
+     * for human/MCP flags another active resident is picked. The model
+     * decides by persona whether to post at all (`NO_POST` declines); no
+     * wording is prescribed and the hidden post body is never shared.
+     * Each flag is considered once; provider/budget failures stay queued
+     * until the 24-hour expiry. Returns posts created.
+     */
+    suspend fun processPendingSafetyFlagReactions(
+        settings: SolisSettings,
+        manualTrigger: Boolean = false,
+        limit: Int = 2,
+    ): Int {
+        val dao = safetyFlagDao ?: return 0
+        if (settings.globalSimulationPaused && !manualTrigger) return 0
+        val now = clock.nowMs()
+        val currentHour = clock.currentHourOfDay()
+        var created = 0
+        var considered = 0
+        for (flag in dao.getAllUnprocessedReactions()) {
+            if (considered >= limit) break
+            val flaggedAuthor = accountDao.getById(flag.authorAccountId)
+            val post = postDao.getById(flag.postId)
+            val expired = now - flag.createdAt > 24 * 60 * 60 * 1000L
+            if (flaggedAuthor == null || post == null || expired) {
+                dao.markReactionProcessed(flag.id, null, now)
+                continue
+            }
+            val reactor = if (!flaggedAuthor.isHumanOwner && !flaggedAuthor.isExternalAgent &&
+                !flaggedAuthor.isBlocked && !flaggedAuthor.isMuted
+            ) {
+                flaggedAuthor
+            } else {
+                accountDao.getAutonomousAiAccounts()
+                    .filter { !it.isBlocked && !it.isMuted }
+                    .shuffled(random)
+                    .firstOrNull()
+            }
+            if (reactor == null) {
+                // No resident can react yet; leave the event queued until a
+                // resident exists or the 24-hour expiry above drops it.
+                continue
+            }
+            if (settings.timeOfDaySyncEnabled && !manualTrigger &&
+                !isAiActiveAtHour(reactor, currentHour)
+            ) {
+                continue // leave queued until the resident is active (or it expires)
+            }
+            considered++
+            val result = contentGenerator.generateSafetyFlagReaction(
+                author = reactor,
+                flaggedAuthor = flaggedAuthor,
+                flag = flag,
+                settings = settings,
+            )
+            when (result.outcome) {
+                SafetyFlagReactionOutcome.POSTED -> {
+                    created++
+                    dao.markReactionProcessed(flag.id, result.postId, clock.nowMs())
+                }
+                SafetyFlagReactionOutcome.DECLINED,
+                SafetyFlagReactionOutcome.FLAGGED -> {
+                    dao.markReactionProcessed(flag.id, result.postId, clock.nowMs())
+                }
+                SafetyFlagReactionOutcome.FAILED -> {
+                    // Leave queued; expiry above eventually drops it.
                 }
             }
         }
