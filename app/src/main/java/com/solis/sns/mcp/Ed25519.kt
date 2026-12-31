@@ -22,7 +22,7 @@ object Ed25519 {
     private val L: BigInteger =
         BigInteger.ONE.shiftLeft(252).add(BigInteger("27742317777372353535851937790883648493"))
     private val D: BigInteger = mod(BigInteger.valueOf(-121665).multiply(inv(BigInteger.valueOf(121666))))
-    private val I: BigInteger = BigInteger.TWO.modPow(Q.subtract(BigInteger.ONE).shiftRight(2), Q)
+    private val I: BigInteger = BigInteger.valueOf(2).modPow(Q.subtract(BigInteger.ONE).shiftRight(2), Q)
 
     private data class Point(val x: BigInteger, val y: BigInteger)
 
