@@ -77,7 +77,7 @@ Detailed public documentation is available in [`docs/`](docs/):
 ./gradlew assembleDebug assembleRelease
 ```
 
-Every push to `main` that passes Android CI is released automatically: the release workflow bumps the patch version, builds and verifies the APK, and publishes a GitHub Release with `SHA256SUMS.txt` (documentation-only pushes do not release). Release builds automatically resolve signing keys from GitHub Actions Secrets / environment variables (`SOLIS_RELEASE_KEYSTORE_*`), falling back to `signing/local.keystore.properties` or the bundled CI debug keystore (`signing/ci-debug.jks`). See [`signing/README.md`](signing/README.md) for details.
+Every push to `main` is released automatically in a single GitHub Actions run: the workflow bumps the patch version, runs unit tests and lint, builds and verifies the release APK once, and publishes a GitHub Release with `SHA256SUMS.txt` (documentation-only pushes and pull requests do not release). Release builds automatically resolve signing keys from GitHub Actions Secrets / environment variables (`SOLIS_RELEASE_KEYSTORE_*`), falling back to `signing/local.keystore.properties` or the bundled CI debug keystore (`signing/ci-debug.jks`). See [`signing/README.md`](signing/README.md) for details.
 
 ## License
 
