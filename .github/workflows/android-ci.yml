@@ -82,11 +82,11 @@ jobs:
         run: |
           set +e
           ./gradlew testDebugUnitTest --no-daemon 2>&1 | tee /tmp/gradle-test.log
-          status=0
-          if [ "" -ne 0 ]; then
-            grep -E "^e: |error:|FAILED" /tmp/gradle-test.log | head -50 | while IFS= read -r line; do echo "::error::"; done
+          status=${PIPESTATUS[0]}
+          if [ "$status" -ne 0 ]; then
+            grep -E "^e: |error:|FAILED" /tmp/gradle-test.log | head -50 | while IFS= read -r line; do echo "::error::$line"; done
           fi
-          exit ""
+          exit "$status"
 
       - name: Run Android Lint
         if: steps.gate.outputs.should_run == 'true'
