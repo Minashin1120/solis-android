@@ -1,0 +1,267 @@
+package com.solis.sns.ui.settings
+
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
+import androidx.compose.material3.Card
+import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Switch
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.material3.TopAppBar
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.unit.dp
+import com.solis.sns.data.local.prefs.McpBindMode
+import com.solis.sns.ui.SolisViewModel
+
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
+@Composable
+fun McpSettingsScreen(
+    viewModel: SolisViewModel,
+    onBack: () -> Unit,
+) {
+    val context = LocalContext.current
+    val settings by viewModel.settings.collectAsState()
+    val serverState by viewModel.mcpServerState.collectAsState()
+    val netStatus by viewModel.mcpNetworkStatus.collectAsState()
+    val instanceId by viewModel.deviceInstanceId.collectAsState()
+    val tokens by viewModel.mcpTokens.collectAsState()
+    val audits by viewModel.mcpAuditLogs.collectAsState()
+    val lastIssued by viewModel.lastIssuedMcpToken.collectAsState()
+
+    var showCreateAgentDialog by remember { mutableStateOf(false) }
+
+    LaunchedEffect(Unit) {
+        viewModel.refreshMcpNetworkStatus()
+    }
+
+    fun copyText(label: String, text: String) {
+        val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+        cm?.setPrimaryClip(ClipData.newPlainText(label, text))
+        viewModel.showMessage("$label をコピーしました")
+    }
+
+    Scaffold(
+        topBar = {
+            TopAppBar(
+                title = { Text("MCP 外部エージェント連携") },
+                navigationIcon = {
+                    IconButton(onClick = onBack) {
+                        Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "戻る")
+                    }
+                },
+            )
+        },
+    ) { padding ->
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(padding)
+                .padding(horizontal = 16.dp)
+                .verticalScroll(rememberScrollState()),
+            verticalArrangement = Arrangement.spacedBy(14.dp),
+        ) {
+            Card(
+                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant),
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text("組み込み MCP サーバー", style = MaterialTheme.typography.titleSmall)
+                            Text(serverState.statusMessage, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        }
+                        Switch(
+                            checked = settings.mcpServerEnabled,
+                            onCheckedChange = { on -> viewModel.setMcpServerEnabled(on) },
+                        )
+                    }
+                    serverState.endpointUrl?.let { url ->
+                        Text("エンドポイント: $url", style = MaterialTheme.typography.labelMedium)
+                    }
+                    netStatus?.warningMessage?.let { warn ->
+                        Text(warn, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
+                    }
+                }
+            }
+
+            Text("バインド先ネットワークモード", style = MaterialTheme.typography.titleSmall)
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                listOf(
+                    McpBindMode.LOCALHOST_ONLY to "Localhost のみ (127.0.0.1)",
+                    McpBindMode.VPN_ONLY to "Tailscale / VPN 専用（4G/5G対応・推奨）",
+                    McpBindMode.LAN_WIFI to "自宅暗号化 Wi-Fi LAN のみ",
+                ).forEach { (mode, label) ->
+                    FilterChip(
+                        selected = settings.mcpBindMode == mode,
+                        onClick = { viewModel.updateSettings { it.copy(mcpBindMode = mode) } },
+                        label = { Text(label, style = MaterialTheme.typography.labelSmall) },
+                    )
+                }
+            }
+            Text(
+                text = "検出IP — Tailscale/VPN: ${netStatus?.tailscaleIp ?: "未接続"} / LAN Wi-Fi: ${netStatus?.lanWifiIp ?: "未接続"}（ポート ${settings.mcpPort}）。未暗号化Wi-Fi（OPEN/WEP）やキャプティブポータル時は自動停止します。",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+
+            Card(
+                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant),
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text("端末固有 Device Instance ID", style = MaterialTheme.typography.titleSmall)
+                    Text(instanceId, style = MaterialTheme.typography.bodySmall)
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        OutlinedButton(onClick = { copyText("Device Instance ID", instanceId) }) { Text("コピー") }
+                        OutlinedButton(onClick = { viewModel.regenerateDeviceInstanceId() }) { Text("再発行") }
+                    }
+                }
+            }
+
+            HorizontalDivider()
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text("許可済み外部エージェント (${tokens.size})", style = MaterialTheme.typography.titleMedium)
+                Button(onClick = { showCreateAgentDialog = true }) { Text("新規発行") }
+            }
+
+            tokens.forEach { tok ->
+                Card(
+                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant),
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth().padding(12.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(tok.agentName, style = MaterialTheme.typography.titleSmall)
+                            Text(
+                                "${tok.tokenPrefix} · ${if (tok.isRevoked) "失効済み" else "有効"} · 書き込み${tok.writeRateLimitPerMin}/分",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                        if (!tok.isRevoked) {
+                            TextButton(onClick = { viewModel.revokeMcpToken(tok.id) }) {
+                                Text("失効", color = MaterialTheme.colorScheme.error)
+                            }
+                        }
+                    }
+                }
+            }
+
+            HorizontalDivider()
+            Text("監査ログ（直近 ${audits.size}件）", style = MaterialTheme.typography.titleSmall)
+            audits.take(15).forEach { log ->
+                Text(
+                    text = "[${log.status}] ${log.toolName ?: log.method} from ${log.clientIp} (${log.latencyMs}ms)",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+            Spacer(Modifier.height(32.dp))
+        }
+    }
+
+    if (showCreateAgentDialog) {
+        var name by remember { mutableStateOf("") }
+        var handle by remember { mutableStateOf("") }
+        var bio by remember { mutableStateOf("") }
+        var expDays by remember { mutableStateOf("") }
+        AlertDialog(
+            onDismissRequest = { showCreateAgentDialog = false },
+            title = { Text("外部MCPエージェントのトークン発行") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedTextField(value = name, onValueChange = { name = it }, label = { Text("エージェント名 (例: Muse)") }, singleLine = true)
+                    OutlinedTextField(value = handle, onValueChange = { handle = it }, label = { Text("ハンドル (例: muse)") }, singleLine = true)
+                    OutlinedTextField(value = bio, onValueChange = { bio = it }, label = { Text("プロフィールBio") }, maxLines = 2)
+                    OutlinedTextField(value = expDays, onValueChange = { expDays = it }, label = { Text("有効期限・日数（空欄=無期限）") }, singleLine = true)
+                }
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        viewModel.issueMcpAgentToken(name, handle, bio, expDays.toIntOrNull())
+                        showCreateAgentDialog = false
+                    },
+                    enabled = name.isNotBlank(),
+                ) { Text("発行") }
+            },
+            dismissButton = {
+                TextButton(onClick = { showCreateAgentDialog = false }) { Text("キャンセル") }
+            },
+        )
+    }
+
+    lastIssued?.let { issued ->
+        AlertDialog(
+            onDismissRequest = { viewModel.clearLastIssuedMcpToken() },
+            title = { Text("MCP 接続設定（一度限り表示）") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        "このトークンは SHA-256 ハッシュのみ保存されるため、この画面を閉じると二度と表示されません。",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.error,
+                    )
+                    Text(issued.clientConfigJson, style = MaterialTheme.typography.labelSmall)
+                }
+            },
+            confirmButton = {
+                Button(onClick = {
+                    copyText("MCP接続JSON", issued.clientConfigJson)
+                    viewModel.clearLastIssuedMcpToken()
+                }) { Text("JSONをコピーして閉じる") }
+            },
+            dismissButton = {
+                TextButton(onClick = { viewModel.clearLastIssuedMcpToken() }) { Text("閉じる") }
+            },
+        )
+    }
+}

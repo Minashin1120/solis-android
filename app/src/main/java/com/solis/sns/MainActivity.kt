@@ -1,0 +1,44 @@
+package com.solis.sns
+
+import android.os.Bundle
+import androidx.activity.ComponentActivity
+import androidx.activity.compose.setContent
+import androidx.activity.enableEdgeToEdge
+import androidx.activity.viewModels
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import com.solis.sns.ui.SolisViewModel
+import com.solis.sns.ui.navigation.SolisNavHost
+import com.solis.sns.ui.onboarding.OnboardingScreen
+import com.solis.sns.ui.theme.SolisTheme
+
+class MainActivity : ComponentActivity() {
+
+    private val viewModel: SolisViewModel by viewModels {
+        SolisViewModel.factory((application as SolisApplication).container)
+    }
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        enableEdgeToEdge()
+        setContent {
+            val settings by viewModel.settings.collectAsState()
+            val owner by viewModel.ownerAccount.collectAsState()
+
+            LaunchedEffect(settings.onboardingCompleted) {
+                if (settings.onboardingCompleted) {
+                    viewModel.checkForegroundCatchUp()
+                }
+            }
+
+            SolisTheme(themeMode = settings.themeMode) {
+                if (!settings.onboardingCompleted || owner == null) {
+                    OnboardingScreen(viewModel = viewModel)
+                } else {
+                    SolisNavHost(viewModel = viewModel)
+                }
+            }
+        }
+    }
+}

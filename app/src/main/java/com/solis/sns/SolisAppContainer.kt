@@ -1,0 +1,194 @@
+package com.solis.sns
+
+import android.content.Context
+import com.solis.sns.core.crypto.AndroidKeyStoreCrypto
+import com.solis.sns.core.crypto.SecretCipher
+import com.solis.sns.core.media.MediaStorage
+import com.solis.sns.core.notification.SolisNotificationHelper
+import com.solis.sns.core.time.Clock
+import com.solis.sns.core.time.SystemClock
+import com.solis.sns.data.export.DataExportManager
+import com.solis.sns.data.llm.ApiQuotaManager
+import com.solis.sns.data.llm.LlmRouter
+import com.solis.sns.data.llm.ModelRoleRoutingManager
+import com.solis.sns.data.llm.provider.AnthropicProvider
+import com.solis.sns.data.llm.provider.GeminiProvider
+import com.solis.sns.data.llm.provider.ModerationService
+import com.solis.sns.data.llm.provider.OpenAiCompatibleProvider
+import com.solis.sns.data.llm.provider.XaiGrokProvider
+import com.solis.sns.data.local.SolisDatabase
+import com.solis.sns.data.local.prefs.AppPreferences
+import com.solis.sns.domain.algorithm.AlgorithmSelfImprovementEngine
+import com.solis.sns.domain.algorithm.FeedRankingEngine
+import com.solis.sns.domain.algorithm.InteractionTracker
+import com.solis.sns.domain.algorithm.PostAnalysisService
+import com.solis.sns.domain.simulation.AiAccountGenerator
+import com.solis.sns.domain.simulation.AiContentGenerator
+import com.solis.sns.domain.simulation.AiImageGenerator
+import com.solis.sns.domain.simulation.SimulationEngine
+import com.solis.sns.mcp.McpAuthManager
+import com.solis.sns.mcp.McpJsonRpcHandler
+import com.solis.sns.mcp.McpNetworkMonitor
+import com.solis.sns.mcp.McpRateLimiter
+import com.solis.sns.mcp.SolisMcpHttpServer
+import okhttp3.OkHttpClient
+import java.util.concurrent.TimeUnit
+
+/**
+ * Manual dependency-injection container holding all app-wide singletons.
+ */
+class SolisAppContainer(
+    val appContext: Context,
+) {
+    val clock: Clock = SystemClock()
+    val cipher: SecretCipher = AndroidKeyStoreCrypto()
+    val preferences: AppPreferences = AppPreferences(appContext, cipher)
+    val database: SolisDatabase = SolisDatabase.create(appContext)
+    val mediaStorage: MediaStorage = MediaStorage(appContext)
+    val notificationHelper: SolisNotificationHelper = SolisNotificationHelper(appContext)
+
+    val httpClient: OkHttpClient = OkHttpClient.Builder()
+        .connectTimeout(25, TimeUnit.SECONDS)
+        .readTimeout(60, TimeUnit.SECONDS)
+        .writeTimeout(30, TimeUnit.SECONDS)
+        .build()
+
+    val geminiProvider = GeminiProvider(httpClient)
+    val anthropicProvider = AnthropicProvider(httpClient)
+    val xaiGrokProvider = XaiGrokProvider(httpClient)
+    val openAiCompatibleProvider = OpenAiCompatibleProvider(httpClient)
+    val moderationService = ModerationService(httpClient)
+
+    val quotaManager = ApiQuotaManager(
+        llmConfigDao = database.llmConfigDao(),
+        apiUsageDao = database.apiUsageDao(),
+        clock = clock,
+    )
+
+    val roleRoutingManager = ModelRoleRoutingManager(
+        llmConfigDao = database.llmConfigDao(),
+        clock = clock,
+    )
+
+    val llmRouter = LlmRouter(
+        llmConfigDao = database.llmConfigDao(),
+        roleRoutingManager = roleRoutingManager,
+        quotaManager = quotaManager,
+        cipher = cipher,
+        clock = clock,
+        geminiProvider = geminiProvider,
+        anthropicProvider = anthropicProvider,
+        xaiGrokProvider = xaiGrokProvider,
+        openAiCompatibleProvider = openAiCompatibleProvider,
+        moderationService = moderationService,
+        onCircuitBreakerTripped = { providerName, reason ->
+            notificationHelper.notifySafetyAlert(
+                title = "Solis 安全保護: $providerName を自動停止",
+                body = "API保護のため $providerName を一時停止しました ($reason)",
+            )
+        },
+    )
+
+    val feedRankingEngine = FeedRankingEngine()
+
+    val postAnalysisService = PostAnalysisService(
+        postDao = database.postDao(),
+        postAnalysisDao = database.postAnalysisDao(),
+        accountDao = database.accountDao(),
+        router = llmRouter,
+        mediaStorage = mediaStorage,
+        clock = clock,
+    )
+
+    val interactionTracker = InteractionTracker(
+        algorithmDao = database.algorithmDao(),
+        postAnalysisDao = database.postAnalysisDao(),
+        clock = clock,
+    )
+
+    val selfImprovementEngine = AlgorithmSelfImprovementEngine(
+        algorithmDao = database.algorithmDao(),
+        postAnalysisDao = database.postAnalysisDao(),
+        router = llmRouter,
+        clock = clock,
+    )
+
+    val aiAccountGenerator = AiAccountGenerator(
+        accountDao = database.accountDao(),
+        roleRoutingManager = roleRoutingManager,
+        router = llmRouter,
+        clock = clock,
+    )
+
+    val aiImageGenerator = AiImageGenerator(
+        router = llmRouter,
+        mediaStorage = mediaStorage,
+    )
+
+    val aiContentGenerator = AiContentGenerator(
+        accountDao = database.accountDao(),
+        postDao = database.postDao(),
+        postAnalysisDao = database.postAnalysisDao(),
+        engagementDao = database.engagementDao(),
+        apiUsageDao = database.apiUsageDao(),
+        router = llmRouter,
+        mediaStorage = mediaStorage,
+        aiImageGenerator = aiImageGenerator,
+        postAnalysisService = postAnalysisService,
+        clock = clock,
+    )
+
+    val simulationEngine = SimulationEngine(
+        accountDao = database.accountDao(),
+        postDao = database.postDao(),
+        postAnalysisDao = database.postAnalysisDao(),
+        engagementDao = database.engagementDao(),
+        searchHistoryDao = database.searchHistoryDao(),
+        preferences = preferences,
+        feedRankingEngine = feedRankingEngine,
+        postAnalysisService = postAnalysisService,
+        selfImprovementEngine = selfImprovementEngine,
+        accountGenerator = aiAccountGenerator,
+        contentGenerator = aiContentGenerator,
+        notificationHelper = notificationHelper,
+        clock = clock,
+    )
+
+    val dataExportManager = DataExportManager(
+        db = database,
+        mediaStorage = mediaStorage,
+        clock = clock,
+    )
+
+    val mcpAuthManager = McpAuthManager(
+        mcpDao = database.mcpDao(),
+        accountDao = database.accountDao(),
+        preferences = preferences,
+        clock = clock,
+    )
+
+    val mcpRateLimiter = McpRateLimiter(clock)
+
+    val mcpNetworkMonitor = McpNetworkMonitor(appContext)
+
+    val mcpJsonRpcHandler = McpJsonRpcHandler(
+        accountDao = database.accountDao(),
+        postDao = database.postDao(),
+        postAnalysisDao = database.postAnalysisDao(),
+        engagementDao = database.engagementDao(),
+        mcpDao = database.mcpDao(),
+        mediaStorage = mediaStorage,
+        router = llmRouter,
+        postAnalysisService = postAnalysisService,
+        feedRankingEngine = feedRankingEngine,
+        rateLimiter = mcpRateLimiter,
+        preferences = preferences,
+        notificationHelper = notificationHelper,
+        clock = clock,
+    )
+
+    val mcpServer = SolisMcpHttpServer(
+        authManager = mcpAuthManager,
+        rpcHandler = mcpJsonRpcHandler,
+    )
+}

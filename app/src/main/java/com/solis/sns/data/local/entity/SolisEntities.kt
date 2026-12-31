@@ -1,0 +1,374 @@
+package com.solis.sns.data.local.entity
+
+import androidx.room.Entity
+import androidx.room.Index
+import androidx.room.PrimaryKey
+import kotlinx.serialization.Serializable
+
+@Serializable
+@Entity(
+    tableName = "accounts",
+    indices = [
+        Index(value = ["handle"], unique = true),
+        Index(value = ["isHumanOwner"]),
+        Index(value = ["assignedModelConfigId"]),
+    ],
+)
+data class AccountEntity(
+    @PrimaryKey val id: String,
+    val handle: String,
+    val displayName: String,
+    val bio: String = "",
+    val avatarColorHex: String = "#1F2937",
+    val avatarPattern: String = "CIRCLE",
+    val avatarImageUri: String? = null,
+    val isHumanOwner: Boolean = false,
+    val isExternalAgent: Boolean = false,
+    val language: String = "ja",
+    val archetypeCategory: String = "GENERAL",
+    val personaJson: String = "{}",
+    val interestTopicsJson: String = "[]",
+    val assignedModelConfigId: String? = null,
+    val activityLevel: Double = 0.5,
+    val activeHoursJson: String = "[8,9,10,11,12,13,18,19,20,21,22,23]",
+    val isMuted: Boolean = false,
+    val isBlocked: Boolean = false,
+    val createdAt: Long,
+)
+
+@Serializable
+@Entity(
+    tableName = "posts",
+    indices = [
+        Index(value = ["authorId"]),
+        Index(value = ["replyToPostId"]),
+        Index(value = ["repostOfPostId"]),
+        Index(value = ["rootThreadPostId"]),
+        Index(value = ["createdAt"]),
+        Index(value = ["analysisStatus"]),
+    ],
+)
+data class PostEntity(
+    @PrimaryKey val id: String,
+    val authorId: String,
+    val content: String,
+    val imageUri: String? = null,
+    val imageUrisJson: String = "[]",
+    val isAiGeneratedImage: Boolean = false,
+    val replyToPostId: String? = null,
+    val repostOfPostId: String? = null,
+    val rootThreadPostId: String? = null,
+    val threadDepth: Int = 0,
+    val likeCount: Int = 0,
+    val replyCount: Int = 0,
+    val repostCount: Int = 0,
+    val analysisStatus: String = AnalysisStatus.PENDING,
+    val isHiddenBySafety: Boolean = false,
+    val generatedByModelLabel: String? = null,
+    val createdAt: Long,
+)
+
+object AnalysisStatus {
+    const val PENDING = "PENDING"
+    const val DONE = "DONE"
+    const val FAILED = "FAILED"
+    const val SKIPPED_SAFETY = "SKIPPED_SAFETY"
+}
+
+object SafetyStatus {
+    const val SAFE = "SAFE"
+    const val EDGY_OK = "EDGY_OK"
+    const val BLOCKED = "BLOCKED"
+}
+
+@Serializable
+@Entity(tableName = "post_analyses")
+data class PostAnalysisEntity(
+    @PrimaryKey val postId: String,
+    val topicsJson: String = "[]",
+    val language: String = "ja",
+    val imageCaption: String? = null,
+    val sentiment: Double = 0.0,
+    val informativeness: Double = 0.5,
+    val humor: Double = 0.2,
+    val relatability: Double = 0.5,
+    val controversy: Double = 0.1,
+    val creativity: Double = 0.4,
+    val conversational: Double = 0.5,
+    val depth: Double = 0.4,
+    val qualityScore: Double = 0.6,
+    val safetyStatus: String = SafetyStatus.SAFE,
+    val summary: String = "",
+    val analyzerModelLabel: String = "",
+    val analyzedAt: Long,
+)
+
+@Serializable
+@Entity(
+    tableName = "user_interactions",
+    indices = [
+        Index(value = ["postId"]),
+        Index(value = ["isProcessed"]),
+        Index(value = ["createdAt"]),
+    ],
+)
+data class UserInteractionEntity(
+    @PrimaryKey val id: String,
+    val postId: String,
+    val authorId: String,
+    val eventType: String,
+    val dwellTimeMs: Long = 0L,
+    val rewardValue: Double = 0.0,
+    val weightVersionId: Int = 1,
+    val isProcessed: Boolean = false,
+    val createdAt: Long,
+)
+
+@Serializable
+@Entity(tableName = "user_topic_affinities")
+data class UserTopicAffinityEntity(
+    @PrimaryKey val topic: String,
+    val score: Double = 0.0,
+    val interactionCount: Int = 0,
+    val updatedAt: Long,
+)
+
+@Serializable
+@Entity(tableName = "user_author_affinities")
+data class UserAuthorAffinityEntity(
+    @PrimaryKey val authorId: String,
+    val score: Double = 0.0,
+    val interactionCount: Int = 0,
+    val updatedAt: Long,
+)
+
+@Serializable
+@Entity(tableName = "algorithm_weight_versions")
+data class AlgorithmWeightVersionEntity(
+    @PrimaryKey val version: Int,
+    val weightsJson: String,
+    val rationale: String,
+    val metricsSnapshotJson: String = "{}",
+    val isActive: Boolean = false,
+    val createdAt: Long,
+)
+
+@Serializable
+@Entity(
+    tableName = "follows",
+    primaryKeys = ["followerId", "followeeId"],
+    indices = [Index(value = ["followeeId"])],
+)
+data class FollowEntity(
+    val followerId: String,
+    val followeeId: String,
+    val createdAt: Long,
+)
+
+@Serializable
+@Entity(
+    tableName = "likes",
+    primaryKeys = ["accountId", "postId"],
+    indices = [Index(value = ["postId"])],
+)
+data class LikeEntity(
+    val accountId: String,
+    val postId: String,
+    val createdAt: Long,
+)
+
+@Serializable
+@Entity(tableName = "bookmarks")
+data class BookmarkEntity(
+    @PrimaryKey val postId: String,
+    val createdAt: Long,
+)
+
+@Serializable
+@Entity(
+    tableName = "notifications",
+    indices = [Index(value = ["createdAt"]), Index(value = ["isRead"])],
+)
+data class NotificationEntity(
+    @PrimaryKey val id: String,
+    val type: String, // LIKE, REPLY, REPOST, FOLLOW
+    val actorAccountId: String,
+    val targetPostId: String? = null,
+    val isRead: Boolean = false,
+    val createdAt: Long,
+)
+
+@Entity(tableName = "llm_providers")
+data class LlmProviderEntity(
+    @PrimaryKey val id: String,
+    val providerType: String, // GEMINI, OPENAI, ANTHROPIC, DEEPSEEK, ZAI_GLM, XAI_GROK, OPENROUTER, OPENAI_COMPATIBLE
+    val displayName: String,
+    val baseUrl: String,
+    val encryptedApiKey: String,
+    val isEnabled: Boolean = true,
+    val tokenLimit: Long? = null,
+    val costLimitUsd: Double? = null,
+    val budgetPauseDurationMinutes: Int = 1440,
+    val budgetPausedUntilEpochMs: Long? = null,
+    val budgetWindowStartEpochMs: Long = 0L,
+    val circuitBrokenReason: String? = null,
+    val createdAt: Long,
+)
+
+object ModelCapability {
+    const val TEXT_VISION = "TEXT_VISION"
+    const val IMAGE_GENERATION = "IMAGE_GENERATION"
+    const val MODERATION = "MODERATION"
+}
+
+@Entity(
+    tableName = "llm_model_configs",
+    indices = [Index(value = ["providerId"])],
+)
+data class LlmModelConfigEntity(
+    @PrimaryKey val id: String,
+    val providerId: String,
+    val modelId: String,
+    val displayName: String,
+    val modelCapability: String = ModelCapability.TEXT_VISION,
+    val supportsVision: Boolean = true,
+    val disableThinkingForFastTasks: Boolean = true,
+    val inputPricePerMillionUsd: Double = 0.5,
+    val outputPricePerMillionUsd: Double = 1.5,
+    val pricePerImageUsd: Double = 0.0,
+    val isEnabled: Boolean = true,
+    val isPreset: Boolean = true,
+)
+
+object ModelRole {
+    const val POST_GENERATION_GENERAL = "POST_GENERATION_GENERAL"
+    const val POST_GENERATION_SPICE = "POST_GENERATION_SPICE"
+    const val PERSONA_GENERATION = "PERSONA_GENERATION"
+    const val POST_TEXT_ANALYSIS = "POST_TEXT_ANALYSIS"
+    const val IMAGE_VISION_ANALYSIS = "IMAGE_VISION_ANALYSIS"
+    const val ALGORITHM_SELF_IMPROVEMENT = "ALGORITHM_SELF_IMPROVEMENT"
+    const val IMAGE_GENERATION = "IMAGE_GENERATION"
+    const val SAFETY_MODERATION = "SAFETY_MODERATION"
+
+    val ALL = listOf(
+        POST_GENERATION_GENERAL,
+        POST_GENERATION_SPICE,
+        PERSONA_GENERATION,
+        POST_TEXT_ANALYSIS,
+        IMAGE_VISION_ANALYSIS,
+        ALGORITHM_SELF_IMPROVEMENT,
+        IMAGE_GENERATION,
+        SAFETY_MODERATION,
+    )
+}
+
+object RoleSelectionMode {
+    const val SINGLE = "SINGLE"
+    const val RANDOM_POOL = "RANDOM_POOL"
+    const val ROUND_ROBIN_POOL = "ROUND_ROBIN_POOL"
+    const val CHEAPEST_FIRST = "CHEAPEST_FIRST"
+    const val ASSIGNED_ACCOUNT_MODEL = "ASSIGNED_ACCOUNT_MODEL"
+    const val DISABLED = "DISABLED"
+}
+
+object RoleFallbackPolicy {
+    const val FALLBACK_ANY_ACTIVE = "FALLBACK_ANY_ACTIVE"
+    const val PAUSE_ROLE = "PAUSE_ROLE"
+}
+
+@Serializable
+@Entity(tableName = "model_role_assignments")
+data class ModelRoleAssignmentEntity(
+    @PrimaryKey val role: String,
+    val selectionMode: String = RoleSelectionMode.RANDOM_POOL,
+    val selectedModelConfigIdsJson: String = "[]",
+    val fallbackPolicy: String = RoleFallbackPolicy.FALLBACK_ANY_ACTIVE,
+    val updatedAt: Long,
+)
+
+@Serializable
+@Entity(
+    tableName = "search_history",
+    indices = [Index(value = ["normalizedQuery"], unique = true)],
+)
+data class SearchHistoryEntity(
+    @PrimaryKey val id: String,
+    val query: String,
+    val normalizedQuery: String,
+    val searchCount: Int = 1,
+    val lastSearchedAt: Long,
+    val usedForGenerationCount: Int = 0,
+    val lastUsedForGenerationAt: Long? = null,
+    val isSafeForTopic: Boolean = true,
+)
+
+@Entity(
+    tableName = "mcp_agent_tokens",
+    indices = [
+        Index(value = ["tokenHashSha256"], unique = true),
+        Index(value = ["boundAccountId"]),
+    ],
+)
+data class McpAgentTokenEntity(
+    @PrimaryKey val id: String,
+    val agentName: String,
+    val boundAccountId: String,
+    val tokenHashSha256: String,
+    val tokenPrefix: String,
+    val scopesJson: String = "[\"read\",\"write\"]",
+    val rateLimitPerMin: Int = 60,
+    val writeRateLimitPerMin: Int = 10,
+    val dailyPostLimit: Int = 30,
+    val isRevoked: Boolean = false,
+    val expiresAtEpochMs: Long? = null,
+    val lastUsedAtEpochMs: Long? = null,
+    val createdAt: Long,
+)
+
+@Entity(
+    tableName = "mcp_audit_logs",
+    indices = [Index(value = ["createdAt"]), Index(value = ["agentTokenId"])],
+)
+data class McpAuditLogEntity(
+    @PrimaryKey val id: String,
+    val agentTokenId: String?,
+    val method: String,
+    val toolName: String?,
+    val status: String,
+    val clientIp: String,
+    val idempotencyKey: String?,
+    val latencyMs: Long,
+    val createdAt: Long,
+)
+
+@Entity(
+    tableName = "mcp_idempotency_keys",
+    primaryKeys = ["agentTokenId", "idempotencyKey"],
+)
+data class McpIdempotencyKeyEntity(
+    val agentTokenId: String,
+    val idempotencyKey: String,
+    val responseJson: String,
+    val createdAt: Long,
+)
+
+@Serializable
+@Entity(
+    tableName = "api_usage_logs",
+    indices = [Index(value = ["dateKey"]), Index(value = ["providerId"]), Index(value = ["createdAt"])],
+)
+data class ApiUsageLogEntity(
+    @PrimaryKey val id: String,
+    val dateKey: String,
+    val providerId: String,
+    val modelId: String,
+    val purpose: String,
+    val promptTokens: Long = 0L,
+    val completionTokens: Long = 0L,
+    val estimatedPromptTokens: Long = 0L,
+    val costUsd: Double = 0.0,
+    val success: Boolean = true,
+    val safetyBlocked: Boolean = false,
+    val latencyMs: Long = 0L,
+    val createdAt: Long,
+)

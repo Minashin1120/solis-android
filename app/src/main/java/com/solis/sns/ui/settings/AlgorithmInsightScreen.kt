@@ -1,0 +1,143 @@
+package com.solis.sns.ui.settings
+
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material3.Button
+import androidx.compose.material3.Card
+import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Text
+import androidx.compose.material3.TopAppBar
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.unit.dp
+import com.solis.sns.domain.algorithm.RankingWeights
+import com.solis.sns.ui.SolisViewModel
+import kotlinx.serialization.json.Json
+
+private val insightJson = Json { ignoreUnknownKeys = true }
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun AlgorithmInsightScreen(
+    viewModel: SolisViewModel,
+    onBack: () -> Unit,
+) {
+    val versions by viewModel.weightVersions.collectAsState()
+    val topics by viewModel.topicAffinities.collectAsState()
+    val usageLogs by viewModel.apiUsageLogs.collectAsState()
+
+    val activeVersion = remember(versions) { versions.firstOrNull { it.isActive } }
+    val activeWeights = remember(activeVersion) {
+        activeVersion?.let { runCatching { insightJson.decodeFromString<RankingWeights>(it.weightsJson) }.getOrNull() }
+            ?: RankingWeights()
+    }
+    val totalTokens = remember(usageLogs) { usageLogs.sumOf { it.promptTokens + it.completionTokens } }
+    val totalCost = remember(usageLogs) { usageLogs.sumOf { it.costUsd } }
+    val safetyBlockedCount = remember(usageLogs) { usageLogs.count { it.safetyBlocked } }
+
+    Scaffold(
+        topBar = {
+            TopAppBar(
+                title = { Text("アルゴリズム解析・統計") },
+                navigationIcon = {
+                    IconButton(onClick = onBack) {
+                        Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "戻る")
+                    }
+                },
+            )
+        },
+    ) { padding ->
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(padding)
+                .padding(horizontal = 16.dp)
+                .verticalScroll(rememberScrollState()),
+            verticalArrangement = Arrangement.spacedBy(14.dp),
+        ) {
+            Card(
+                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant),
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Text("API 使用・安全保護サマリー (直近 ${usageLogs.size}件)", style = MaterialTheme.typography.titleSmall)
+                    Text("累計トークン: $totalTokens / 推定コスト: \$${"%.4f".format(totalCost)}", style = MaterialTheme.typography.bodySmall)
+                    Text("安全フィルタ・規約ブロック件数: ${safetyBlockedCount}件", style = MaterialTheme.typography.bodySmall)
+                }
+            }
+
+            Card(
+                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant),
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Text("現在のランキング重み (v${activeVersion?.version ?: 1})", style = MaterialTheme.typography.titleSmall)
+                    Text("品質: ${"%.2f".format(activeWeights.qualityScore)} / 情報量: ${"%.2f".format(activeWeights.informativeness)} / 共感: ${"%.2f".format(activeWeights.relatability)}", style = MaterialTheme.typography.bodySmall)
+                    Text("ユーモア: ${"%.2f".format(activeWeights.humor)} / 論争性: ${"%.2f".format(activeWeights.controversy)} (上限0.80) / 深さ: ${"%.2f".format(activeWeights.depth)}", style = MaterialTheme.typography.bodySmall)
+                    Text("トピック親和性: ${"%.2f".format(activeWeights.topicAffinity)} / 鮮度: ${"%.2f".format(activeWeights.freshness)} / 探索率: ${"%.2f".format(activeWeights.explorationRate)} (下限0.08)", style = MaterialTheme.typography.bodySmall)
+                    Spacer(Modifier.height(6.dp))
+                    Button(onClick = { viewModel.runAlgorithmOptimizeNow() }) {
+                        Text("今すぐLLM自己改善を実行")
+                    }
+                }
+            }
+
+            if (topics.isNotEmpty()) {
+                Text("学習済みトピック親和性 (Top 10)", style = MaterialTheme.typography.titleSmall)
+                topics.take(10).forEach { t ->
+                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                        Text("#${t.topic}", style = MaterialTheme.typography.bodyMedium)
+                        Text("${"%.2f".format(t.score)} (${t.interactionCount}回)", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
+                }
+                HorizontalDivider()
+            }
+
+            Text("アルゴリズム重み履歴・ロールバック (${versions.size})", style = MaterialTheme.typography.titleMedium)
+            versions.forEach { ver ->
+                Card(
+                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant),
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Text("Version ${ver.version} ${if (ver.isActive) "（有効）" else ""}", style = MaterialTheme.typography.titleSmall)
+                            if (!ver.isActive) {
+                                OutlinedButton(onClick = { viewModel.rollbackAlgorithmVersion(ver.version) }) {
+                                    Text("この版に戻す")
+                                }
+                            }
+                        }
+                        Text(ver.rationale, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
+                }
+            }
+            Spacer(Modifier.height(32.dp))
+        }
+    }
+}

@@ -1,0 +1,329 @@
+package com.solis.sns.domain.simulation
+
+import com.solis.sns.core.media.MediaStorage
+import com.solis.sns.core.time.Clock
+import com.solis.sns.data.llm.LlmImageInput
+import com.solis.sns.data.llm.LlmMessage
+import com.solis.sns.data.llm.LlmRequest
+import com.solis.sns.data.llm.LlmRouter
+import com.solis.sns.data.local.dao.AccountDao
+import com.solis.sns.data.local.dao.ApiUsageDao
+import com.solis.sns.data.local.dao.EngagementDao
+import com.solis.sns.data.local.dao.PostAnalysisDao
+import com.solis.sns.data.local.dao.PostDao
+import com.solis.sns.data.local.entity.AccountEntity
+import com.solis.sns.data.local.entity.AnalysisStatus
+import com.solis.sns.data.local.entity.ApiUsageLogEntity
+import com.solis.sns.data.local.entity.ModelRole
+import com.solis.sns.data.local.entity.PostEntity
+import com.solis.sns.data.local.prefs.SolisSettings
+import com.solis.sns.domain.algorithm.PostAnalysisService
+import com.solis.sns.domain.safety.OutputSafetyFilter
+import com.solis.sns.domain.safety.ProviderSafetyPolicy
+import com.solis.sns.domain.safety.SafetyConstitution
+import kotlinx.serialization.Serializable
+import kotlinx.serialization.encodeToString
+import kotlinx.serialization.json.Json
+import java.util.UUID
+import kotlin.random.Random
+
+@Serializable
+private data class AiPostWithOptionalImageJson(
+    val content: String = "",
+    val imagePrompt: String? = null,
+)
+
+/**
+ * Generates original AI posts and replies with structured context assembly:
+ * - Own persona + last 5 own posts (consistency & deduplication)
+ * - Up to 8 surrounding timeline posts (browsed via FeedRankingEngine) + top 5 trends + optional 0-1 deferred search keyword
+ * - For replies: parent thread (up to 4 posts) + target images (up to settings.maxVisionImagesPerPost) + relationship context
+ * Strict pre-publish pipeline:
+ *   LLM generation -> OutputSafetyFilter (Stage 1) -> ModerationService (Stage 2 if configured) -> Save to DB -> PostAnalysisService
+ */
+class AiContentGenerator(
+    private val accountDao: AccountDao,
+    private val postDao: PostDao,
+    private val postAnalysisDao: PostAnalysisDao,
+    private val engagementDao: EngagementDao,
+    private val apiUsageDao: ApiUsageDao,
+    private val router: LlmRouter,
+    private val mediaStorage: MediaStorage,
+    private val aiImageGenerator: AiImageGenerator,
+    private val postAnalysisService: PostAnalysisService,
+    private val clock: Clock,
+    private val random: Random = Random.Default,
+    private val json: Json = Json { ignoreUnknownKeys = true; isLenient = true },
+) {
+    suspend fun generateOriginalPost(
+        author: AccountEntity,
+        surroundingPosts: List<PostEntity>,
+        topTrends: List<String>,
+        deferredSearchKeyword: String?,
+        settings: SolisSettings,
+    ): PostEntity? {
+        val ownRecent = postDao.getByAuthor(author.id, limit = 5)
+        val wantsImage = settings.aiImagePostEnabled &&
+            random.nextInt(100) < settings.aiImagePostProbabilityPercent
+
+        val role = if (author.archetypeCategory.startsWith("SPICE_")) {
+            ModelRole.POST_GENERATION_SPICE
+        } else {
+            ModelRole.POST_GENERATION_GENERAL
+        }
+
+        val systemPrompt = buildString {
+            appendLine(SafetyConstitution.CORE_SYSTEM_CONSTITUTION)
+            appendLine("あなたのペルソナ情報: ${author.personaJson}")
+            if (wantsImage) {
+                appendLine(SafetyConstitution.IMAGE_PROMPT_CONSTITUTION)
+                appendLine("出力は JSON のみ: {\"content\":\"日本語のSNS投稿本文(140文字前後)\",\"imagePrompt\":\"投稿に添える安全な英語の画像生成プロンプト\"}")
+            } else {
+                appendLine("出力は日本語のSNS投稿本文（20〜180文字、ハッシュタグは0〜2個まで）のみ。説明や引用符は不要。")
+            }
+        }
+
+        val userPrompt = buildString {
+            if (ownRecent.isNotEmpty()) {
+                appendLine("あなたの直近の投稿（内容が重複しないようにしてください）:")
+                ownRecent.forEach { appendLine("- ${it.content.take(100)}") }
+            }
+            if (surroundingPosts.isNotEmpty()) {
+                appendLine("\nタイムラインの最近の雰囲気（最大8件）:")
+                surroundingPosts.take(8).forEach { appendLine("- ${it.content.take(90)}") }
+            }
+            if (topTrends.isNotEmpty()) {
+                appendLine("\n現在のトレンド: ${topTrends.take(5).joinToString(", ")}")
+            }
+            if (!deferredSearchKeyword.isNullOrBlank()) {
+                appendLine("\n最近ちょっと気になっているキーワード（無理のない範囲で触れてもよい）: $deferredSearchKeyword")
+            }
+            appendLine("\n上記を踏まえ、あなたらしい自然な日本語のSNS投稿を1件作成してください。")
+        }
+
+        val (safeText, maybeImagePrompt, modelLabel) = generateAndFilterText(
+            role = role,
+            author = author,
+            systemPrompt = systemPrompt,
+            userPrompt = userPrompt,
+            expectJson = wantsImage,
+            images = emptyList(),
+            settings = settings,
+        ) ?: return null
+
+        var imageUri: String? = null
+        var isAiImg = false
+        if (wantsImage && !maybeImagePrompt.isNullOrBlank()) {
+            val imgRes = aiImageGenerator.generateSafePostImage(maybeImagePrompt, settings)
+            if (imgRes != null) {
+                imageUri = imgRes.file.absolutePath
+                isAiImg = true
+            }
+        }
+
+        val post = PostEntity(
+            id = "post_${UUID.randomUUID()}",
+            authorId = author.id,
+            content = safeText,
+            imageUri = imageUri,
+            imageUrisJson = if (imageUri != null) json.encodeToString(listOf(imageUri)) else "[]",
+            isAiGeneratedImage = isAiImg,
+            analysisStatus = AnalysisStatus.PENDING,
+            generatedByModelLabel = modelLabel,
+            createdAt = clock.nowMs(),
+        )
+        postDao.upsert(post)
+        postAnalysisService.analyzePost(post, settings)
+        return post
+    }
+
+    suspend fun generateReply(
+        author: AccountEntity,
+        targetPost: PostEntity,
+        settings: SolisSettings,
+    ): PostEntity? {
+        val targetAuthor = accountDao.getById(targetPost.authorId) ?: return null
+        val targetAnalysis = postAnalysisDao.getByPostId(targetPost.id)
+        val existingByAuthor = postDao.countRepliesByAuthorToPost(targetPost.id, author.id)
+        val isControversial = (targetAnalysis?.controversy ?: 0.0) >= 0.65
+
+        val replyCapCheck = OutputSafetyFilter.canAiReplyToPost(
+            parentThreadDepth = targetPost.threadDepth,
+            maxThreadDepth = settings.maxThreadDepth,
+            existingRepliesBySameAuthorOnPost = existingByAuthor,
+            isControversialThread = isControversial,
+        )
+        if (!replyCapCheck.allowed) return null
+
+        // Build parent thread context (up to 4 posts)
+        val threadPosts = collectParentChain(targetPost, maxDepth = 4)
+        val ownRecent = postDao.getByAuthor(author.id, limit = 5)
+        val isFollowingTarget = engagementDao.isFollowing(author.id, targetAuthor.id)
+        val isFollowedByTarget = engagementDao.isFollowing(targetAuthor.id, author.id)
+        val relationLabel = when {
+            isFollowingTarget && isFollowedByTarget -> "相互フォロー"
+            isFollowingTarget -> "片思いフォロー中"
+            isFollowedByTarget -> "相手からフォローされている"
+            else -> "未フォロー（おすすめ/検索で発見）"
+        }
+
+        // Attach target post images up to configured maxVisionImagesPerPost
+        val targetImages = postAnalysisService.extractImageUris(targetPost)
+            .take(settings.maxVisionImagesPerPost.coerceIn(1, 4))
+            .mapNotNull { path ->
+                mediaStorage.prepareForVisionBase64(path, maxDimension = 1024)?.let { (m, b) -> LlmImageInput(m, b) }
+            }
+
+        val role = if (author.archetypeCategory.startsWith("SPICE_")) {
+            ModelRole.POST_GENERATION_SPICE
+        } else {
+            ModelRole.POST_GENERATION_GENERAL
+        }
+
+        val systemPrompt = buildString {
+            appendLine(SafetyConstitution.CORE_SYSTEM_CONSTITUTION)
+            appendLine("あなたのペルソナ情報: ${author.personaJson}")
+            appendLine("出力は日本語のSNS返信本文（15〜140文字）のみ。相手をAI扱いせず、自然な人間同士の距離感で返信してください。")
+        }
+
+        val userPrompt = buildString {
+            appendLine("返信相手: ${targetAuthor.displayName} (@${targetAuthor.handle}) / 関係性: $relationLabel")
+            if ((!targetAuthor.isHumanOwner || settings.aiReadsHumanBio) && targetAuthor.bio.isNotBlank()) {
+                appendLine("相手の自己紹介: ${targetAuthor.bio.take(120)}")
+            }
+            if (ownRecent.isNotEmpty()) {
+                appendLine("あなたの直近投稿:")
+                ownRecent.take(3).forEach { appendLine("- ${it.content.take(80)}") }
+            }
+            appendLine("\nスレッド文脈:")
+            threadPosts.forEach { p ->
+                val a = accountDao.getById(p.authorId)
+                appendLine("- ${a?.displayName ?: "ユーザー"}: ${p.content}")
+            }
+            if (targetImages.isEmpty() && !targetAnalysis?.imageCaption.isNullOrBlank()) {
+                appendLine("対象投稿の添付画像説明: ${targetAnalysis?.imageCaption}")
+            }
+            appendLine("\n最後の投稿に対する自然な返信を1件作成してください。")
+        }
+
+        val (safeText, _, modelLabel) = generateAndFilterText(
+            role = role,
+            author = author,
+            systemPrompt = systemPrompt,
+            userPrompt = userPrompt,
+            expectJson = false,
+            images = targetImages,
+            settings = settings,
+        ) ?: return null
+
+        val rootId = targetPost.rootThreadPostId ?: targetPost.id
+        val reply = PostEntity(
+            id = "post_${UUID.randomUUID()}",
+            authorId = author.id,
+            content = safeText,
+            replyToPostId = targetPost.id,
+            rootThreadPostId = rootId,
+            threadDepth = targetPost.threadDepth + 1,
+            analysisStatus = AnalysisStatus.PENDING,
+            generatedByModelLabel = modelLabel,
+            createdAt = clock.nowMs(),
+        )
+        postDao.upsert(reply)
+        postDao.incrementReplyCount(targetPost.id, 1)
+        postAnalysisService.analyzePost(reply, settings)
+        return reply
+    }
+
+    /**
+     * Generates text and executes synchronous pre-publish filtering (Stage 1 local + Stage 2 Moderation API).
+     * Retries at most once with a safer phrasing if rejected; discards completely if still rejected.
+     */
+    private suspend fun generateAndFilterText(
+        role: String,
+        author: AccountEntity,
+        systemPrompt: String,
+        userPrompt: String,
+        expectJson: Boolean,
+        images: List<LlmImageInput>,
+        settings: SolisSettings,
+    ): Triple<String, String?, String>? {
+        var extraNote = ""
+        repeat(2) { attempt ->
+            val routed = runCatching {
+                router.completeForRole(
+                    role = role,
+                    request = LlmRequest(
+                        messages = listOf(
+                            LlmMessage("system", systemPrompt),
+                            LlmMessage("user", userPrompt + extraNote, images = images),
+                        ),
+                        maxTokens = 260,
+                        temperature = if (attempt == 0) 0.85 else 0.55,
+                        expectJson = expectJson,
+                        fastTask = true,
+                    ),
+                    settings = settings,
+                    preferredModelConfigId = author.assignedModelConfigId,
+                    requiredArchetype = author.archetypeCategory,
+                    requireVision = false, // gracefully works even if assigned model is non-vision (uses caption)
+                )
+            }.getOrNull() ?: return null
+
+            val rawText = routed.response.text.trim()
+            val (candidateContent, imagePrompt) = if (expectJson) {
+                val parsed = runCatching {
+                    json.decodeFromString<AiPostWithOptionalImageJson>(
+                        PostAnalysisService.extractJsonObjectString(rawText),
+                    )
+                }.getOrNull()
+                if (parsed != null && parsed.content.isNotBlank()) {
+                    parsed.content.trim() to parsed.imagePrompt?.trim()
+                } else {
+                    rawText.removeSurrounding("\"") to null
+                }
+            } else {
+                rawText.removeSurrounding("\"") to null
+            }
+
+            // Stage 1: Local OutputSafetyFilter BEFORE saving to DB
+            val localCheck = OutputSafetyFilter.inspectPostText(candidateContent)
+            // Stage 2: Moderation API (if configured) BEFORE saving to DB
+            val modCheck = if (localCheck.allowed) {
+                router.moderateIfConfigured(candidateContent)
+            } else {
+                null
+            }
+
+            if (localCheck.allowed && (modCheck == null || modCheck.allowed)) {
+                return Triple(candidateContent, imagePrompt, routed.label)
+            }
+
+            // Record safety block without saving rejected text to posts table
+            apiUsageDao.insert(
+                ApiUsageLogEntity(
+                    id = UUID.randomUUID().toString(),
+                    dateKey = clock.todayDateKey(),
+                    providerId = routed.provider.id,
+                    modelId = routed.model.modelId,
+                    purpose = "PRE_PUBLISH_SAFETY_BLOCK",
+                    success = false,
+                    safetyBlocked = true,
+                    createdAt = clock.nowMs(),
+                ),
+            )
+            extraNote = "\n※前回の案は安全基準に抵触したため破棄されました。より穏やかで規約に沿った別の表現で書き直してください。"
+        }
+        return null
+    }
+
+    private suspend fun collectParentChain(post: PostEntity, maxDepth: Int): List<PostEntity> {
+        val chain = mutableListOf(post)
+        var current = post
+        while (chain.size < maxDepth && current.replyToPostId != null) {
+            val parent = postDao.getById(current.replyToPostId!!) ?: break
+            chain.add(parent)
+            current = parent
+        }
+        return chain.reversed()
+    }
+}

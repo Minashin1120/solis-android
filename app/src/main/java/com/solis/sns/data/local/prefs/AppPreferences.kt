@@ -1,0 +1,250 @@
+package com.solis.sns.data.local.prefs
+
+import android.content.Context
+import androidx.datastore.core.DataStore
+import androidx.datastore.preferences.core.Preferences
+import androidx.datastore.preferences.core.booleanPreferencesKey
+import androidx.datastore.preferences.core.doublePreferencesKey
+import androidx.datastore.preferences.core.edit
+import androidx.datastore.preferences.core.intPreferencesKey
+import androidx.datastore.preferences.core.longPreferencesKey
+import androidx.datastore.preferences.core.stringPreferencesKey
+import androidx.datastore.preferences.preferencesDataStore
+import com.solis.sns.core.crypto.CryptoUtils
+import com.solis.sns.core.crypto.SecretCipher
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.map
+
+private val Context.solisDataStore: DataStore<Preferences> by preferencesDataStore(name = "solis_prefs")
+
+enum class ThemeMode { SYSTEM, LIGHT, DARK }
+enum class SpiceMode { AUTO_POPULATION, OFF, LOW_10, STANDARD_18, CHAOS_30, CUSTOM }
+enum class ActivityPace { RELAXED, NORMAL, LIVELY }
+enum class SearchTopicStrength { WEAK, MEDIUM, STRONG }
+enum class McpBindMode { LOCALHOST_ONLY, VPN_ONLY, LAN_WIFI }
+
+data class SolisSettings(
+    val acceptedTosVersion: Int = 0,
+    val confirmedAge18Plus: Boolean = false,
+    val onboardingCompleted: Boolean = false,
+    val debugMode: Boolean = false,
+    val themeMode: ThemeMode = ThemeMode.SYSTEM,
+    val globalSimulationPaused: Boolean = false,
+    val activityPace: ActivityPace = ActivityPace.NORMAL,
+    val maxAiResidents: Int = 50,
+    val timeOfDaySyncEnabled: Boolean = true,
+    val spiceMode: SpiceMode = SpiceMode.AUTO_POPULATION,
+    val customSpicePercent: Int = 15,
+    val enabledSpiceArchetypes: Set<String> = DEFAULT_SPICE_ARCHETYPES,
+    val aiBrowseForYouPercent: Int = 75,
+    val aiBrowseFollowingPercent: Int = 15,
+    val aiBrowseSearchPercent: Int = 10,
+    val humanPostZeroReactionBaseRate: Double = 0.65,
+    val viralMaxRepliesPerPost: Int = 25,
+    val viralMaxRepostsPerPost: Int = 30,
+    val maxThreadDepth: Int = 4,
+    val maxVisionImagesPerPost: Int = 4,
+    val aiReadsHumanBio: Boolean = true,
+    val aiImagePostEnabled: Boolean = false,
+    val aiImagePostProbabilityPercent: Int = 10,
+    val dwellTimeLearningEnabled: Boolean = true,
+    val selfImproveMinInteractions: Int = 20,
+    val selfImproveIntervalHours: Int = 24,
+    val searchHistoryDeferredGenEnabled: Boolean = true,
+    val searchTopicStrength: SearchTopicStrength = SearchTopicStrength.WEAK,
+    val dailyApiCallLimit: Int = 120, // 0 = unlimited
+    val humanReservePercent: Int = 20,
+    val allowBackgroundOnMobileData: Boolean = false,
+    val snsOsNotificationsEnabled: Boolean = true,
+    val lastSimulationEpochMs: Long = 0L,
+    val lastSelfImproveEpochMs: Long = 0L,
+    val mcpServerEnabled: Boolean = false,
+    val mcpBindMode: McpBindMode = McpBindMode.LOCALHOST_ONLY,
+    val mcpPort: Int = 8765,
+    val mcpLanAllowPlaintextHttp: Boolean = false,
+) {
+    companion object {
+        const val CURRENT_TOS_VERSION = 1
+
+        val DEFAULT_SPICE_ARCHETYPES = setOf(
+            "SPICE_SHARP_TONGUE",
+            "SPICE_COMPLAINER",
+            "SPICE_SOCIAL_DEBATER",
+            "SPICE_CONTRARIAN",
+            "SPICE_CHILDISH_ADULT",
+            "SPICE_OJISAN",
+        )
+    }
+}
+
+class AppPreferences(
+    private val dataStore: DataStore<Preferences>,
+    private val cipher: SecretCipher,
+) {
+    constructor(context: Context, cipher: SecretCipher) : this(context.solisDataStore, cipher)
+
+    val settingsFlow: Flow<SolisSettings> = dataStore.data.map { prefs ->
+        SolisSettings(
+            acceptedTosVersion = prefs[KEY_ACCEPTED_TOS] ?: 0,
+            confirmedAge18Plus = prefs[KEY_AGE_18_PLUS] ?: false,
+            onboardingCompleted = prefs[KEY_ONBOARDING_DONE] ?: false,
+            debugMode = prefs[KEY_DEBUG_MODE] ?: false,
+            themeMode = runCatching { ThemeMode.valueOf(prefs[KEY_THEME_MODE] ?: ThemeMode.SYSTEM.name) }
+                .getOrDefault(ThemeMode.SYSTEM),
+            globalSimulationPaused = prefs[KEY_GLOBAL_PAUSED] ?: false,
+            activityPace = runCatching { ActivityPace.valueOf(prefs[KEY_ACTIVITY_PACE] ?: ActivityPace.NORMAL.name) }
+                .getOrDefault(ActivityPace.NORMAL),
+            maxAiResidents = prefs[KEY_MAX_AI_RESIDENTS] ?: 50,
+            timeOfDaySyncEnabled = prefs[KEY_TIME_SYNC] ?: true,
+            spiceMode = runCatching { SpiceMode.valueOf(prefs[KEY_SPICE_MODE] ?: SpiceMode.AUTO_POPULATION.name) }
+                .getOrDefault(SpiceMode.AUTO_POPULATION),
+            customSpicePercent = prefs[KEY_CUSTOM_SPICE_PERCENT] ?: 15,
+            enabledSpiceArchetypes = prefs[KEY_SPICE_ARCHETYPES]
+                ?.split(",")
+                ?.map { it.trim() }
+                ?.filter { it.isNotEmpty() }
+                ?.toSet()
+                ?: SolisSettings.DEFAULT_SPICE_ARCHETYPES,
+            aiBrowseForYouPercent = prefs[KEY_BROWSE_FOR_YOU] ?: 75,
+            aiBrowseFollowingPercent = prefs[KEY_BROWSE_FOLLOWING] ?: 15,
+            aiBrowseSearchPercent = prefs[KEY_BROWSE_SEARCH] ?: 10,
+            humanPostZeroReactionBaseRate = prefs[KEY_ZERO_REACTION_RATE] ?: 0.65,
+            viralMaxRepliesPerPost = prefs[KEY_VIRAL_MAX_REPLIES] ?: 25,
+            viralMaxRepostsPerPost = prefs[KEY_VIRAL_MAX_REPOSTS] ?: 30,
+            maxThreadDepth = prefs[KEY_MAX_THREAD_DEPTH] ?: 4,
+            maxVisionImagesPerPost = (prefs[KEY_MAX_VISION_IMAGES] ?: 4).coerceIn(1, 4),
+            aiReadsHumanBio = prefs[KEY_AI_READS_HUMAN_BIO] ?: true,
+            aiImagePostEnabled = prefs[KEY_AI_IMAGE_POST_ENABLED] ?: false,
+            aiImagePostProbabilityPercent = (prefs[KEY_AI_IMAGE_POST_PROB] ?: 10).coerceIn(0, 100),
+            dwellTimeLearningEnabled = prefs[KEY_DWELL_LEARNING] ?: true,
+            selfImproveMinInteractions = (prefs[KEY_SELF_IMPROVE_MIN_EVENTS] ?: 20).coerceAtLeast(5),
+            selfImproveIntervalHours = (prefs[KEY_SELF_IMPROVE_HOURS] ?: 24).coerceAtLeast(1),
+            searchHistoryDeferredGenEnabled = prefs[KEY_SEARCH_DEFERRED_GEN] ?: true,
+            searchTopicStrength = runCatching {
+                SearchTopicStrength.valueOf(prefs[KEY_SEARCH_STRENGTH] ?: SearchTopicStrength.WEAK.name)
+            }.getOrDefault(SearchTopicStrength.WEAK),
+            dailyApiCallLimit = (prefs[KEY_DAILY_CALL_LIMIT] ?: 120).coerceAtLeast(0),
+            humanReservePercent = (prefs[KEY_HUMAN_RESERVE_PERCENT] ?: 20).coerceIn(0, 50),
+            allowBackgroundOnMobileData = prefs[KEY_BG_MOBILE_DATA] ?: false,
+            snsOsNotificationsEnabled = prefs[KEY_SNS_NOTIFICATIONS] ?: true,
+            lastSimulationEpochMs = prefs[KEY_LAST_SIM_MS] ?: 0L,
+            lastSelfImproveEpochMs = prefs[KEY_LAST_IMPROVE_MS] ?: 0L,
+            mcpServerEnabled = prefs[KEY_MCP_ENABLED] ?: false,
+            mcpBindMode = runCatching {
+                McpBindMode.valueOf(prefs[KEY_MCP_BIND_MODE] ?: McpBindMode.LOCALHOST_ONLY.name)
+            }.getOrDefault(McpBindMode.LOCALHOST_ONLY),
+            mcpPort = (prefs[KEY_MCP_PORT] ?: 8765).coerceIn(1024, 65535),
+            mcpLanAllowPlaintextHttp = prefs[KEY_MCP_LAN_PLAINTEXT] ?: false,
+        )
+    }
+
+    suspend fun current(): SolisSettings = settingsFlow.first()
+
+    suspend fun update(transform: (SolisSettings) -> SolisSettings) {
+        val updated = transform(current())
+        dataStore.edit { prefs ->
+            prefs[KEY_ACCEPTED_TOS] = updated.acceptedTosVersion
+            prefs[KEY_AGE_18_PLUS] = updated.confirmedAge18Plus
+            prefs[KEY_ONBOARDING_DONE] = updated.onboardingCompleted
+            prefs[KEY_DEBUG_MODE] = updated.debugMode
+            prefs[KEY_THEME_MODE] = updated.themeMode.name
+            prefs[KEY_GLOBAL_PAUSED] = updated.globalSimulationPaused
+            prefs[KEY_ACTIVITY_PACE] = updated.activityPace.name
+            prefs[KEY_MAX_AI_RESIDENTS] = updated.maxAiResidents
+            prefs[KEY_TIME_SYNC] = updated.timeOfDaySyncEnabled
+            prefs[KEY_SPICE_MODE] = updated.spiceMode.name
+            prefs[KEY_CUSTOM_SPICE_PERCENT] = updated.customSpicePercent
+            prefs[KEY_SPICE_ARCHETYPES] = updated.enabledSpiceArchetypes.joinToString(",")
+            prefs[KEY_BROWSE_FOR_YOU] = updated.aiBrowseForYouPercent
+            prefs[KEY_BROWSE_FOLLOWING] = updated.aiBrowseFollowingPercent
+            prefs[KEY_BROWSE_SEARCH] = updated.aiBrowseSearchPercent
+            prefs[KEY_ZERO_REACTION_RATE] = updated.humanPostZeroReactionBaseRate
+            prefs[KEY_VIRAL_MAX_REPLIES] = updated.viralMaxRepliesPerPost
+            prefs[KEY_VIRAL_MAX_REPOSTS] = updated.viralMaxRepostsPerPost
+            prefs[KEY_MAX_THREAD_DEPTH] = updated.maxThreadDepth
+            prefs[KEY_MAX_VISION_IMAGES] = updated.maxVisionImagesPerPost
+            prefs[KEY_AI_READS_HUMAN_BIO] = updated.aiReadsHumanBio
+            prefs[KEY_AI_IMAGE_POST_ENABLED] = updated.aiImagePostEnabled
+            prefs[KEY_AI_IMAGE_POST_PROB] = updated.aiImagePostProbabilityPercent
+            prefs[KEY_DWELL_LEARNING] = updated.dwellTimeLearningEnabled
+            prefs[KEY_SELF_IMPROVE_MIN_EVENTS] = updated.selfImproveMinInteractions
+            prefs[KEY_SELF_IMPROVE_HOURS] = updated.selfImproveIntervalHours
+            prefs[KEY_SEARCH_DEFERRED_GEN] = updated.searchHistoryDeferredGenEnabled
+            prefs[KEY_SEARCH_STRENGTH] = updated.searchTopicStrength.name
+            prefs[KEY_DAILY_CALL_LIMIT] = updated.dailyApiCallLimit
+            prefs[KEY_HUMAN_RESERVE_PERCENT] = updated.humanReservePercent
+            prefs[KEY_BG_MOBILE_DATA] = updated.allowBackgroundOnMobileData
+            prefs[KEY_SNS_NOTIFICATIONS] = updated.snsOsNotificationsEnabled
+            prefs[KEY_LAST_SIM_MS] = updated.lastSimulationEpochMs
+            prefs[KEY_LAST_IMPROVE_MS] = updated.lastSelfImproveEpochMs
+            prefs[KEY_MCP_ENABLED] = updated.mcpServerEnabled
+            prefs[KEY_MCP_BIND_MODE] = updated.mcpBindMode.name
+            prefs[KEY_MCP_PORT] = updated.mcpPort
+            prefs[KEY_MCP_LAN_PLAINTEXT] = updated.mcpLanAllowPlaintextHttp
+        }
+    }
+
+    suspend fun getOrCreateDeviceInstanceId(): String {
+        val existingEncrypted = dataStore.data.first()[KEY_DEVICE_INSTANCE_ID_ENC]
+        if (!existingEncrypted.isNullOrBlank()) {
+            return runCatching { cipher.decrypt(existingEncrypted) }.getOrElse {
+                regenerateDeviceInstanceId()
+            }
+        }
+        return regenerateDeviceInstanceId()
+    }
+
+    suspend fun regenerateDeviceInstanceId(): String {
+        val fresh = CryptoUtils.generateInstanceId()
+        val encrypted = cipher.encrypt(fresh)
+        dataStore.edit { it[KEY_DEVICE_INSTANCE_ID_ENC] = encrypted }
+        return fresh
+    }
+
+    suspend fun resetAllPreferences() {
+        dataStore.edit { it.clear() }
+    }
+
+    companion object {
+        private val KEY_ACCEPTED_TOS = intPreferencesKey("accepted_tos_version")
+        private val KEY_AGE_18_PLUS = booleanPreferencesKey("confirmed_age_18_plus")
+        private val KEY_ONBOARDING_DONE = booleanPreferencesKey("onboarding_completed")
+        private val KEY_DEBUG_MODE = booleanPreferencesKey("debug_mode")
+        private val KEY_THEME_MODE = stringPreferencesKey("theme_mode")
+        private val KEY_GLOBAL_PAUSED = booleanPreferencesKey("global_simulation_paused")
+        private val KEY_ACTIVITY_PACE = stringPreferencesKey("activity_pace")
+        private val KEY_MAX_AI_RESIDENTS = intPreferencesKey("max_ai_residents")
+        private val KEY_TIME_SYNC = booleanPreferencesKey("time_of_day_sync")
+        private val KEY_SPICE_MODE = stringPreferencesKey("spice_mode")
+        private val KEY_CUSTOM_SPICE_PERCENT = intPreferencesKey("custom_spice_percent")
+        private val KEY_SPICE_ARCHETYPES = stringPreferencesKey("enabled_spice_archetypes")
+        private val KEY_BROWSE_FOR_YOU = intPreferencesKey("ai_browse_for_you_pct")
+        private val KEY_BROWSE_FOLLOWING = intPreferencesKey("ai_browse_following_pct")
+        private val KEY_BROWSE_SEARCH = intPreferencesKey("ai_browse_search_pct")
+        private val KEY_ZERO_REACTION_RATE = doublePreferencesKey("human_zero_reaction_rate")
+        private val KEY_VIRAL_MAX_REPLIES = intPreferencesKey("viral_max_replies")
+        private val KEY_VIRAL_MAX_REPOSTS = intPreferencesKey("viral_max_reposts")
+        private val KEY_MAX_THREAD_DEPTH = intPreferencesKey("max_thread_depth")
+        private val KEY_MAX_VISION_IMAGES = intPreferencesKey("max_vision_images")
+        private val KEY_AI_READS_HUMAN_BIO = booleanPreferencesKey("ai_reads_human_bio")
+        private val KEY_AI_IMAGE_POST_ENABLED = booleanPreferencesKey("ai_image_post_enabled")
+        private val KEY_AI_IMAGE_POST_PROB = intPreferencesKey("ai_image_post_prob")
+        private val KEY_DWELL_LEARNING = booleanPreferencesKey("dwell_time_learning")
+        private val KEY_SELF_IMPROVE_MIN_EVENTS = intPreferencesKey("self_improve_min_events")
+        private val KEY_SELF_IMPROVE_HOURS = intPreferencesKey("self_improve_hours")
+        private val KEY_SEARCH_DEFERRED_GEN = booleanPreferencesKey("search_deferred_gen")
+        private val KEY_SEARCH_STRENGTH = stringPreferencesKey("search_topic_strength")
+        private val KEY_DAILY_CALL_LIMIT = intPreferencesKey("daily_api_call_limit")
+        private val KEY_HUMAN_RESERVE_PERCENT = intPreferencesKey("human_reserve_percent")
+        private val KEY_BG_MOBILE_DATA = booleanPreferencesKey("bg_mobile_data")
+        private val KEY_SNS_NOTIFICATIONS = booleanPreferencesKey("sns_os_notifications")
+        private val KEY_LAST_SIM_MS = longPreferencesKey("last_simulation_ms")
+        private val KEY_LAST_IMPROVE_MS = longPreferencesKey("last_self_improve_ms")
+        private val KEY_MCP_ENABLED = booleanPreferencesKey("mcp_server_enabled")
+        private val KEY_MCP_BIND_MODE = stringPreferencesKey("mcp_bind_mode")
+        private val KEY_MCP_PORT = intPreferencesKey("mcp_port")
+        private val KEY_MCP_LAN_PLAINTEXT = booleanPreferencesKey("mcp_lan_plaintext")
+        private val KEY_DEVICE_INSTANCE_ID_ENC = stringPreferencesKey("device_instance_id_enc")
+    }
+}

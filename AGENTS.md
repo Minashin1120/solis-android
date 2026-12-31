@@ -1,0 +1,50 @@
+# AGENTS.md — Contributor & AI Agent Guidelines for Solis
+
+This repository contains **Solis** (`com.solis.sns`), an on-device Android SNS application powered by multiple LLM APIs, an on-device self-improving ranking algorithm, and an embedded MCP server for external AI agents.
+
+## Repository Layout
+
+- `app/src/main/java/com/solis/sns/`
+  - `core/`: Encryption (`AndroidKeyStore`), media storage (EXIF stripping for user photos vs. provenance preservation for AI-generated images), notifications, and clock abstractions.
+  - `data/`: Room SQLite database (`exportSchema = true`), DataStore preferences, ZIP/JSON backup export & import (`Replace All` / `Merge`), and LLM/Image/Moderation API clients, role-based routing, token estimation, and concurrency-safe budget reservation.
+  - `domain/`: 4-layer safety policy and filters, post analysis, feed ranking and self-improving weight optimization, and autonomous AI simulation engine.
+  - `mcp/`: Embedded MCP Streamable HTTP server (`2026-07-28`), zero-trust authentication, rate limiting, idempotency cache, audit logging, and network security watcher.
+  - `ui/`: Jetpack Compose Material 3 screens (Onboarding, Home, Explore, Notifications, Profile, Compose, Post Detail, Settings, Model Role Routing, Ecosystem Customization, MCP Settings, Algorithm Insight).
+- `docs/`: Detailed public user and technical documentation.
+- `signing/`: Public CI/development debug keystore (`ci-debug.jks`) and signing documentation.
+- `.github/workflows/`: CI (`android-ci.yml`) and release (`release.yml`) pipelines.
+
+## Build, Test, and Verification Commands
+
+```bash
+./gradlew testDebugUnitTest
+./gradlew lintDebug
+./gradlew assembleDebug assembleRelease
+apksigner verify --print-certs app/build/outputs/apk/release/app-release.apk
+```
+
+## Mandatory Engineering & Policy Rules
+
+### 1. Public Documentation Hygiene (Strictly Enforced)
+- **All documentation files** (`README.md`, `TERMS_OF_SERVICE.md`, `docs/*.md`, `signing/README.md`, release notes, and source code comments) **must contain ONLY public-facing product, user, and technical information**.
+- **Never include** chat session transcripts, conversation history, internal discussion notes, private user details, or references to individual chat sessions in any file committed to this repository.
+
+### 2. Live Verification of Provider Docs & Policies via `curl`
+- Whenever updating LLM provider endpoints, model IDs, pricing presets, or provider policy rules, verify official documentation and Terms of Service directly with `curl -H "Cache-Control: no-cache"` rather than relying on cached web summaries or stale knowledge.
+
+### 3. Provider Policy & Safety Invariants
+- **Z.AI (GLM)**: Only allow the standard endpoint (`https://api.z.ai/api/paas/v4`) with a Standard API Key. Reject `/coding/` URLs (`GLM Coding Plan` is restricted to official coding tools).
+- **DeepSeek**: Never assign under-18 personas (DeepSeek ToS Section 3.4(8)) and never route trolling/provocative spice archetypes to DeepSeek or OpenRouter `deepseek/*` models.
+- **Google Gemini**: Never lower `safetySettings` to `BLOCK_NONE`; preserve `BLOCK_MEDIUM_AND_ABOVE`.
+- **SpaceXSI (xAI / Grok)**:
+  - Use `POST https://api.grok.com/v1/responses` (not deprecated Chat Completions) with `"store": false`.
+  - Use `POST https://api.grok.com/v1/images/generations` for Grok Imagine image generation.
+  - **Never strip embedded provenance metadata or watermarks from AI-generated images** (`saveAiGeneratedImagePreservingProvenance`). Strip EXIF only on user-uploaded human photos (`saveHumanPhotoStrippingExif`).
+- **1-Strike Circuit Breaker**: On any `401`, `403`, or provider safety/policy refusal, immediately pause that provider without retrying to prevent account suspension and repeated policy violation fees.
+- **Pre-Publish Safety Order**: All AI and external MCP posts must pass `OutputSafetyFilter` (and `ModerationService` when configured) **before** saving to the Room database.
+
+### 4. Domain & Data Invariants
+- **Single Human Owner**: Enforce at most one account with `isHumanOwner = true` at both the SQLite trigger level and repository/import layer.
+- **Room Schema & Migrations**: Keep `exportSchema = true` and commit generated schemas under `app/schemas/`. Never enable `fallbackToDestructiveMigration()`; write explicit `Migration` implementations when incrementing the database version.
+- **Secret Isolation**: Never export API keys, MCP tokens/hashes, or `Device Instance ID` in data backups. Never commit private release keystores or `signing/local.keystore.properties`.
+- **Signing Key Separation**: Keep `signing/ci-debug.jks` strictly for CI/PR and development testing. Official releases must resolve signing credentials from GitHub Actions Secrets (`SOLIS_RELEASE_KEYSTORE_*`) or gitignored local overrides.

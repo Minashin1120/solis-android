@@ -1,0 +1,222 @@
+package com.solis.sns.data.llm
+
+import com.solis.sns.core.time.Clock
+import com.solis.sns.data.local.dao.ApiUsageDao
+import com.solis.sns.data.local.dao.LlmConfigDao
+import com.solis.sns.data.local.entity.ApiUsageLogEntity
+import com.solis.sns.data.local.entity.LlmModelConfigEntity
+import com.solis.sns.data.local.entity.LlmProviderEntity
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import java.util.UUID
+
+data class BudgetReservation(
+    val id: String,
+    val providerId: String,
+    val estimatedTokens: Long,
+    val estimatedCostUsd: Double,
+    val createdAtMs: Long,
+)
+
+sealed class ReservationResult {
+    data class Approved(val reservation: BudgetReservation) : ReservationResult()
+    data class Rejected(val reason: String, val providerPausedUntilMs: Long? = null) : ReservationResult()
+}
+
+/**
+ * Concurrency-safe, reservation-based budget and daily quota guard.
+ * Guarantees that concurrent background/foreground LLM or Image calls never exceed a
+ * provider's configured tokenLimit or costLimitUsd, and automatically pauses the provider
+ * for `budgetPauseDurationMinutes` upon limit exhaustion.
+ */
+class ApiQuotaManager(
+    private val llmConfigDao: LlmConfigDao,
+    private val apiUsageDao: ApiUsageDao,
+    private val clock: Clock,
+    private val reservationTtlMs: Long = 180_000L,
+) {
+    private val mutex = Mutex()
+    private val activeReservations = mutableMapOf<String, BudgetReservation>()
+
+    suspend fun reserveBudget(
+        provider: LlmProviderEntity,
+        estimate: TokenCostEstimate,
+        dailyGlobalCallLimit: Int,
+        humanReservePercent: Int,
+        isHumanTriggered: Boolean,
+    ): ReservationResult = mutex.withLock {
+        val now = clock.nowMs()
+        evictExpiredReservationsLocked(now)
+
+        // Check global daily call cap + human-priority reserve
+        if (dailyGlobalCallLimit > 0) {
+            val todayCalls = apiUsageDao.countCallsForDate(clock.todayDateKey()) + activeReservations.size
+            val effectiveLimit = if (isHumanTriggered) {
+                dailyGlobalCallLimit
+            } else {
+                val reservedForHuman = (dailyGlobalCallLimit * humanReservePercent) / 100
+                (dailyGlobalCallLimit - reservedForHuman).coerceAtLeast(1)
+            }
+            if (todayCalls >= effectiveLimit) {
+                return ReservationResult.Rejected(
+                    if (isHumanTriggered) {
+                        "1日の全体APIコール上限 ($dailyGlobalCallLimit 回) に達しました"
+                    } else {
+                        "自律AI用の日次API上限 ($effectiveLimit 回・人間優先枠確保) に達しました"
+                    },
+                )
+            }
+        }
+
+        // Reload fresh provider state inside lock
+        var freshProvider = llmConfigDao.getProviderById(provider.id) ?: provider
+        if (!freshProvider.isEnabled) {
+            return ReservationResult.Rejected("プロバイダー ${freshProvider.displayName} は停止中です")
+        }
+
+        // Check if currently in budget cooldown pause; auto-reset if cooldown expired
+        val pausedUntil = freshProvider.budgetPausedUntilEpochMs
+        if (pausedUntil != null) {
+            if (now < pausedUntil) {
+                return ReservationResult.Rejected(
+                    reason = "予算上限により自動停止中です",
+                    providerPausedUntilMs = pausedUntil,
+                )
+            } else {
+                llmConfigDao.resetProviderBudgetWindow(freshProvider.id, now)
+                freshProvider = freshProvider.copy(
+                    budgetPausedUntilEpochMs = null,
+                    budgetWindowStartEpochMs = now,
+                )
+            }
+        }
+
+        val windowStart = freshProvider.budgetWindowStartEpochMs
+        val usedTokens = apiUsageDao.sumTokensForProviderSince(freshProvider.id, windowStart)
+        val usedCost = apiUsageDao.sumCostForProviderSince(freshProvider.id, windowStart)
+
+        val inFlightForProvider = activeReservations.values.filter { it.providerId == freshProvider.id }
+        val reservedTokens = inFlightForProvider.sumOf { it.estimatedTokens }
+        val reservedCost = inFlightForProvider.sumOf { it.estimatedCostUsd }
+
+        val tokenLimit = freshProvider.tokenLimit
+        if (tokenLimit != null && tokenLimit > 0L) {
+            if (usedTokens + reservedTokens + estimate.estimatedTotalTokens > tokenLimit) {
+                val pauseUntil = now + freshProvider.budgetPauseDurationMinutes.coerceAtLeast(1) * 60_000L
+                llmConfigDao.setProviderBudgetPause(freshProvider.id, pauseUntil)
+                return ReservationResult.Rejected(
+                    reason = "トークン上限 ($tokenLimit) に達したため ${freshProvider.budgetPauseDurationMinutes} 分間停止します",
+                    providerPausedUntilMs = pauseUntil,
+                )
+            }
+        }
+
+        val costLimit = freshProvider.costLimitUsd
+        if (costLimit != null && costLimit > 0.0) {
+            if (usedCost + reservedCost + estimate.estimatedCostUsd > costLimit) {
+                val pauseUntil = now + freshProvider.budgetPauseDurationMinutes.coerceAtLeast(1) * 60_000L
+                llmConfigDao.setProviderBudgetPause(freshProvider.id, pauseUntil)
+                return ReservationResult.Rejected(
+                    reason = "予算上限 ($${"%.4f".format(costLimit)}) に達したため ${freshProvider.budgetPauseDurationMinutes} 分間停止します",
+                    providerPausedUntilMs = pauseUntil,
+                )
+            }
+        }
+
+        val reservation = BudgetReservation(
+            id = UUID.randomUUID().toString(),
+            providerId = freshProvider.id,
+            estimatedTokens = estimate.estimatedTotalTokens,
+            estimatedCostUsd = estimate.estimatedCostUsd,
+            createdAtMs = now,
+        )
+        activeReservations[reservation.id] = reservation
+        ReservationResult.Approved(reservation)
+    }
+
+    suspend fun settleReservation(
+        reservation: BudgetReservation,
+        model: LlmModelConfigEntity,
+        purpose: String,
+        usage: LlmUsage,
+        latencyMs: Long,
+        success: Boolean,
+        safetyBlocked: Boolean = false,
+    ) = mutex.withLock {
+        val now = clock.nowMs()
+        activeReservations.remove(reservation.id)
+
+        val actualCostUsd = usage.exactCostUsd
+            ?: if (model.pricePerImageUsd > 0.0 && usage.totalTokens == 0L) {
+                if (success) model.pricePerImageUsd else 0.0
+            } else {
+                TokenEstimator.calculateTokenCostUsd(model, usage.promptTokens, usage.completionTokens)
+            }
+
+        apiUsageDao.insert(
+            ApiUsageLogEntity(
+                id = UUID.randomUUID().toString(),
+                dateKey = clock.todayDateKey(),
+                providerId = reservation.providerId,
+                modelId = model.modelId,
+                purpose = purpose,
+                promptTokens = usage.promptTokens,
+                completionTokens = usage.completionTokens,
+                estimatedPromptTokens = reservation.estimatedTokens,
+                costUsd = actualCostUsd,
+                success = success,
+                safetyBlocked = safetyBlocked,
+                latencyMs = latencyMs,
+                createdAt = now,
+            ),
+        )
+
+        // Post-settlement actual-usage threshold check
+        val provider = llmConfigDao.getProviderById(reservation.providerId) ?: return@withLock
+        val windowStart = provider.budgetWindowStartEpochMs
+        val usedTokens = apiUsageDao.sumTokensForProviderSince(provider.id, windowStart)
+        val usedCost = apiUsageDao.sumCostForProviderSince(provider.id, windowStart)
+        val hitTokenLimit = provider.tokenLimit?.let { it > 0L && usedTokens >= it } == true
+        val hitCostLimit = provider.costLimitUsd?.let { it > 0.0 && usedCost >= it } == true
+        if (hitTokenLimit || hitCostLimit) {
+            val pauseUntil = now + provider.budgetPauseDurationMinutes.coerceAtLeast(1) * 60_000L
+            llmConfigDao.setProviderBudgetPause(provider.id, pauseUntil)
+        }
+    }
+
+    suspend fun releaseReservation(reservation: BudgetReservation) = mutex.withLock {
+        activeReservations.remove(reservation.id)
+    }
+
+    suspend fun getProviderUsageSummary(provider: LlmProviderEntity): ProviderUsageSummary = mutex.withLock {
+        val now = clock.nowMs()
+        evictExpiredReservationsLocked(now)
+        val windowStart = provider.budgetWindowStartEpochMs
+        val usedTokens = apiUsageDao.sumTokensForProviderSince(provider.id, windowStart)
+        val usedCost = apiUsageDao.sumCostForProviderSince(provider.id, windowStart)
+        val pausedUntil = provider.budgetPausedUntilEpochMs?.takeIf { it > now }
+        ProviderUsageSummary(
+            usedTokens = usedTokens,
+            usedCostUsd = usedCost,
+            pausedUntilEpochMs = pausedUntil,
+        )
+    }
+
+    suspend fun activeReservationCount(): Int = mutex.withLock {
+        evictExpiredReservationsLocked(clock.nowMs())
+        activeReservations.size
+    }
+
+    private fun evictExpiredReservationsLocked(nowMs: Long) {
+        val expired = activeReservations.values
+            .filter { nowMs - it.createdAtMs > reservationTtlMs }
+            .map { it.id }
+        expired.forEach { activeReservations.remove(it) }
+    }
+}
+
+data class ProviderUsageSummary(
+    val usedTokens: Long,
+    val usedCostUsd: Double,
+    val pausedUntilEpochMs: Long?,
+)

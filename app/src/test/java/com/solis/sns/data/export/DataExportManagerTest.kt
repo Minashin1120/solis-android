@@ -1,0 +1,206 @@
+package com.solis.sns.data.export
+
+import android.content.Context
+import android.database.sqlite.SQLiteConstraintException
+import com.solis.sns.core.media.MediaStorage
+import com.solis.sns.core.time.FakeClock
+import com.solis.sns.data.local.SolisDatabase
+import com.solis.sns.data.local.entity.AccountEntity
+import com.solis.sns.data.local.entity.LlmProviderEntity
+import com.solis.sns.data.local.entity.McpAgentTokenEntity
+import com.solis.sns.data.local.entity.PostEntity
+import kotlinx.coroutines.test.runTest
+import org.junit.After
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Before
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.RuntimeEnvironment
+import org.robolectric.annotation.Config
+import java.io.ByteArrayInputStream
+import java.io.ByteArrayOutputStream
+import java.io.File
+import java.nio.file.Files
+import java.util.zip.ZipInputStream
+
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [34])
+class DataExportManagerTest {
+
+    private lateinit var db: SolisDatabase
+    private lateinit var mediaDir: File
+    private lateinit var mediaStorage: MediaStorage
+    private lateinit var clock: FakeClock
+    private lateinit var manager: DataExportManager
+
+    @Before
+    fun setUp() {
+        val context: Context = RuntimeEnvironment.getApplication()
+        db = SolisDatabase.createInMemory(context)
+        mediaDir = Files.createTempDirectory("solis_export_media").toFile()
+        mediaStorage = MediaStorage(mediaDir)
+        clock = FakeClock(1_767_200_000_000L)
+        manager = DataExportManager(db, mediaStorage, clock)
+    }
+
+    @After
+    fun tearDown() {
+        db.close()
+        mediaDir.deleteRecursively()
+    }
+
+    @Test(expected = SQLiteConstraintException::class)
+    fun singleHumanOwnerTriggerRejectsSecondHuman() = runTest {
+        db.accountDao().insert(
+            AccountEntity(
+                id = "human_1",
+                handle = "owner1",
+                displayName = "Owner 1",
+                isHumanOwner = true,
+                createdAt = clock.nowMs(),
+            ),
+        )
+        db.accountDao().insert(
+            AccountEntity(
+                id = "human_2",
+                handle = "owner2",
+                displayName = "Owner 2",
+                isHumanOwner = true,
+                createdAt = clock.nowMs(),
+            ),
+        )
+    }
+
+    @Test
+    fun exportZipExcludesSecretsAndRestoresBothReplaceAndMergeModes() = runTest {
+        val secretApiKey = "sk-SUPER-SECRET-DO-NOT-EXPORT"
+        val secretMcpHash = "deadbeefcafebabe1234567890"
+
+        db.accountDao().insert(
+            AccountEntity(
+                id = "human_a",
+                handle = "alice",
+                displayName = "Alice",
+                isHumanOwner = true,
+                createdAt = clock.nowMs(),
+            ),
+        )
+        db.accountDao().insert(
+            AccountEntity(
+                id = "ai_1",
+                handle = "kuro_dev",
+                displayName = "クロ",
+                isHumanOwner = false,
+                createdAt = clock.nowMs(),
+            ),
+        )
+        val photo = mediaStorage.saveAiGeneratedImagePreservingProvenance(
+            byteArrayOf(1, 2, 3, 4, 5),
+            "image/jpeg",
+        )
+        db.postDao().upsert(
+            PostEntity(
+                id = "post_1",
+                authorId = "human_a",
+                content = "テスト投稿です",
+                imageUri = photo.absolutePath,
+                imageUrisJson = "[\"${photo.absolutePath}\"]",
+                isAiGeneratedImage = true,
+                createdAt = clock.nowMs(),
+            ),
+        )
+        db.llmConfigDao().upsertProvider(
+            LlmProviderEntity(
+                id = "prov_1",
+                providerType = "OPENAI",
+                displayName = "OpenAI",
+                baseUrl = "https://api.openai.com/v1",
+                encryptedApiKey = secretApiKey,
+                createdAt = clock.nowMs(),
+            ),
+        )
+        db.mcpDao().upsertToken(
+            McpAgentTokenEntity(
+                id = "tok_1",
+                agentName = "ExternalAgent",
+                boundAccountId = "ai_1",
+                tokenHashSha256 = secretMcpHash,
+                tokenPrefix = "solis_mcp_abc",
+                createdAt = clock.nowMs(),
+            ),
+        )
+
+        val zipBytes = ByteArrayOutputStream().also { manager.exportZip(it) }.toByteArray()
+
+        // Verify ZIP contains no secret API keys or MCP token hashes
+        var allZipText = ""
+        ZipInputStream(ByteArrayInputStream(zipBytes)).use { zis ->
+            var entry = zis.nextEntry
+            while (entry != null) {
+                if (entry.name.endsWith(".json")) {
+                    allZipText += String(zis.readBytes(), Charsets.UTF_8)
+                }
+                zis.closeEntry()
+                entry = zis.nextEntry
+            }
+        }
+        assertFalse("Export must never contain API keys", allZipText.contains(secretApiKey))
+        assertFalse("Export must never contain MCP token hashes", allZipText.contains(secretMcpHash))
+
+        // 1) Test REPLACE_ALL import on empty state
+        db.resetSocialData(preserveProvidersAndKeys = false)
+        assertEquals(0, db.accountDao().getAll().size)
+
+        val replaceSummary = manager.importZip(ByteArrayInputStream(zipBytes), ImportMode.REPLACE_ALL)
+        assertEquals(ImportMode.REPLACE_ALL, replaceSummary.mode)
+        assertEquals(2, replaceSummary.accountsImported)
+        assertEquals(1, replaceSummary.postsImported)
+        assertEquals(1, replaceSummary.mediaFilesRestored)
+        assertNotNull(db.accountDao().getHumanOwner())
+
+        // 2) Test MERGE import with a different existing human owner (enforces single human owner)
+        db.resetSocialData(preserveProvidersAndKeys = false)
+        db.accountDao().insert(
+            AccountEntity(
+                id = "human_local",
+                handle = "local_owner",
+                displayName = "Local Owner",
+                isHumanOwner = true,
+                createdAt = clock.nowMs(),
+            ),
+        )
+        db.accountDao().insert(
+            AccountEntity(
+                id = "ai_existing",
+                handle = "kuro_dev", // colliding handle with incoming ai_1
+                displayName = "既存クロ",
+                isHumanOwner = false,
+                createdAt = clock.nowMs(),
+            ),
+        )
+
+        val mergeSummary = manager.importZip(ByteArrayInputStream(zipBytes), ImportMode.MERGE)
+        assertEquals(ImportMode.MERGE, mergeSummary.mode)
+        assertEquals(1, db.accountDao().countHumanOwners())
+        assertEquals("human_local", db.accountDao().getHumanOwner()?.id)
+        // Incoming human post was safely remapped to local human owner
+        assertEquals("human_local", db.postDao().getById("post_1")?.authorId)
+        // Colliding handle deduplicated
+        val importedAi = db.accountDao().getById("ai_1")
+        assertNotNull(importedAi)
+        assertEquals("kuro_dev_2", importedAi?.handle)
+
+        // 3) Verify AI account cascade deletion frees slot without touching human owner
+        val deletedAi = db.deleteNonHumanAccountCascade("ai_1")
+        assertTrue(deletedAi)
+        assertNull(db.accountDao().getById("ai_1"))
+        val deletedHuman = db.deleteNonHumanAccountCascade("human_local")
+        assertFalse("Human owner cannot be deleted via AI deletion", deletedHuman)
+        assertNotNull(db.accountDao().getById("human_local"))
+    }
+}

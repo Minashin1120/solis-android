@@ -1,0 +1,247 @@
+package com.solis.sns.data.llm
+
+import com.solis.sns.core.crypto.SecretCipher
+import com.solis.sns.core.time.Clock
+import com.solis.sns.data.llm.provider.AnthropicProvider
+import com.solis.sns.data.llm.provider.GeminiProvider
+import com.solis.sns.data.llm.provider.ModerationResult
+import com.solis.sns.data.llm.provider.ModerationService
+import com.solis.sns.data.llm.provider.OpenAiCompatibleProvider
+import com.solis.sns.data.llm.provider.XaiGrokProvider
+import com.solis.sns.data.local.dao.LlmConfigDao
+import com.solis.sns.data.local.entity.LlmModelConfigEntity
+import com.solis.sns.data.local.entity.LlmProviderEntity
+import com.solis.sns.data.local.entity.ModelRole
+import com.solis.sns.data.local.prefs.SolisSettings
+import com.solis.sns.domain.safety.ProviderSafetyPolicy
+
+data class RoutedLlmResult(
+    val response: LlmResponse,
+    val provider: LlmProviderEntity,
+    val model: LlmModelConfigEntity,
+) {
+    val label: String get() = "${provider.displayName}/${model.modelId}"
+}
+
+data class RoutedImageResult(
+    val response: ImageGenResponse,
+    val provider: LlmProviderEntity,
+    val model: LlmModelConfigEntity,
+) {
+    val label: String get() = "${provider.displayName}/${model.modelId}"
+}
+
+/**
+ * Unified LLM / Image / Moderation router with:
+ * - Full 8-role routing via ModelRoleRoutingManager
+ * - Concurrency-safe budget reservation via ApiQuotaManager
+ * - Strict 1-Strike Circuit Breaker: immediately pauses a provider on a single 401/403 or safety/policy refusal
+ */
+class LlmRouter(
+    private val llmConfigDao: LlmConfigDao,
+    private val roleRoutingManager: ModelRoleRoutingManager,
+    private val quotaManager: ApiQuotaManager,
+    private val cipher: SecretCipher,
+    private val clock: Clock,
+    private val geminiProvider: GeminiProvider,
+    private val anthropicProvider: AnthropicProvider,
+    private val xaiGrokProvider: XaiGrokProvider,
+    private val openAiCompatibleProvider: OpenAiCompatibleProvider,
+    private val moderationService: ModerationService,
+    private val onCircuitBreakerTripped: (providerName: String, reason: String) -> Unit = { _, _ -> },
+) {
+    suspend fun completeForRole(
+        role: String,
+        request: LlmRequest,
+        settings: SolisSettings,
+        preferredModelConfigId: String? = null,
+        requiredArchetype: String = ProviderSafetyPolicy.ARCHETYPE_GENERAL,
+        requireVision: Boolean = false,
+        isHumanTriggered: Boolean = false,
+    ): RoutedLlmResult {
+        val target = roleRoutingManager.resolveForRole(
+            role = role,
+            preferredModelConfigId = preferredModelConfigId,
+            requiredArchetype = requiredArchetype,
+            requireVision = requireVision,
+        ) ?: throw LlmCallException.NoAvailableModel("役割 $role に利用可能な稼働中モデルがありません")
+
+        return executeTextCall(
+            target = target,
+            purpose = role,
+            request = request,
+            settings = settings,
+            isHumanTriggered = isHumanTriggered,
+        )
+    }
+
+    suspend fun generateImageForRole(
+        request: ImageGenRequest,
+        settings: SolisSettings,
+    ): RoutedImageResult {
+        val target = roleRoutingManager.resolveForRole(role = ModelRole.IMAGE_GENERATION)
+            ?: throw LlmCallException.NoAvailableModel("画像生成役割に利用可能なモデルがありません")
+
+        val apiKey = cipher.decrypt(target.provider.encryptedApiKey)
+        val estimate = TokenEstimator.estimateImageGeneration(target.model, request.prompt)
+        val reservation = when (
+            val res = quotaManager.reserveBudget(
+                provider = target.provider,
+                estimate = estimate,
+                dailyGlobalCallLimit = settings.dailyApiCallLimit,
+                humanReservePercent = settings.humanReservePercent,
+                isHumanTriggered = false,
+            )
+        ) {
+            is ReservationResult.Approved -> res.reservation
+            is ReservationResult.Rejected -> throw LlmCallException.BudgetExceeded(res.reason)
+        }
+
+        val startMs = clock.nowMs()
+        try {
+            val client = resolveImageClient(target.provider.providerType)
+                ?: throw LlmCallException.ProviderError("${target.provider.displayName} は画像生成APIに未対応です")
+            val response = client.generateImage(target.provider, apiKey, target.model, request)
+            quotaManager.settleReservation(
+                reservation = reservation,
+                model = target.model,
+                purpose = ModelRole.IMAGE_GENERATION,
+                usage = response.usage,
+                latencyMs = (clock.nowMs() - startMs).coerceAtLeast(0L),
+                success = true,
+            )
+            return RoutedImageResult(response, target.provider, target.model)
+        } catch (e: LlmCallException) {
+            val latency = (clock.nowMs() - startMs).coerceAtLeast(0L)
+            quotaManager.settleReservation(
+                reservation = reservation,
+                model = target.model,
+                purpose = ModelRole.IMAGE_GENERATION,
+                usage = LlmUsage(),
+                latencyMs = latency,
+                success = false,
+                safetyBlocked = e.isSafetyOrPolicyRefusal,
+            )
+            if (e.isAuthFailure || e.isSafetyOrPolicyRefusal) {
+                tripCircuitBreakerOnce(target.provider, e.message ?: "認証または安全拒否")
+            }
+            throw e
+        } catch (e: Throwable) {
+            quotaManager.releaseReservation(reservation)
+            throw e
+        }
+    }
+
+    suspend fun moderateIfConfigured(
+        text: String,
+        images: List<LlmImageInput> = emptyList(),
+    ): ModerationResult {
+        val target = roleRoutingManager.resolveForRole(role = ModelRole.SAFETY_MODERATION)
+            ?: return ModerationResult(allowed = true, checkedByApi = false, reason = "モデレーションAPI未設定")
+        val apiKey = runCatching { cipher.decrypt(target.provider.encryptedApiKey) }.getOrNull()
+        return moderationService.moderate(
+            provider = target.provider,
+            apiKey = apiKey,
+            model = target.model,
+            text = text,
+            images = images,
+        )
+    }
+
+    suspend fun testConnection(
+        provider: LlmProviderEntity,
+        plainApiKey: String,
+        model: LlmModelConfigEntity,
+    ): Result<String> = runCatching {
+        val validation = ProviderSafetyPolicy.validateEndpointUrl(provider.providerType, provider.baseUrl)
+        require(validation.isValid) { validation.errorMessage ?: "不正なURLです" }
+        val client = resolveTextClient(provider.providerType)
+        val resp = client.complete(
+            provider = provider,
+            apiKey = plainApiKey,
+            model = model,
+            request = LlmRequest(
+                messages = listOf(LlmMessage(role = "user", text = "OKとだけ返答してください。")),
+                maxTokens = 16,
+                temperature = 0.0,
+                fastTask = true,
+            ),
+        )
+        "接続成功 (${resp.modelId}: ${resp.text.take(30)})"
+    }
+
+    private suspend fun executeTextCall(
+        target: ResolvedModelTarget,
+        purpose: String,
+        request: LlmRequest,
+        settings: SolisSettings,
+        isHumanTriggered: Boolean,
+    ): RoutedLlmResult {
+        val apiKey = cipher.decrypt(target.provider.encryptedApiKey)
+        val estimate = TokenEstimator.estimateRequest(target.model, request)
+        val reservation = when (
+            val res = quotaManager.reserveBudget(
+                provider = target.provider,
+                estimate = estimate,
+                dailyGlobalCallLimit = settings.dailyApiCallLimit,
+                humanReservePercent = settings.humanReservePercent,
+                isHumanTriggered = isHumanTriggered,
+            )
+        ) {
+            is ReservationResult.Approved -> res.reservation
+            is ReservationResult.Rejected -> throw LlmCallException.BudgetExceeded(res.reason)
+        }
+
+        val startMs = clock.nowMs()
+        try {
+            val client = resolveTextClient(target.provider.providerType)
+            val response = client.complete(target.provider, apiKey, target.model, request)
+            quotaManager.settleReservation(
+                reservation = reservation,
+                model = target.model,
+                purpose = purpose,
+                usage = response.usage,
+                latencyMs = (clock.nowMs() - startMs).coerceAtLeast(0L),
+                success = true,
+            )
+            return RoutedLlmResult(response, target.provider, target.model)
+        } catch (e: LlmCallException) {
+            val latency = (clock.nowMs() - startMs).coerceAtLeast(0L)
+            quotaManager.settleReservation(
+                reservation = reservation,
+                model = target.model,
+                purpose = purpose,
+                usage = LlmUsage(),
+                latencyMs = latency,
+                success = false,
+                safetyBlocked = e.isSafetyOrPolicyRefusal,
+            )
+            // 1-Strike Circuit Breaker: immediately pause provider on a single 401/403 or safety refusal
+            if (e.isAuthFailure || e.isSafetyOrPolicyRefusal) {
+                tripCircuitBreakerOnce(target.provider, e.message ?: "認証または安全ポリシー拒否")
+            }
+            throw e
+        } catch (e: Throwable) {
+            quotaManager.releaseReservation(reservation)
+            throw e
+        }
+    }
+
+    private suspend fun tripCircuitBreakerOnce(provider: LlmProviderEntity, reason: String) {
+        val compactReason = reason.take(240)
+        llmConfigDao.tripCircuitBreaker(provider.id, compactReason)
+        onCircuitBreakerTripped(provider.displayName, compactReason)
+    }
+
+    private fun resolveTextClient(providerType: String): LlmProviderClient = when (providerType) {
+        ProviderType.GEMINI -> geminiProvider
+        ProviderType.ANTHROPIC -> anthropicProvider
+        ProviderType.XAI_GROK -> xaiGrokProvider
+        else -> openAiCompatibleProvider
+    }
+
+    private fun resolveImageClient(providerType: String): ImageGenProviderClient? = when (providerType) {
+        ProviderType.XAI_GROK -> xaiGrokProvider
+        else -> null
+    }
+}

@@ -1,0 +1,190 @@
+package com.solis.sns.data.llm
+
+import com.solis.sns.core.crypto.InMemorySecretCipher
+import com.solis.sns.core.time.FakeClock
+import com.solis.sns.data.llm.provider.AnthropicProvider
+import com.solis.sns.data.llm.provider.GeminiProvider
+import com.solis.sns.data.llm.provider.ModerationService
+import com.solis.sns.data.llm.provider.OpenAiCompatibleProvider
+import com.solis.sns.data.llm.provider.XaiGrokProvider
+import com.solis.sns.data.local.SolisDatabase
+import com.solis.sns.data.local.entity.LlmProviderEntity
+import com.solis.sns.data.local.entity.ModelRole
+import com.solis.sns.data.local.entity.RoleFallbackPolicy
+import com.solis.sns.data.local.entity.RoleSelectionMode
+import com.solis.sns.data.local.prefs.SolisSettings
+import com.solis.sns.domain.safety.ProviderSafetyPolicy
+import kotlinx.coroutines.test.runTest
+import okhttp3.OkHttpClient
+import okhttp3.mockwebserver.MockResponse
+import okhttp3.mockwebserver.MockWebServer
+import org.junit.After
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Before
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.RuntimeEnvironment
+import org.robolectric.annotation.Config
+
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [34])
+class ModelRoleRoutingTest {
+
+    private lateinit var db: SolisDatabase
+    private lateinit var clock: FakeClock
+    private lateinit var routing: ModelRoleRoutingManager
+    private lateinit var server: MockWebServer
+
+    @Before
+    fun setUp() {
+        db = SolisDatabase.createInMemory(RuntimeEnvironment.getApplication())
+        clock = FakeClock(1_767_200_000_000L)
+        routing = ModelRoleRoutingManager(db.llmConfigDao(), clock)
+        server = MockWebServer().apply { start() }
+    }
+
+    @After
+    fun tearDown() {
+        db.close()
+        server.shutdown()
+    }
+
+    @Test
+    fun allEightRolesResolveWithRecommendedDefaultsAndRespectPausePolicy() = runTest {
+        val dsProv = LlmProviderEntity(
+            id = "p_ds",
+            providerType = ProviderType.DEEPSEEK,
+            displayName = "DeepSeek",
+            baseUrl = "https://api.deepseek.com",
+            encryptedApiKey = "",
+            createdAt = clock.nowMs(),
+        )
+        val grokProv = LlmProviderEntity(
+            id = "p_grok",
+            providerType = ProviderType.XAI_GROK,
+            displayName = "SpaceXSI Grok",
+            baseUrl = "https://api.grok.com/v1",
+            encryptedApiKey = "",
+            createdAt = clock.nowMs(),
+        )
+        val openaiProv = LlmProviderEntity(
+            id = "p_oai",
+            providerType = ProviderType.OPENAI,
+            displayName = "OpenAI",
+            baseUrl = "https://api.openai.com/v1",
+            encryptedApiKey = "",
+            createdAt = clock.nowMs(),
+        )
+        db.llmConfigDao().upsertProvider(dsProv)
+        db.llmConfigDao().upsertProvider(grokProv)
+        db.llmConfigDao().upsertProvider(openaiProv)
+
+        db.llmConfigDao().upsertModels(ProviderPresets.byType(ProviderType.DEEPSEEK).models.map { it.toEntity("p_ds") })
+        db.llmConfigDao().upsertModels(ProviderPresets.byType(ProviderType.XAI_GROK).models.map { it.toEntity("p_grok") })
+        db.llmConfigDao().upsertModels(ProviderPresets.byType(ProviderType.OPENAI).models.map { it.toEntity("p_oai") })
+
+        routing.ensureRecommendedDefaults(forceOverwrite = true)
+
+        // All 8 roles must have saved rows
+        assertEquals(8, db.llmConfigDao().getAllRoleAssignments().size)
+
+        // Spice role must NEVER resolve to DeepSeek
+        val spiceTarget = routing.resolveForRole(
+            role = ModelRole.POST_GENERATION_SPICE,
+            requiredArchetype = ProviderSafetyPolicy.ARCHETYPE_SHARP_TONGUE,
+        )
+        assertNotNull(spiceTarget)
+        assertTrue(spiceTarget!!.provider.providerType != ProviderType.DEEPSEEK)
+
+        // Image generation resolves to Grok Imagine
+        val imgTarget = routing.resolveForRole(ModelRole.IMAGE_GENERATION)
+        assertNotNull(imgTarget)
+        assertEquals(ProviderType.XAI_GROK, imgTarget!!.provider.providerType)
+
+        // Safety moderation resolves to OpenAI omni-moderation-latest
+        val modTarget = routing.resolveForRole(ModelRole.SAFETY_MODERATION)
+        assertNotNull(modTarget)
+        assertEquals("omni-moderation-latest", modTarget!!.model.modelId)
+
+        // Pin ALGORITHM_SELF_IMPROVEMENT to Grok 4.7 with PAUSE_ROLE fallback
+        routing.saveRoleAssignment(
+            role = ModelRole.ALGORITHM_SELF_IMPROVEMENT,
+            selectionMode = RoleSelectionMode.SINGLE,
+            selectedModelConfigIds = listOf("p_grok__grok-4.7"),
+            fallbackPolicy = RoleFallbackPolicy.PAUSE_ROLE,
+        )
+        assertEquals("grok-4.7", routing.resolveForRole(ModelRole.ALGORITHM_SELF_IMPROVEMENT)?.model?.modelId)
+
+        // When Grok provider is paused and policy is PAUSE_ROLE, resolve returns null (no silent switch)
+        db.llmConfigDao().setProviderEnabled("p_grok", false)
+        assertNull(routing.resolveForRole(ModelRole.ALGORITHM_SELF_IMPROVEMENT))
+
+        // Switch policy to FALLBACK_ANY_ACTIVE -> gracefully falls back to another active text model
+        routing.saveRoleAssignment(
+            role = ModelRole.ALGORITHM_SELF_IMPROVEMENT,
+            selectionMode = RoleSelectionMode.SINGLE,
+            selectedModelConfigIds = listOf("p_grok__grok-4.7"),
+            fallbackPolicy = RoleFallbackPolicy.FALLBACK_ANY_ACTIVE,
+        )
+        assertNotNull(routing.resolveForRole(ModelRole.ALGORITHM_SELF_IMPROVEMENT))
+    }
+
+    @Test
+    fun oneStrikeCircuitBreakerImmediatelyPausesProviderOn403OrSafetyRefusal() = runTest {
+        val cipher = InMemorySecretCipher()
+        val prov = LlmProviderEntity(
+            id = "p_test",
+            providerType = ProviderType.OPENAI,
+            displayName = "OpenAI-Test",
+            baseUrl = server.url("/").toString().trimEnd('/'),
+            encryptedApiKey = cipher.encrypt("sk-test"),
+            isEnabled = true,
+            createdAt = clock.nowMs(),
+        )
+        db.llmConfigDao().upsertProvider(prov)
+        val models = ProviderPresets.byType(ProviderType.OPENAI).models.map { it.toEntity("p_test") }
+        db.llmConfigDao().upsertModels(models)
+        routing.ensureRecommendedDefaults(forceOverwrite = true)
+
+        var alertTriggered = false
+        val http = OkHttpClient()
+        val quota = ApiQuotaManager(db.llmConfigDao(), db.apiUsageDao(), clock)
+        val router = LlmRouter(
+            llmConfigDao = db.llmConfigDao(),
+            roleRoutingManager = routing,
+            quotaManager = quota,
+            cipher = cipher,
+            clock = clock,
+            geminiProvider = GeminiProvider(http),
+            anthropicProvider = AnthropicProvider(http),
+            xaiGrokProvider = XaiGrokProvider(http),
+            openAiCompatibleProvider = OpenAiCompatibleProvider(http),
+            moderationService = ModerationService(http),
+            onCircuitBreakerTripped = { _, _ -> alertTriggered = true },
+        )
+
+        server.enqueue(MockResponse().setResponseCode(403).setBody("""{"error":"account suspended"}"""))
+        var caughtAuth = false
+        try {
+            router.completeForRole(
+                role = ModelRole.POST_TEXT_ANALYSIS,
+                request = LlmRequest(listOf(LlmMessage("user", "analyze"))),
+                settings = SolisSettings(),
+            )
+        } catch (e: LlmCallException.AuthOrForbidden) {
+            caughtAuth = true
+        }
+
+        assertTrue(caughtAuth)
+        assertTrue("Circuit breaker callback must fire on first 403", alertTriggered)
+        assertEquals("Must not retry after 403", 1, server.requestCount)
+        val updated = db.llmConfigDao().getProviderById("p_test")!!
+        assertFalse("Provider must be immediately disabled after 1 strike", updated.isEnabled)
+        assertNotNull(updated.circuitBrokenReason)
+    }
+}

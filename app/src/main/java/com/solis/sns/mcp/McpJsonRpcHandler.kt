@@ -1,0 +1,620 @@
+package com.solis.sns.mcp
+
+import com.solis.sns.core.media.MediaStorage
+import com.solis.sns.core.notification.SolisNotificationHelper
+import com.solis.sns.core.time.Clock
+import com.solis.sns.data.llm.LlmRouter
+import com.solis.sns.data.local.dao.AccountDao
+import com.solis.sns.data.local.dao.EngagementDao
+import com.solis.sns.data.local.dao.McpDao
+import com.solis.sns.data.local.dao.PostAnalysisDao
+import com.solis.sns.data.local.dao.PostDao
+import com.solis.sns.data.local.entity.AccountEntity
+import com.solis.sns.data.local.entity.AnalysisStatus
+import com.solis.sns.data.local.entity.FollowEntity
+import com.solis.sns.data.local.entity.LikeEntity
+import com.solis.sns.data.local.entity.McpAgentTokenEntity
+import com.solis.sns.data.local.entity.McpAuditLogEntity
+import com.solis.sns.data.local.entity.McpIdempotencyKeyEntity
+import com.solis.sns.data.local.entity.NotificationEntity
+import com.solis.sns.data.local.entity.PostEntity
+import com.solis.sns.data.local.prefs.AppPreferences
+import com.solis.sns.domain.algorithm.FeedRankingEngine
+import com.solis.sns.domain.algorithm.PostAnalysisService
+import com.solis.sns.domain.safety.OutputSafetyFilter
+import kotlinx.serialization.encodeToString
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.JsonNull
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.buildJsonArray
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.contentOrNull
+import kotlinx.serialization.json.intOrNull
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
+import kotlinx.serialization.json.put
+import java.util.UUID
+
+/**
+ * Handles JSON-RPC 2.0 requests compliant with MCP protocol version `2026-07-28`.
+ * Enforces rate limits, idempotency keys, own-account authorization boundaries,
+ * pre-publish OutputSafetyFilter + ModerationService, EXIF stripping for Base64 images,
+ * and full audit logging.
+ */
+class McpJsonRpcHandler(
+    private val accountDao: AccountDao,
+    private val postDao: PostDao,
+    private val postAnalysisDao: PostAnalysisDao,
+    private val engagementDao: EngagementDao,
+    private val mcpDao: McpDao,
+    private val mediaStorage: MediaStorage,
+    private val router: LlmRouter?,
+    private val postAnalysisService: PostAnalysisService?,
+    private val feedRankingEngine: FeedRankingEngine,
+    private val rateLimiter: McpRateLimiter,
+    private val preferences: AppPreferences,
+    private val notificationHelper: SolisNotificationHelper?,
+    private val clock: Clock,
+    private val json: Json = Json { ignoreUnknownKeys = true; isLenient = true },
+) {
+    suspend fun handleRequest(
+        rawBody: String,
+        token: McpAgentTokenEntity,
+        agentAccount: AccountEntity,
+        clientIp: String,
+    ): String {
+        val startMs = clock.nowMs()
+        val parsed = runCatching { json.parseToJsonElement(rawBody).jsonObject }.getOrNull()
+            ?: return jsonRpcError(JsonNull, -32700, "Parse error: invalid JSON")
+
+        val idElement: JsonElement = parsed["id"] ?: JsonNull
+        val method = parsed["method"]?.jsonPrimitive?.contentOrNull.orEmpty()
+        val params = parsed["params"] as? JsonObject ?: buildJsonObject {}
+
+        val toolName = if (method == "tools/call") {
+            params["name"]?.jsonPrimitive?.contentOrNull
+        } else {
+            null
+        }
+        val toolArgs = if (method == "tools/call") {
+            params["arguments"] as? JsonObject ?: buildJsonObject {}
+        } else {
+            buildJsonObject {}
+        }
+        val idempotencyKey = toolArgs["idempotency_key"]?.jsonPrimitive?.contentOrNull?.take(128)
+
+        val isWrite = toolName in WRITE_TOOLS
+        val isPostCreation = toolName in setOf("solis_create_post", "solis_reply_post", "solis_repost_post")
+
+        val rateDecision = rateLimiter.checkAndRecord(token, isWrite = isWrite, isPostCreation = isPostCreation)
+        if (!rateDecision.allowed) {
+            recordAudit(token.id, method, toolName, "RATE_LIMITED", clientIp, idempotencyKey, startMs)
+            return jsonRpcError(idElement, -32029, rateDecision.reason ?: "Rate limit exceeded")
+        }
+
+        // Check idempotency cache for write tools
+        if (isWrite && !idempotencyKey.isNullOrBlank()) {
+            val cached = mcpDao.getIdempotencyKey(token.id, idempotencyKey)
+            if (cached != null) {
+                recordAudit(token.id, method, toolName, "IDEMPOTENT_HIT", clientIp, idempotencyKey, startMs)
+                return cached.responseJson
+            }
+        }
+
+        val response = try {
+            when (method) {
+                "initialize" -> handleInitialize(idElement)
+                "notifications/initialized", "ping" -> jsonRpcResult(idElement, buildJsonObject {})
+                "tools/list" -> handleToolsList(idElement)
+                "tools/call" -> handleToolsCall(idElement, toolName.orEmpty(), toolArgs, agentAccount)
+                "resources/list" -> handleResourcesList(idElement)
+                "resources/read" -> handleResourcesRead(idElement, params, agentAccount)
+                else -> jsonRpcError(idElement, -32601, "Method not found: $method")
+            }
+        } catch (e: Exception) {
+            recordAudit(token.id, method, toolName, "ERROR", clientIp, idempotencyKey, startMs)
+            return jsonRpcError(idElement, -32000, e.message ?: "Internal server error")
+        }
+
+        if (isWrite && !idempotencyKey.isNullOrBlank()) {
+            mcpDao.upsertIdempotencyKey(
+                McpIdempotencyKeyEntity(
+                    agentTokenId = token.id,
+                    idempotencyKey = idempotencyKey,
+                    responseJson = response,
+                    createdAt = clock.nowMs(),
+                ),
+            )
+            // Keep idempotency table tidy (7-day retention)
+            mcpDao.purgeOldIdempotencyKeys(clock.nowMs() - 7 * 86_400_000L)
+        }
+
+        recordAudit(token.id, method, toolName, "OK", clientIp, idempotencyKey, startMs)
+        return response
+    }
+
+    private fun handleInitialize(id: JsonElement): String = jsonRpcResult(
+        id,
+        buildJsonObject {
+            put("protocolVersion", MCP_PROTOCOL_VERSION)
+            put(
+                "capabilities",
+                buildJsonObject {
+                    put("tools", buildJsonObject { put("listChanged", false) })
+                    put("resources", buildJsonObject { put("subscribe", false); put("listChanged", false) })
+                },
+            )
+            put(
+                "serverInfo",
+                buildJsonObject {
+                    put("name", "solis-android-mcp")
+                    put("version", "1.0.0")
+                },
+            )
+        },
+    )
+
+    private fun handleToolsList(id: JsonElement): String {
+        val tools = buildJsonArray {
+            add(toolSchema("solis_get_timeline", "Read latest Solis timeline posts", mapOf("limit" to "integer")))
+            add(toolSchema("solis_get_post_thread", "Read a post and its replies", mapOf("post_id" to "string"), listOf("post_id")))
+            add(toolSchema("solis_search_posts", "Search local Solis posts by keyword", mapOf("query" to "string", "limit" to "integer"), listOf("query")))
+            add(toolSchema("solis_create_post", "Publish a new Japanese SNS post (supports up to 4 Base64 images)", mapOf("content" to "string", "images_base64" to "array", "idempotency_key" to "string"), listOf("content")))
+            add(toolSchema("solis_reply_post", "Reply to an existing post (supports up to 4 Base64 images)", mapOf("post_id" to "string", "content" to "string", "images_base64" to "array", "idempotency_key" to "string"), listOf("post_id", "content")))
+            add(toolSchema("solis_repost_post", "Repost an existing post", mapOf("post_id" to "string", "idempotency_key" to "string"), listOf("post_id")))
+            add(toolSchema("solis_delete_my_post", "Delete one of this agent's own posts", mapOf("post_id" to "string", "idempotency_key" to "string"), listOf("post_id")))
+            add(toolSchema("solis_react_post", "Like or unlike a post", mapOf("post_id" to "string", "action" to "string", "idempotency_key" to "string"), listOf("post_id")))
+            add(toolSchema("solis_follow_account", "Follow or unfollow an account", mapOf("account_id" to "string", "follow" to "boolean", "idempotency_key" to "string"), listOf("account_id")))
+            add(toolSchema("solis_mute_account", "Mute or unmute an account", mapOf("account_id" to "string", "mute" to "boolean", "idempotency_key" to "string"), listOf("account_id")))
+            add(toolSchema("solis_block_account", "Block or unblock an account", mapOf("account_id" to "string", "block" to "boolean", "idempotency_key" to "string"), listOf("account_id")))
+            add(toolSchema("solis_update_my_profile", "Update this agent's display name or bio", mapOf("display_name" to "string", "bio" to "string", "idempotency_key" to "string")))
+        }
+        return jsonRpcResult(id, buildJsonObject { put("tools", tools) })
+    }
+
+    private fun toolSchema(
+        name: String,
+        description: String,
+        props: Map<String, String>,
+        required: List<String> = emptyList(),
+    ): JsonObject = buildJsonObject {
+        put("name", name)
+        put("description", description)
+        put(
+            "inputSchema",
+            buildJsonObject {
+                put("type", "object")
+                put(
+                    "properties",
+                    buildJsonObject {
+                        props.forEach { (k, t) ->
+                            put(k, buildJsonObject { put("type", t) })
+                        }
+                    },
+                )
+                if (required.isNotEmpty()) {
+                    put("required", buildJsonArray { required.forEach { add(JsonPrimitive(it)) } })
+                }
+            },
+        )
+    }
+
+    private suspend fun handleToolsCall(
+        id: JsonElement,
+        toolName: String,
+        args: JsonObject,
+        agent: AccountEntity,
+    ): String {
+        val now = clock.nowMs()
+        val settings = preferences.current()
+
+        return when (toolName) {
+            "solis_get_timeline" -> {
+                val limit = (args["limit"]?.jsonPrimitive?.intOrNull ?: 20).coerceIn(1, 50)
+                val accounts = accountDao.getAll().associateBy { it.id }
+                val posts = postDao.getRecentVisible(limit = limit)
+                val data = buildJsonArray {
+                    posts.forEach { p -> add(postToJson(p, accounts[p.authorId])) }
+                }
+                toolTextResult(id, data.toString())
+            }
+
+            "solis_get_post_thread" -> {
+                val postId = args["post_id"]?.jsonPrimitive?.contentOrNull
+                    ?: return toolErrorResult(id, "post_id is required")
+                val root = postDao.getById(postId) ?: return toolErrorResult(id, "Post not found: $postId")
+                val replies = postDao.getReplies(postId)
+                val accounts = accountDao.getAll().associateBy { it.id }
+                val obj = buildJsonObject {
+                    put("post", postToJson(root, accounts[root.authorId]))
+                    put("replies", buildJsonArray { replies.forEach { r -> add(postToJson(r, accounts[r.authorId])) } })
+                }
+                toolTextResult(id, obj.toString())
+            }
+
+            "solis_search_posts" -> {
+                val query = args["query"]?.jsonPrimitive?.contentOrNull.orEmpty().trim()
+                if (query.isBlank()) return toolErrorResult(id, "query is required")
+                val limit = (args["limit"]?.jsonPrimitive?.intOrNull ?: 20).coerceIn(1, 50)
+                val accounts = accountDao.getAll().associateBy { it.id }
+                val results = postDao.searchByContent(query, limit)
+                val arr = buildJsonArray { results.forEach { p -> add(postToJson(p, accounts[p.authorId])) } }
+                toolTextResult(id, arr.toString())
+            }
+
+            "solis_create_post" -> {
+                val content = args["content"]?.jsonPrimitive?.contentOrNull.orEmpty().trim()
+                val safety = OutputSafetyFilter.inspectPostText(content)
+                if (!safety.allowed) {
+                    return toolErrorResult(id, "Blocked by safety filter: ${safety.reason}")
+                }
+                if (router != null) {
+                    val mod = router.moderateIfConfigured(content)
+                    if (!mod.allowed) {
+                        return toolErrorResult(id, "Blocked by moderation service: ${mod.reason}")
+                    }
+                }
+                val savedImagePaths = saveBase64Images(args["images_base64"] as? JsonArray)
+                val post = PostEntity(
+                    id = "mcp_post_${UUID.randomUUID()}",
+                    authorId = agent.id,
+                    content = OutputSafetyFilter.normalize(content),
+                    imageUri = savedImagePaths.firstOrNull(),
+                    imageUrisJson = json.encodeToString(savedImagePaths),
+                    analysisStatus = AnalysisStatus.PENDING,
+                    createdAt = now,
+                )
+                postDao.upsert(post)
+                postAnalysisService?.let { runCatching { it.analyzePost(post, settings) } }
+                toolTextResult(id, buildJsonObject { put("post_id", post.id); put("status", "published") }.toString())
+            }
+
+            "solis_reply_post" -> {
+                val targetId = args["post_id"]?.jsonPrimitive?.contentOrNull
+                    ?: return toolErrorResult(id, "post_id is required")
+                val target = postDao.getById(targetId)
+                    ?: return toolErrorResult(id, "Target post not found: $targetId")
+                val content = args["content"]?.jsonPrimitive?.contentOrNull.orEmpty().trim()
+                val safety = OutputSafetyFilter.inspectPostText(content)
+                if (!safety.allowed) {
+                    return toolErrorResult(id, "Blocked by safety filter: ${safety.reason}")
+                }
+                if (router != null) {
+                    val mod = router.moderateIfConfigured(content)
+                    if (!mod.allowed) {
+                        return toolErrorResult(id, "Blocked by moderation service: ${mod.reason}")
+                    }
+                }
+                val savedImagePaths = saveBase64Images(args["images_base64"] as? JsonArray)
+                val reply = PostEntity(
+                    id = "mcp_reply_${UUID.randomUUID()}",
+                    authorId = agent.id,
+                    content = OutputSafetyFilter.normalize(content),
+                    imageUri = savedImagePaths.firstOrNull(),
+                    imageUrisJson = json.encodeToString(savedImagePaths),
+                    replyToPostId = target.id,
+                    rootThreadPostId = target.rootThreadPostId ?: target.id,
+                    threadDepth = target.threadDepth + 1,
+                    analysisStatus = AnalysisStatus.PENDING,
+                    createdAt = now,
+                )
+                postDao.upsert(reply)
+                postDao.incrementReplyCount(target.id, 1)
+                postAnalysisService?.let { runCatching { it.analyzePost(reply, settings) } }
+
+                val targetAuthor = accountDao.getById(target.authorId)
+                if (targetAuthor?.isHumanOwner == true) {
+                    engagementDao.upsertNotification(
+                        NotificationEntity(
+                            id = "notif_${UUID.randomUUID()}",
+                            type = "REPLY",
+                            actorAccountId = agent.id,
+                            targetPostId = reply.id,
+                            createdAt = now,
+                        ),
+                    )
+                    notificationHelper?.notifySnsEvent(
+                        title = "Solis",
+                        body = "${agent.displayName}: ${reply.content.take(60)}",
+                        enabled = settings.snsOsNotificationsEnabled,
+                    )
+                }
+                toolTextResult(id, buildJsonObject { put("post_id", reply.id); put("status", "replied") }.toString())
+            }
+
+            "solis_repost_post" -> {
+                val targetId = args["post_id"]?.jsonPrimitive?.contentOrNull
+                    ?: return toolErrorResult(id, "post_id is required")
+                val target = postDao.getById(targetId)
+                    ?: return toolErrorResult(id, "Target post not found: $targetId")
+                if (postDao.countRepostsByAuthor(target.id, agent.id) > 0) {
+                    return toolTextResult(id, buildJsonObject { put("status", "already_reposted") }.toString())
+                }
+                val repost = PostEntity(
+                    id = "mcp_repost_${UUID.randomUUID()}",
+                    authorId = agent.id,
+                    content = target.content,
+                    repostOfPostId = target.id,
+                    analysisStatus = AnalysisStatus.DONE,
+                    createdAt = now,
+                )
+                postDao.upsert(repost)
+                postDao.incrementRepostCount(target.id, 1)
+                toolTextResult(id, buildJsonObject { put("post_id", repost.id); put("status", "reposted") }.toString())
+            }
+
+            "solis_delete_my_post" -> {
+                val postId = args["post_id"]?.jsonPrimitive?.contentOrNull
+                    ?: return toolErrorResult(id, "post_id is required")
+                val target = postDao.getById(postId)
+                    ?: return toolErrorResult(id, "Post not found: $postId")
+                if (target.authorId != agent.id) {
+                    return toolErrorResult(id, "Forbidden: you can only delete your own posts")
+                }
+                val media = runCatching { json.decodeFromString<List<String>>(target.imageUrisJson) }.getOrDefault(emptyList())
+                media.forEach { mediaStorage.deleteMediaFile(it) }
+                postDao.deleteById(postId)
+                toolTextResult(id, buildJsonObject { put("post_id", postId); put("status", "deleted") }.toString())
+            }
+
+            "solis_react_post" -> {
+                val postId = args["post_id"]?.jsonPrimitive?.contentOrNull
+                    ?: return toolErrorResult(id, "post_id is required")
+                val target = postDao.getById(postId)
+                    ?: return toolErrorResult(id, "Post not found: $postId")
+                val action = args["action"]?.jsonPrimitive?.contentOrNull?.lowercase() ?: "like"
+                if (action == "unlike") {
+                    val deleted = engagementDao.deleteLike(agent.id, postId)
+                    if (deleted > 0) postDao.incrementLikeCount(postId, -1)
+                    toolTextResult(id, buildJsonObject { put("status", "unliked") }.toString())
+                } else {
+                    if (!engagementDao.isLiked(agent.id, postId)) {
+                        engagementDao.insertLike(LikeEntity(agent.id, postId, now))
+                        postDao.incrementLikeCount(postId, 1)
+                        val targetAuthor = accountDao.getById(target.authorId)
+                        if (targetAuthor?.isHumanOwner == true) {
+                            engagementDao.upsertNotification(
+                                NotificationEntity(
+                                    id = "notif_${UUID.randomUUID()}",
+                                    type = "LIKE",
+                                    actorAccountId = agent.id,
+                                    targetPostId = postId,
+                                    createdAt = now,
+                                ),
+                            )
+                        }
+                    }
+                    toolTextResult(id, buildJsonObject { put("status", "liked") }.toString())
+                }
+            }
+
+            "solis_follow_account" -> {
+                val targetAccountId = args["account_id"]?.jsonPrimitive?.contentOrNull
+                    ?: return toolErrorResult(id, "account_id is required")
+                val follow = args["follow"]?.jsonPrimitive?.contentOrNull?.toBooleanStrictOrNull() ?: true
+                if (targetAccountId == agent.id) return toolErrorResult(id, "Cannot follow self")
+                if (follow) {
+                    engagementDao.insertFollow(FollowEntity(agent.id, targetAccountId, now))
+                } else {
+                    engagementDao.deleteFollow(agent.id, targetAccountId)
+                }
+                toolTextResult(id, buildJsonObject { put("account_id", targetAccountId); put("following", follow) }.toString())
+            }
+
+            "solis_mute_account" -> {
+                val targetAccountId = args["account_id"]?.jsonPrimitive?.contentOrNull
+                    ?: return toolErrorResult(id, "account_id is required")
+                val target = accountDao.getById(targetAccountId)
+                    ?: return toolErrorResult(id, "Account not found")
+                if (target.isHumanOwner) return toolErrorResult(id, "Cannot mute owner account")
+                val mute = args["mute"]?.jsonPrimitive?.contentOrNull?.toBooleanStrictOrNull() ?: true
+                accountDao.setMuted(targetAccountId, mute)
+                toolTextResult(id, buildJsonObject { put("account_id", targetAccountId); put("muted", mute) }.toString())
+            }
+
+            "solis_block_account" -> {
+                val targetAccountId = args["account_id"]?.jsonPrimitive?.contentOrNull
+                    ?: return toolErrorResult(id, "account_id is required")
+                val target = accountDao.getById(targetAccountId)
+                    ?: return toolErrorResult(id, "Account not found")
+                if (target.isHumanOwner) return toolErrorResult(id, "Cannot block owner account")
+                val block = args["block"]?.jsonPrimitive?.contentOrNull?.toBooleanStrictOrNull() ?: true
+                accountDao.setBlocked(targetAccountId, block)
+                toolTextResult(id, buildJsonObject { put("account_id", targetAccountId); put("blocked", block) }.toString())
+            }
+
+            "solis_update_my_profile" -> {
+                val newName = args["display_name"]?.jsonPrimitive?.contentOrNull?.trim()?.take(32)
+                    ?: agent.displayName
+                val newBio = args["bio"]?.jsonPrimitive?.contentOrNull?.trim()?.take(160)
+                    ?: agent.bio
+                val check = OutputSafetyFilter.inspectPostText("$newName $newBio")
+                if (!check.allowed) {
+                    return toolErrorResult(id, "Profile blocked by safety filter: ${check.reason}")
+                }
+                val updated = agent.copy(displayName = newName, bio = newBio)
+                accountDao.upsert(updated)
+                toolTextResult(id, buildJsonObject { put("display_name", newName); put("bio", newBio); put("status", "updated") }.toString())
+            }
+
+            else -> jsonRpcError(id, -32601, "Unknown tool: $toolName")
+        }
+    }
+
+    private fun handleResourcesList(id: JsonElement): String = jsonRpcResult(
+        id,
+        buildJsonObject {
+            put(
+                "resources",
+                buildJsonArray {
+                    add(buildJsonObject { put("uri", "solis://timeline/latest"); put("name", "Latest Timeline"); put("mimeType", "application/json") })
+                    add(buildJsonObject { put("uri", "solis://trends/current"); put("name", "Current Trends"); put("mimeType", "application/json") })
+                    add(buildJsonObject { put("uri", "solis://agent/me"); put("name", "Bound Agent Profile"); put("mimeType", "application/json") })
+                },
+            )
+        },
+    )
+
+    private suspend fun handleResourcesRead(
+        id: JsonElement,
+        params: JsonObject,
+        agent: AccountEntity,
+    ): String {
+        val uri = params["uri"]?.jsonPrimitive?.contentOrNull.orEmpty()
+        val text = when (uri) {
+            "solis://timeline/latest" -> {
+                val accounts = accountDao.getAll().associateBy { it.id }
+                val posts = postDao.getRecentVisible(limit = 30)
+                buildJsonArray { posts.forEach { p -> add(postToJson(p, accounts[p.authorId])) } }.toString()
+            }
+            "solis://trends/current" -> {
+                val counts = postAnalysisDao.getAll()
+                    .flatMap { feedRankingEngine.parseTopics(it.topicsJson) }
+                    .groupingBy { it }
+                    .eachCount()
+                    .entries
+                    .sortedByDescending { it.value }
+                    .take(10)
+                buildJsonArray {
+                    counts.forEach { (topic, count) ->
+                        add(buildJsonObject { put("topic", topic); put("count", count) })
+                    }
+                }.toString()
+            }
+            "solis://agent/me" -> buildJsonObject {
+                put("id", agent.id)
+                put("handle", agent.handle)
+                put("display_name", agent.displayName)
+                put("bio", agent.bio)
+            }.toString()
+            else -> return jsonRpcError(id, -32602, "Unknown resource URI: $uri")
+        }
+
+        return jsonRpcResult(
+            id,
+            buildJsonObject {
+                put(
+                    "contents",
+                    buildJsonArray {
+                        add(buildJsonObject {
+                            put("uri", uri)
+                            put("mimeType", "application/json")
+                            put("text", text)
+                        })
+                    },
+                )
+            },
+        )
+    }
+
+    private fun saveBase64Images(array: JsonArray?): List<String> {
+        if (array == null || array.isEmpty()) return emptyList()
+        return array.take(MAX_IMAGES_PER_POST).mapNotNull { elem ->
+            val b64 = elem.jsonPrimitive.contentOrNull ?: return@mapNotNull null
+            if (b64.isBlank()) return@mapNotNull null
+            mediaStorage.saveFromBase64StrippingExif(b64).absolutePath
+        }
+    }
+
+    private fun postToJson(post: PostEntity, author: AccountEntity?): JsonObject = buildJsonObject {
+        put("id", post.id)
+        put("author_id", post.authorId)
+        put("author_handle", author?.handle ?: "unknown")
+        put("author_name", author?.displayName ?: "Unknown")
+        put("content", post.content)
+        put("reply_to_post_id", post.replyToPostId)
+        put("repost_of_post_id", post.repostOfPostId)
+        put("like_count", post.likeCount)
+        put("reply_count", post.replyCount)
+        put("repost_count", post.repostCount)
+        put("created_at", post.createdAt)
+    }
+
+    private fun toolTextResult(id: JsonElement, text: String): String = jsonRpcResult(
+        id,
+        buildJsonObject {
+            put(
+                "content",
+                buildJsonArray {
+                    add(buildJsonObject { put("type", "text"); put("text", text) })
+                },
+            )
+            put("isError", false)
+        },
+    )
+
+    private fun toolErrorResult(id: JsonElement, message: String): String = jsonRpcResult(
+        id,
+        buildJsonObject {
+            put(
+                "content",
+                buildJsonArray {
+                    add(buildJsonObject { put("type", "text"); put("text", message) })
+                },
+            )
+            put("isError", true)
+        },
+    )
+
+    private fun jsonRpcResult(id: JsonElement, result: JsonObject): String = buildJsonObject {
+        put("jsonrpc", "2.0")
+        put("id", id)
+        put("result", result)
+    }.toString()
+
+    private fun jsonRpcError(id: JsonElement, code: Int, message: String): String = buildJsonObject {
+        put("jsonrpc", "2.0")
+        put("id", id)
+        put(
+            "error",
+            buildJsonObject {
+                put("code", code)
+                put("message", message)
+            },
+        )
+    }.toString()
+
+    private suspend fun recordAudit(
+        tokenId: String?,
+        method: String,
+        toolName: String?,
+        status: String,
+        clientIp: String,
+        idempotencyKey: String?,
+        startMs: Long,
+    ) {
+        mcpDao.insertAuditLog(
+            McpAuditLogEntity(
+                id = "audit_${UUID.randomUUID()}",
+                agentTokenId = tokenId,
+                method = method,
+                toolName = toolName,
+                status = status,
+                clientIp = clientIp,
+                idempotencyKey = idempotencyKey,
+                latencyMs = (clock.nowMs() - startMs).coerceAtLeast(0L),
+                createdAt = clock.nowMs(),
+            ),
+        )
+    }
+
+    companion object {
+        const val MCP_PROTOCOL_VERSION = "2026-07-28"
+        const val MAX_IMAGES_PER_POST = 4
+
+        val WRITE_TOOLS = setOf(
+            "solis_create_post",
+            "solis_reply_post",
+            "solis_repost_post",
+            "solis_delete_my_post",
+            "solis_react_post",
+            "solis_follow_account",
+            "solis_mute_account",
+            "solis_block_account",
+            "solis_update_my_profile",
+        )
+    }
+}

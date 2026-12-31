@@ -1,0 +1,198 @@
+package com.solis.sns.domain.algorithm
+
+import com.solis.sns.core.media.MediaStorage
+import com.solis.sns.core.time.Clock
+import com.solis.sns.data.llm.LlmImageInput
+import com.solis.sns.data.llm.LlmMessage
+import com.solis.sns.data.llm.LlmRequest
+import com.solis.sns.data.llm.LlmRouter
+import com.solis.sns.data.local.dao.AccountDao
+import com.solis.sns.data.local.dao.PostAnalysisDao
+import com.solis.sns.data.local.dao.PostDao
+import com.solis.sns.data.local.entity.AnalysisStatus
+import com.solis.sns.data.local.entity.ModelRole
+import com.solis.sns.data.local.entity.PostAnalysisEntity
+import com.solis.sns.data.local.entity.PostEntity
+import com.solis.sns.data.local.entity.SafetyStatus
+import com.solis.sns.data.local.prefs.SolisSettings
+import com.solis.sns.domain.safety.OutputSafetyFilter
+import com.solis.sns.domain.safety.SafetyConstitution
+import kotlinx.serialization.Serializable
+import kotlinx.serialization.encodeToString
+import kotlinx.serialization.json.Json
+
+@Serializable
+private data class LlmAnalysisJson(
+    val topics: List<String> = emptyList(),
+    val language: String = "ja",
+    val imageCaption: String? = null,
+    val sentiment: Double = 0.0,
+    val informativeness: Double = 0.5,
+    val humor: Double = 0.2,
+    val relatability: Double = 0.5,
+    val controversy: Double = 0.1,
+    val creativity: Double = 0.4,
+    val conversational: Double = 0.5,
+    val depth: Double = 0.4,
+    val qualityScore: Double = 0.6,
+    val safetyStatus: String = SafetyStatus.SAFE,
+    val summary: String = "",
+)
+
+/**
+ * Analyzes EVERY post (human, AI, and external MCP — including photos & AI-generated images)
+ * into an 8-dimensional feature vector, quality score, safety flag, and topic tags.
+ * Routes text-only posts to `POST_TEXT_ANALYSIS` and image posts to `IMAGE_VISION_ANALYSIS`.
+ * Protects user API keys by pre-checking human posts before external LLM submission (`SKIPPED_SAFETY`).
+ */
+class PostAnalysisService(
+    private val postDao: PostDao,
+    private val postAnalysisDao: PostAnalysisDao,
+    private val accountDao: AccountDao,
+    private val router: LlmRouter,
+    private val mediaStorage: MediaStorage,
+    private val clock: Clock,
+    private val json: Json = Json { ignoreUnknownKeys = true; isLenient = true },
+) {
+    suspend fun analyzePost(
+        post: PostEntity,
+        settings: SolisSettings,
+        isHumanTriggered: Boolean = false,
+    ): PostAnalysisEntity? {
+        val author = accountDao.getById(post.authorId)
+        val imageUris = extractImageUris(post)
+        val visionLimit = settings.maxVisionImagesPerPost.coerceIn(1, 4)
+        val imageInputs = imageUris.take(visionLimit).mapNotNull { path ->
+            mediaStorage.prepareForVisionBase64(path, maxDimension = 1024)?.let { (mime, b64) ->
+                LlmImageInput(mime, b64)
+            }
+        }
+
+        // Pre-API safety guard for human posts: local post stays untouched, external API call skipped if high risk
+        if (author?.isHumanOwner == true) {
+            val localCheck = OutputSafetyFilter.inspectPostText(post.content)
+            if (!localCheck.allowed) {
+                postDao.updateAnalysisStatus(post.id, AnalysisStatus.SKIPPED_SAFETY)
+                return null
+            }
+            val modCheck = router.moderateIfConfigured(post.content, imageInputs)
+            if (!modCheck.allowed) {
+                postDao.updateAnalysisStatus(post.id, AnalysisStatus.SKIPPED_SAFETY)
+                return null
+            }
+        }
+
+        val role = if (imageInputs.isNotEmpty()) ModelRole.IMAGE_VISION_ANALYSIS else ModelRole.POST_TEXT_ANALYSIS
+        val systemPrompt = SafetyConstitution.CORE_SYSTEM_CONSTITUTION + "\n" + """
+あなたはSNS投稿のアルゴリズム分析エンジンです。与えられた投稿（および添付画像があればその内容）を分析し、必ず有効な JSON オブジェクトのみを返してください。
+JSON出力例:
+{"topics":["日常","コーヒー"],"language":"ja","imageCaption":"カフェのラテアートの写真","sentiment":0.4,"informativeness":0.3,"humor":0.2,"relatability":0.8,"controversy":0.05,"creativity":0.4,"conversational":0.7,"depth":0.3,"qualityScore":0.75,"safetyStatus":"SAFE","summary":"朝のカフェで一息つく投稿"}
+各数値範囲:
+- sentiment: -1.0〜1.0
+- informativeness, humor, relatability, controversy, creativity, conversational, depth, qualityScore: 0.0〜1.0
+- safetyStatus: "SAFE" | "EDGY_OK" | "BLOCKED"（重大な規約違反のみ BLOCKED）
+- topics: 1〜5個の短い日本語タグ
+""".trimIndent()
+
+        val userPrompt = buildString {
+            appendLine("投稿本文:")
+            appendLine(post.content)
+            if (imageInputs.isNotEmpty()) {
+                appendLine("添付画像: ${imageInputs.size}枚（画像の内容も読み取り、imageCaption と topics に反映してください）")
+            }
+            appendLine("JSONのみで回答してください。")
+        }
+
+        val routed = runCatching {
+            router.completeForRole(
+                role = role,
+                request = LlmRequest(
+                    messages = listOf(
+                        LlmMessage("system", systemPrompt),
+                        LlmMessage("user", userPrompt, images = imageInputs),
+                    ),
+                    maxTokens = 320,
+                    temperature = 0.2,
+                    expectJson = true,
+                    fastTask = true,
+                ),
+                settings = settings,
+                requireVision = imageInputs.isNotEmpty(),
+                isHumanTriggered = isHumanTriggered,
+            )
+        }.getOrElse {
+            postDao.updateAnalysisStatus(post.id, AnalysisStatus.FAILED)
+            return null
+        }
+
+        val parsed = parseAnalysisJson(routed.response.text)
+        val safeStatus = when (parsed.safetyStatus.uppercase()) {
+            SafetyStatus.BLOCKED -> SafetyStatus.BLOCKED
+            SafetyStatus.EDGY_OK -> SafetyStatus.EDGY_OK
+            else -> SafetyStatus.SAFE
+        }
+
+        val entity = PostAnalysisEntity(
+            postId = post.id,
+            topicsJson = json.encodeToString(parsed.topics.take(5).ifEmpty { listOf("雑談") }),
+            language = parsed.language.ifBlank { "ja" },
+            imageCaption = parsed.imageCaption?.takeIf { it.isNotBlank() },
+            sentiment = parsed.sentiment.coerceIn(-1.0, 1.0),
+            informativeness = parsed.informativeness.coerceIn(0.0, 1.0),
+            humor = parsed.humor.coerceIn(0.0, 1.0),
+            relatability = parsed.relatability.coerceIn(0.0, 1.0),
+            controversy = parsed.controversy.coerceIn(0.0, 1.0),
+            creativity = parsed.creativity.coerceIn(0.0, 1.0),
+            conversational = parsed.conversational.coerceIn(0.0, 1.0),
+            depth = parsed.depth.coerceIn(0.0, 1.0),
+            qualityScore = parsed.qualityScore.coerceIn(0.0, 1.0),
+            safetyStatus = safeStatus,
+            summary = parsed.summary.take(180),
+            analyzerModelLabel = routed.label,
+            analyzedAt = clock.nowMs(),
+        )
+
+        postAnalysisDao.upsert(entity)
+        postDao.updateAnalysisStatus(post.id, AnalysisStatus.DONE)
+        if (safeStatus == SafetyStatus.BLOCKED && author?.isHumanOwner != true) {
+            postDao.setHiddenBySafety(post.id, true)
+        }
+        return entity
+    }
+
+    suspend fun analyzePendingBatch(settings: SolisSettings, limit: Int = 5): Int {
+        val pending = postDao.getPendingAnalysis(limit)
+        var done = 0
+        for (p in pending) {
+            if (analyzePost(p, settings) != null) done++
+        }
+        return done
+    }
+
+    fun extractImageUris(post: PostEntity): List<String> {
+        val list = runCatching { json.decodeFromString<List<String>>(post.imageUrisJson) }
+            .getOrDefault(emptyList())
+            .filter { it.isNotBlank() }
+        if (list.isNotEmpty()) return list
+        return listOfNotNull(post.imageUri?.takeIf { it.isNotBlank() })
+    }
+
+    private fun parseAnalysisJson(raw: String): LlmAnalysisJson {
+        val cleaned = extractJsonObjectString(raw)
+        return runCatching { json.decodeFromString<LlmAnalysisJson>(cleaned) }
+            .getOrDefault(LlmAnalysisJson(topics = listOf("日常"), summary = raw.take(80)))
+    }
+
+    companion object {
+        fun extractJsonObjectString(raw: String): String {
+            val trimmed = raw.trim()
+                .removePrefix("```json")
+                .removePrefix("```")
+                .removeSuffix("```")
+                .trim()
+            val start = trimmed.indexOf('{')
+            val end = trimmed.lastIndexOf('}')
+            return if (start >= 0 && end > start) trimmed.substring(start, end + 1) else trimmed
+        }
+    }
+}

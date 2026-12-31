@@ -1,0 +1,326 @@
+package com.solis.sns.domain.simulation
+
+import com.solis.sns.core.notification.SolisNotificationHelper
+import com.solis.sns.core.time.Clock
+import com.solis.sns.data.local.dao.AccountDao
+import com.solis.sns.data.local.dao.EngagementDao
+import com.solis.sns.data.local.dao.PostAnalysisDao
+import com.solis.sns.data.local.dao.PostDao
+import com.solis.sns.data.local.dao.SearchHistoryDao
+import com.solis.sns.data.local.entity.AccountEntity
+import com.solis.sns.data.local.entity.AnalysisStatus
+import com.solis.sns.data.local.entity.FollowEntity
+import com.solis.sns.data.local.entity.LikeEntity
+import com.solis.sns.data.local.entity.NotificationEntity
+import com.solis.sns.data.local.entity.PostEntity
+import com.solis.sns.data.local.prefs.ActivityPace
+import com.solis.sns.data.local.prefs.AppPreferences
+import com.solis.sns.data.local.prefs.SearchTopicStrength
+import com.solis.sns.data.local.prefs.SolisSettings
+import com.solis.sns.domain.algorithm.AlgorithmSelfImprovementEngine
+import com.solis.sns.domain.algorithm.FeedRankingEngine
+import com.solis.sns.domain.algorithm.PostAnalysisService
+import kotlinx.serialization.json.Json
+import java.util.UUID
+import kotlin.random.Random
+
+data class SimulationCycleReport(
+    val accountsCreated: Int = 0,
+    val postsCreated: Int = 0,
+    val repliesCreated: Int = 0,
+    val repostsCreated: Int = 0,
+    val likesCreated: Int = 0,
+    val followsCreated: Int = 0,
+    val pendingAnalyzed: Int = 0,
+    val selfImproved: Boolean = false,
+)
+
+/**
+ * Autonomous SNS ecosystem simulation engine:
+ * - Starts from an empty timeline (0 AI residents, 0 posts) and organically grows up to `settings.maxAiResidents` (default 50).
+ * - Respects time-of-day active hours (`activeHoursJson`) when `settings.timeOfDaySyncEnabled` is ON.
+ * - No instant reactions to human posts; delayed organic reactions default to 0 (ignored) with rare interest-matched
+ *   replies/reposts that can cascade through other AIs' For You / Following feeds into buzz or mini-flames (up to viral caps).
+ * - Picks safe `search_history` queries probabilistically (never real-time on search) to organically weave into future posts.
+ */
+class SimulationEngine(
+    private val accountDao: AccountDao,
+    private val postDao: PostDao,
+    private val postAnalysisDao: PostAnalysisDao,
+    private val engagementDao: EngagementDao,
+    private val searchHistoryDao: SearchHistoryDao,
+    private val preferences: AppPreferences,
+    private val feedRankingEngine: FeedRankingEngine,
+    private val postAnalysisService: PostAnalysisService,
+    private val selfImprovementEngine: AlgorithmSelfImprovementEngine,
+    private val accountGenerator: AiAccountGenerator,
+    private val contentGenerator: AiContentGenerator,
+    private val notificationHelper: SolisNotificationHelper?,
+    private val clock: Clock,
+    private val random: Random = Random.Default,
+    private val json: Json = Json { ignoreUnknownKeys = true },
+) {
+    suspend fun runCycle(
+        manualTrigger: Boolean = false,
+        overrideSettings: SolisSettings? = null,
+    ): SimulationCycleReport {
+        val settings = overrideSettings ?: preferences.current()
+        if (settings.globalSimulationPaused && !manualTrigger) {
+            return SimulationCycleReport()
+        }
+
+        val now = clock.nowMs()
+        val currentHour = clock.currentHourOfDay()
+
+        var accountsCreated = 0
+        var postsCreated = 0
+        var repliesCreated = 0
+        var repostsCreated = 0
+        var likesCreated = 0
+        var followsCreated = 0
+
+        // 1) Analyze pending posts first (including recent human posts before delayed reaction check)
+        val analyzed = postAnalysisService.analyzePendingBatch(settings, limit = 4)
+
+        // 2) Optionally pick a deferred search keyword (never real-time on search)
+        val pickedSearchEntry = pickDeferredSearchEntry(settings)
+
+        // 3) Organic AI resident growth (from empty start up to settings.maxAiResidents)
+        val currentAiCount = accountDao.countAutonomousAiAccounts()
+        val growthChance = when {
+            currentAiCount == 0 -> 1.0 // First cycle welcomes the very first AI resident
+            currentAiCount < 5 -> if (manualTrigger) 0.85 else 0.65
+            currentAiCount < settings.maxAiResidents -> when (settings.activityPace) {
+                ActivityPace.RELAXED -> 0.25
+                ActivityPace.NORMAL -> 0.40
+                ActivityPace.LIVELY -> 0.60
+            }
+            else -> 0.0
+        }
+        if (currentAiCount < settings.maxAiResidents && random.nextDouble() < growthChance) {
+            val created = accountGenerator.generateAccountIfUnderCap(
+                settings = settings,
+                seedTopicFromSearch = pickedSearchEntry?.query,
+            )
+            if (created != null) {
+                accountsCreated++
+                pickedSearchEntry?.let { searchHistoryDao.markUsedForGeneration(it.id, now) }
+            }
+        }
+
+        val allAccounts = accountDao.getAll()
+        val accountsById = allAccounts.associateBy { it.id }
+        val humanOwner = allAccounts.firstOrNull { it.isHumanOwner }
+        val autonomousAis = allAccounts.filter { !it.isHumanOwner && !it.isExternalAgent && !it.isBlocked }
+        if (autonomousAis.isEmpty()) {
+            preferences.update { it.copy(lastSimulationEpochMs = now) }
+            return SimulationCycleReport(accountsCreated = accountsCreated, pendingAnalyzed = analyzed)
+        }
+
+        // Filter AIs active at current hour when time-of-day sync is enabled
+        val activeAis = if (settings.timeOfDaySyncEnabled && !manualTrigger) {
+            autonomousAis.filter { isAiActiveAtHour(it, currentHour) }.ifEmpty { autonomousAis.take(1) }
+        } else {
+            autonomousAis
+        }
+
+        val recentPosts = postDao.getRecentVisible(limit = 150)
+        val analysesByPostId = postAnalysisDao.getAll().associateBy { it.postId }
+        val weights = selfImprovementEngine.getActiveWeights()
+        val topTrends = computeTopTrends(analysesByPostId.values.toList())
+
+        // 4) Select 1-3 AI residents to browse & act this cycle
+        val actorsCount = when (settings.activityPace) {
+            ActivityPace.RELAXED -> 1
+            ActivityPace.NORMAL -> minOf(activeAis.size, 2)
+            ActivityPace.LIVELY -> minOf(activeAis.size, 3)
+        }
+        val actingAis = activeAis.shuffled(random).take(actorsCount)
+
+        for (ai in actingAis) {
+            val browseMode = feedRankingEngine.pickAiBrowseMode(
+                forYouPercent = settings.aiBrowseForYouPercent,
+                followingPercent = settings.aiBrowseFollowingPercent,
+                searchPercent = settings.aiBrowseSearchPercent,
+            )
+            val aiFollowees = engagementDao.getFolloweeIds(ai.id).toSet()
+            val browsedFeed = feedRankingEngine.buildAiBrowseFeed(
+                viewerAi = ai,
+                mode = browseMode,
+                posts = recentPosts,
+                analysesByPostId = analysesByPostId,
+                accountsById = accountsById,
+                viewerFollowingIds = aiFollowees,
+                weights = weights,
+                nowMs = now,
+                limit = 10,
+            )
+
+            // Action A: Original post (always if timeline empty, otherwise ~55% probability)
+            if (recentPosts.isEmpty() || random.nextDouble() < 0.55) {
+                val searchTopic = if (accountsCreated == 0) pickedSearchEntry?.query else null
+                val newPost = contentGenerator.generateOriginalPost(
+                    author = ai,
+                    surroundingPosts = browsedFeed.map { it.post },
+                    topTrends = topTrends,
+                    deferredSearchKeyword = searchTopic,
+                    settings = settings,
+                )
+                if (newPost != null) {
+                    postsCreated++
+                    if (searchTopic != null && pickedSearchEntry != null) {
+                        searchHistoryDao.markUsedForGeneration(pickedSearchEntry.id, now)
+                    }
+                }
+            }
+
+            // Action B: Algorithm-driven reactions (like / repost / reply / follow) on browsed posts
+            val topCandidate = browsedFeed.firstOrNull()
+            if (topCandidate != null) {
+                val targetPost = topCandidate.post
+                val targetAuthor = topCandidate.author
+                val ageMs = now - targetPost.createdAt
+
+                // Enforce delayed reaction for human posts (no instant reflex replies under 2 minutes unless manual cycle)
+                val delayedEnoughForHuman = !targetAuthor.isHumanOwner || manualTrigger || ageMs >= 120_000L
+                val passedHumanZeroGate = if (targetAuthor.isHumanOwner && targetPost.replyCount == 0 && targetPost.repostCount == 0) {
+                    // 0 reactions is the baseline; occasionally a random handful notice it (or buzz takes over once engagement > 0)
+                    random.nextDouble() >= settings.humanPostZeroReactionBaseRate
+                } else {
+                    true
+                }
+
+                if (delayedEnoughForHuman && passedHumanZeroGate && targetPost.analysisStatus != AnalysisStatus.SKIPPED_SAFETY) {
+                    // Like
+                    if (!engagementDao.isLiked(ai.id, targetPost.id) && random.nextDouble() < 0.55) {
+                        engagementDao.insertLike(LikeEntity(ai.id, targetPost.id, now))
+                        postDao.incrementLikeCount(targetPost.id, 1)
+                        likesCreated++
+                        if (targetAuthor.isHumanOwner) {
+                            notifyHuman(ai, "LIKE", targetPost.id, "${ai.displayName}があなたの投稿にいいねしました", settings, now)
+                        }
+                    }
+
+                    // Repost (drives organic spread into other AIs' Following & For You feeds!)
+                    val canRepost = targetPost.repostCount < settings.viralMaxRepostsPerPost &&
+                        postDao.countRepostsByAuthor(targetPost.id, ai.id) == 0
+                    val viralBoost = if (feedRankingEngine.engagementScore(targetPost) >= 3.0) 0.20 else 0.0
+                    if (canRepost && random.nextDouble() < (0.22 + viralBoost)) {
+                        val rp = PostEntity(
+                            id = "repost_${UUID.randomUUID()}",
+                            authorId = ai.id,
+                            content = targetPost.content,
+                            repostOfPostId = targetPost.id,
+                            analysisStatus = AnalysisStatus.DONE,
+                            createdAt = now,
+                        )
+                        postDao.upsert(rp)
+                        postDao.incrementRepostCount(targetPost.id, 1)
+                        repostsCreated++
+                        if (targetAuthor.isHumanOwner) {
+                            notifyHuman(ai, "REPOST", targetPost.id, "${ai.displayName}があなたの投稿をリポストしました", settings, now)
+                        }
+                    }
+
+                    // Reply (bounded by viralMaxRepliesPerPost + thread depth + anti-stalking)
+                    val canReply = targetPost.replyCount < settings.viralMaxRepliesPerPost
+                    if (canReply && random.nextDouble() < (0.35 + viralBoost)) {
+                        val reply = contentGenerator.generateReply(ai, targetPost, settings)
+                        if (reply != null) {
+                            repliesCreated++
+                            if (targetAuthor.isHumanOwner) {
+                                notifyHuman(ai, "REPLY", reply.id, "${ai.displayName}: ${reply.content.take(60)}", settings, now)
+                            }
+                        }
+                    }
+
+                    // Follow if interested
+                    if (targetAuthor.id != ai.id && !engagementDao.isFollowing(ai.id, targetAuthor.id) && random.nextDouble() < 0.25) {
+                        engagementDao.insertFollow(FollowEntity(ai.id, targetAuthor.id, now))
+                        followsCreated++
+                        if (targetAuthor.isHumanOwner) {
+                            notifyHuman(ai, "FOLLOW", null, "${ai.displayName}があなたをフォローしました", settings, now)
+                        }
+                    }
+                }
+            }
+        }
+
+        // 5) Check periodic LLM algorithm self-improvement (silent; visible in Debug Mode only)
+        val improved = selfImprovementEngine.maybeOptimize(settings) != null
+        preferences.update {
+            it.copy(
+                lastSimulationEpochMs = now,
+                lastSelfImproveEpochMs = if (improved) now else it.lastSelfImproveEpochMs,
+            )
+        }
+
+        return SimulationCycleReport(
+            accountsCreated = accountsCreated,
+            postsCreated = postsCreated,
+            repliesCreated = repliesCreated,
+            repostsCreated = repostsCreated,
+            likesCreated = likesCreated,
+            followsCreated = followsCreated,
+            pendingAnalyzed = analyzed,
+            selfImproved = improved,
+        )
+    }
+
+    private suspend fun pickDeferredSearchEntry(settings: SolisSettings) =
+        if (!settings.searchHistoryDeferredGenEnabled) {
+            null
+        } else {
+            val prob = when (settings.searchTopicStrength) {
+                SearchTopicStrength.WEAK -> 0.22
+                SearchTopicStrength.MEDIUM -> 0.45
+                SearchTopicStrength.STRONG -> 0.70
+            }
+            if (random.nextDouble() < prob) {
+                searchHistoryDao.getCandidateTopicsForGeneration(limit = 6).randomOrNull(random)
+            } else {
+                null
+            }
+        }
+
+    private suspend fun notifyHuman(
+        actor: AccountEntity,
+        type: String,
+        targetPostId: String?,
+        message: String,
+        settings: SolisSettings,
+        nowMs: Long,
+    ) {
+        engagementDao.upsertNotification(
+            NotificationEntity(
+                id = "notif_${UUID.randomUUID()}",
+                type = type,
+                actorAccountId = actor.id,
+                targetPostId = targetPostId,
+                isRead = false,
+                createdAt = nowMs,
+            ),
+        )
+        notificationHelper?.notifySnsEvent(
+            title = "Solis",
+            body = message,
+            enabled = settings.snsOsNotificationsEnabled,
+        )
+    }
+
+    private fun isAiActiveAtHour(ai: AccountEntity, hour: Int): Boolean {
+        val hours = runCatching { json.decodeFromString<List<Int>>(ai.activeHoursJson) }
+            .getOrDefault((7..23).toList())
+        return hour in hours
+    }
+
+    private fun computeTopTrends(analyses: List<com.solis.sns.data.local.entity.PostAnalysisEntity>): List<String> =
+        analyses
+            .flatMap { feedRankingEngine.parseTopics(it.topicsJson) }
+            .groupingBy { it }
+            .eachCount()
+            .entries
+            .sortedByDescending { it.value }
+            .take(5)
+            .map { it.key }
+}

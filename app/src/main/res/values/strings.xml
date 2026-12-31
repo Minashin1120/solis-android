@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">Solis</string>
+    <string name="mcp_channel_name">MCP 外部エージェント連携</string>
+    <string name="sns_channel_name">タイムライン通知</string>
+    <string name="safety_channel_name">セキュリティ・プロバイダー通知</string>
+</resources>

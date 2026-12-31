@@ -1,0 +1,242 @@
+package com.solis.sns.ui.navigation
+
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.padding
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Home
+import androidx.compose.material.icons.filled.Notifications
+import androidx.compose.material.icons.filled.Person
+import androidx.compose.material.icons.filled.Search
+import androidx.compose.material3.Badge
+import androidx.compose.material3.BadgedBox
+import androidx.compose.material3.Icon
+import androidx.compose.material3.NavigationBar
+import androidx.compose.material3.NavigationBarItem
+import androidx.compose.material3.Scaffold
+import androidx.compose.material3.SnackbarHost
+import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
+import androidx.compose.ui.Modifier
+import androidx.navigation.NavType
+import androidx.navigation.compose.NavHost
+import androidx.navigation.compose.composable
+import androidx.navigation.compose.currentBackStackEntryAsState
+import androidx.navigation.compose.rememberNavController
+import androidx.navigation.navArgument
+import com.solis.sns.ui.SolisViewModel
+import com.solis.sns.ui.compose.ComposePostScreen
+import com.solis.sns.ui.detail.PostDetailScreen
+import com.solis.sns.ui.explore.ExploreScreen
+import com.solis.sns.ui.home.HomeScreen
+import com.solis.sns.ui.notifications.NotificationsScreen
+import com.solis.sns.ui.profile.ProfileScreen
+import com.solis.sns.ui.settings.AlgorithmInsightScreen
+import com.solis.sns.ui.settings.EcosystemCustomizationScreen
+import com.solis.sns.ui.settings.LlmProviderScreen
+import com.solis.sns.ui.settings.McpSettingsScreen
+import com.solis.sns.ui.settings.ModelRoutingScreen
+import com.solis.sns.ui.settings.SettingsScreen
+import com.solis.sns.ui.settings.TermsScreen
+
+private object Routes {
+    const val HOME = "home"
+    const val EXPLORE = "explore"
+    const val NOTIFICATIONS = "notifications"
+    const val MY_PROFILE = "my_profile"
+    const val COMPOSE = "compose"
+    const val REPLY = "reply/{postId}"
+    const val POST_DETAIL = "post/{postId}"
+    const val PROFILE = "profile/{accountId}"
+    const val SETTINGS = "settings"
+    const val SETTINGS_PROVIDERS = "settings/providers"
+    const val SETTINGS_ROUTING = "settings/routing"
+    const val SETTINGS_ECOSYSTEM = "settings/ecosystem"
+    const val SETTINGS_MCP = "settings/mcp"
+    const val SETTINGS_ALGORITHM = "settings/algorithm"
+    const val SETTINGS_TERMS = "settings/terms"
+}
+
+@Composable
+fun SolisNavHost(
+    viewModel: SolisViewModel,
+) {
+    val navController = rememberNavController()
+    val backStack by navController.currentBackStackEntryAsState()
+    val currentRoute = backStack?.destination?.route
+    val notifications by viewModel.notifications.collectAsState()
+    val statusMessage by viewModel.statusMessage.collectAsState()
+    val snackbarHostState = remember { SnackbarHostState() }
+
+    LaunchedEffect(statusMessage) {
+        val msg = statusMessage
+        if (!msg.isNullOrBlank()) {
+            snackbarHostState.showSnackbar(msg)
+            viewModel.clearStatusMessage()
+        }
+    }
+
+    val unreadCount = remember(notifications) { notifications.count { !it.isRead } }
+    val showBottomBar = currentRoute in setOf(Routes.HOME, Routes.EXPLORE, Routes.NOTIFICATIONS, Routes.MY_PROFILE)
+
+    Scaffold(
+        snackbarHost = { SnackbarHost(snackbarHostState) },
+        bottomBar = {
+            if (showBottomBar) {
+                NavigationBar {
+                    NavigationBarItem(
+                        selected = currentRoute == Routes.HOME,
+                        onClick = { navController.navigate(Routes.HOME) { launchSingleTop = true } },
+                        icon = { Icon(Icons.Filled.Home, contentDescription = "ホーム") },
+                        label = { Text("ホーム") },
+                    )
+                    NavigationBarItem(
+                        selected = currentRoute == Routes.EXPLORE,
+                        onClick = { navController.navigate(Routes.EXPLORE) { launchSingleTop = true } },
+                        icon = { Icon(Icons.Filled.Search, contentDescription = "検索") },
+                        label = { Text("検索") },
+                    )
+                    NavigationBarItem(
+                        selected = currentRoute == Routes.NOTIFICATIONS,
+                        onClick = { navController.navigate(Routes.NOTIFICATIONS) { launchSingleTop = true } },
+                        icon = {
+                            BadgedBox(
+                                badge = {
+                                    if (unreadCount > 0) Badge { Text(unreadCount.coerceAtMost(99).toString()) }
+                                },
+                            ) {
+                                Icon(Icons.Filled.Notifications, contentDescription = "通知")
+                            }
+                        },
+                        label = { Text("通知") },
+                    )
+                    NavigationBarItem(
+                        selected = currentRoute == Routes.MY_PROFILE,
+                        onClick = { navController.navigate(Routes.MY_PROFILE) { launchSingleTop = true } },
+                        icon = { Icon(Icons.Filled.Person, contentDescription = "プロフィール") },
+                        label = { Text("自分") },
+                    )
+                }
+            }
+        },
+    ) { innerPadding ->
+        Box(modifier = Modifier.padding(innerPadding)) {
+            NavHost(navController = navController, startDestination = Routes.HOME) {
+                composable(Routes.HOME) {
+                    HomeScreen(
+                        viewModel = viewModel,
+                        onComposeClick = { navController.navigate(Routes.COMPOSE) },
+                        onPostClick = { id -> navController.navigate("post/$id") },
+                        onReplyClick = { id -> navController.navigate("reply/$id") },
+                        onProfileClick = { id -> navController.navigate("profile/$id") },
+                        onSettingsClick = { navController.navigate(Routes.SETTINGS) },
+                    )
+                }
+                composable(Routes.EXPLORE) {
+                    ExploreScreen(
+                        viewModel = viewModel,
+                        onPostClick = { id -> navController.navigate("post/$id") },
+                        onReplyClick = { id -> navController.navigate("reply/$id") },
+                        onProfileClick = { id -> navController.navigate("profile/$id") },
+                    )
+                }
+                composable(Routes.NOTIFICATIONS) {
+                    NotificationsScreen(
+                        viewModel = viewModel,
+                        onPostClick = { id -> navController.navigate("post/$id") },
+                        onProfileClick = { id -> navController.navigate("profile/$id") },
+                    )
+                }
+                composable(Routes.MY_PROFILE) {
+                    ProfileScreen(
+                        viewModel = viewModel,
+                        accountId = null,
+                        showBackButton = false,
+                        onBack = {},
+                        onPostClick = { id -> navController.navigate("post/$id") },
+                        onReplyClick = { id -> navController.navigate("reply/$id") },
+                        onProfileClick = { id -> navController.navigate("profile/$id") },
+                    )
+                }
+                composable(Routes.COMPOSE) {
+                    ComposePostScreen(
+                        viewModel = viewModel,
+                        replyToPostId = null,
+                        onBack = { navController.popBackStack() },
+                    )
+                }
+                composable(
+                    route = Routes.REPLY,
+                    arguments = listOf(navArgument("postId") { type = NavType.StringType }),
+                ) { entry ->
+                    ComposePostScreen(
+                        viewModel = viewModel,
+                        replyToPostId = entry.arguments?.getString("postId"),
+                        onBack = { navController.popBackStack() },
+                    )
+                }
+                composable(
+                    route = Routes.POST_DETAIL,
+                    arguments = listOf(navArgument("postId") { type = NavType.StringType }),
+                ) { entry ->
+                    PostDetailScreen(
+                        viewModel = viewModel,
+                        postId = entry.arguments?.getString("postId").orEmpty(),
+                        onBack = { navController.popBackStack() },
+                        onPostClick = { id -> navController.navigate("post/$id") },
+                        onReplyClick = { id -> navController.navigate("reply/$id") },
+                        onProfileClick = { id -> navController.navigate("profile/$id") },
+                    )
+                }
+                composable(
+                    route = Routes.PROFILE,
+                    arguments = listOf(navArgument("accountId") { type = NavType.StringType }),
+                ) { entry ->
+                    ProfileScreen(
+                        viewModel = viewModel,
+                        accountId = entry.arguments?.getString("accountId"),
+                        showBackButton = true,
+                        onBack = { navController.popBackStack() },
+                        onPostClick = { id -> navController.navigate("post/$id") },
+                        onReplyClick = { id -> navController.navigate("reply/$id") },
+                        onProfileClick = { id -> navController.navigate("profile/$id") },
+                    )
+                }
+                composable(Routes.SETTINGS) {
+                    SettingsScreen(
+                        viewModel = viewModel,
+                        onBack = { navController.popBackStack() },
+                        onOpenProviders = { navController.navigate(Routes.SETTINGS_PROVIDERS) },
+                        onOpenModelRouting = { navController.navigate(Routes.SETTINGS_ROUTING) },
+                        onOpenEcosystem = { navController.navigate(Routes.SETTINGS_ECOSYSTEM) },
+                        onOpenMcp = { navController.navigate(Routes.SETTINGS_MCP) },
+                        onOpenAlgorithmInsight = { navController.navigate(Routes.SETTINGS_ALGORITHM) },
+                        onOpenTerms = { navController.navigate(Routes.SETTINGS_TERMS) },
+                    )
+                }
+                composable(Routes.SETTINGS_PROVIDERS) {
+                    LlmProviderScreen(viewModel = viewModel, onBack = { navController.popBackStack() })
+                }
+                composable(Routes.SETTINGS_ROUTING) {
+                    ModelRoutingScreen(viewModel = viewModel, onBack = { navController.popBackStack() })
+                }
+                composable(Routes.SETTINGS_ECOSYSTEM) {
+                    EcosystemCustomizationScreen(viewModel = viewModel, onBack = { navController.popBackStack() })
+                }
+                composable(Routes.SETTINGS_MCP) {
+                    McpSettingsScreen(viewModel = viewModel, onBack = { navController.popBackStack() })
+                }
+                composable(Routes.SETTINGS_ALGORITHM) {
+                    AlgorithmInsightScreen(viewModel = viewModel, onBack = { navController.popBackStack() })
+                }
+                composable(Routes.SETTINGS_TERMS) {
+                    TermsScreen(onBack = { navController.popBackStack() })
+                }
+            }
+        }
+    }
+}

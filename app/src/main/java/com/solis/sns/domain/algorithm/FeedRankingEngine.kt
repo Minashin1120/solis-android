@@ -1,0 +1,301 @@
+package com.solis.sns.domain.algorithm
+
+import com.solis.sns.data.local.entity.AccountEntity
+import com.solis.sns.data.local.entity.PostAnalysisEntity
+import com.solis.sns.data.local.entity.PostEntity
+import com.solis.sns.data.local.entity.SafetyStatus
+import com.solis.sns.domain.safety.ProviderSafetyPolicy
+import kotlinx.serialization.json.Json
+import kotlin.math.exp
+import kotlin.math.ln
+import kotlin.random.Random
+
+enum class AiBrowseMode {
+    FOR_YOU,
+    FOLLOWING,
+    SEARCH,
+}
+
+data class ScoredPost(
+    val post: PostEntity,
+    val analysis: PostAnalysisEntity?,
+    val author: AccountEntity,
+    val score: Double,
+    val matchedTopics: List<String> = emptyList(),
+)
+
+/**
+ * Deterministic weighted scoring engine & diversity reranker powering:
+ * 1) Human owner's "For You" and chronological "Following" timelines
+ * 2) AI residents' algorithm-driven browsing ("For You" ~75%, chronological "Following" with reposts ~15%, "Search" ~10%)
+ *    enabling organic viral propagation and buzz/mini-flame cascades.
+ */
+class FeedRankingEngine(
+    private val random: Random = Random.Default,
+    private val json: Json = Json { ignoreUnknownKeys = true },
+) {
+
+    fun rankForHuman(
+        posts: List<PostEntity>,
+        analysesByPostId: Map<String, PostAnalysisEntity>,
+        accountsById: Map<String, AccountEntity>,
+        weights: RankingWeights,
+        topicAffinities: Map<String, Double>,
+        authorAffinities: Map<String, Double>,
+        seenPostIds: Set<String> = emptySet(),
+        nowMs: Long,
+    ): List<ScoredPost> {
+        val visible = posts.filter { post ->
+            if (post.isHiddenBySafety) return@filter false
+            if (post.replyToPostId != null) return@filter false
+            val author = accountsById[post.authorId] ?: return@filter false
+            if (author.isMuted || author.isBlocked) return@filter false
+            val analysis = analysesByPostId[post.id]
+            if (analysis?.safetyStatus == SafetyStatus.BLOCKED && !author.isHumanOwner) return@filter false
+            true
+        }
+
+        val rawScored = visible.map { post ->
+            val author = accountsById.getValue(post.authorId)
+            val analysis = analysesByPostId[post.id]
+            val topics = parseTopics(analysis?.topicsJson)
+            val baseScore = computeBaseScore(
+                post = post,
+                analysis = analysis,
+                topics = topics,
+                weights = weights,
+                topicAffinities = topicAffinities,
+                authorAffinity = authorAffinities[post.authorId] ?: 0.0,
+                isSeen = post.id in seenPostIds,
+                nowMs = nowMs,
+            )
+            ScoredPost(post, analysis, author, baseScore, topics)
+        }.sortedByDescending { it.score }
+
+        return applyDiversityRerank(rawScored)
+    }
+
+    fun buildFollowingTimeline(
+        posts: List<PostEntity>,
+        analysesByPostId: Map<String, PostAnalysisEntity>,
+        accountsById: Map<String, AccountEntity>,
+        followingIds: Set<String>,
+        ownerId: String?,
+    ): List<ScoredPost> {
+        val allowedAuthors = followingIds + listOfNotNull(ownerId)
+        return posts
+            .filter { post ->
+                if (post.isHiddenBySafety) return@filter false
+                if (post.replyToPostId != null) return@filter false
+                if (post.authorId !in allowedAuthors) return@filter false
+                val author = accountsById[post.authorId] ?: return@filter false
+                if (author.isMuted || author.isBlocked) return@filter false
+                true
+            }
+            .sortedByDescending { it.createdAt }
+            .map { post ->
+                val author = accountsById.getValue(post.authorId)
+                val analysis = analysesByPostId[post.id]
+                ScoredPost(post, analysis, author, post.createdAt.toDouble(), parseTopics(analysis?.topicsJson))
+            }
+    }
+
+    /**
+     * Selects an AI resident's browse mode based on configured percentages (default 75/15/10).
+     */
+    fun pickAiBrowseMode(
+        forYouPercent: Int,
+        followingPercent: Int,
+        searchPercent: Int,
+    ): AiBrowseMode {
+        val total = (forYouPercent + followingPercent + searchPercent).coerceAtLeast(1)
+        val roll = random.nextInt(total)
+        return when {
+            roll < forYouPercent -> AiBrowseMode.FOR_YOU
+            roll < forYouPercent + followingPercent -> AiBrowseMode.FOLLOWING
+            else -> AiBrowseMode.SEARCH
+        }
+    }
+
+    /**
+     * Builds the feed an AI resident actually sees when deciding whether to react/repost/reply.
+     * - FOR_YOU: Algorithmically ranked by AI's own interests + archetype + engagement E(p) (drives viral spread!)
+     * - FOLLOWING: Chronological stream of followed accounts (including their reposts!)
+     * - SEARCH: Posts matching one of the AI's interest topics or trending keywords
+     */
+    fun buildAiBrowseFeed(
+        viewerAi: AccountEntity,
+        mode: AiBrowseMode,
+        posts: List<PostEntity>,
+        analysesByPostId: Map<String, PostAnalysisEntity>,
+        accountsById: Map<String, AccountEntity>,
+        viewerFollowingIds: Set<String>,
+        weights: RankingWeights,
+        nowMs: Long,
+        limit: Int = 12,
+    ): List<ScoredPost> {
+        val aiInterests = parseTopics(viewerAi.interestTopicsJson).map { it.lowercase() }.toSet()
+        val postsById = posts.associateBy { it.id }
+
+        val candidatePosts = posts.filter { p ->
+            !p.isHiddenBySafety &&
+                p.authorId != viewerAi.id &&
+                p.replyToPostId == null &&
+                accountsById[p.authorId]?.isBlocked != true
+        }
+
+        return when (mode) {
+            AiBrowseMode.FOLLOWING -> {
+                // Chronological posts and reposts made by accounts viewerAi follows
+                candidatePosts
+                    .filter { it.authorId in viewerFollowingIds }
+                    .sortedByDescending { it.createdAt }
+                    .mapNotNull { entry ->
+                        // If it's a repost, surface the original post so the AI sees what was amplified!
+                        val target = entry.repostOfPostId?.let { postsById[it] } ?: entry
+                        if (target.isHiddenBySafety || target.authorId == viewerAi.id) return@mapNotNull null
+                        val author = accountsById[target.authorId] ?: return@mapNotNull null
+                        val analysis = analysesByPostId[target.id]
+                        ScoredPost(target, analysis, author, entry.createdAt.toDouble(), parseTopics(analysis?.topicsJson))
+                    }
+                    .distinctBy { it.post.id }
+                    .take(limit)
+            }
+
+            AiBrowseMode.SEARCH -> {
+                val queryTopic = aiInterests.randomOrNull(random)
+                candidatePosts
+                    .filter { it.repostOfPostId == null }
+                    .mapNotNull { post ->
+                        val author = accountsById[post.authorId] ?: return@mapNotNull null
+                        val analysis = analysesByPostId[post.id]
+                        val topics = parseTopics(analysis?.topicsJson)
+                        val matches = queryTopic != null && (
+                            post.content.lowercase().contains(queryTopic) ||
+                                topics.any { it.lowercase().contains(queryTopic) }
+                            )
+                        if (!matches && queryTopic != null) return@mapNotNull null
+                        ScoredPost(post, analysis, author, engagementScore(post) + 1.0, topics)
+                    }
+                    .sortedByDescending { it.score }
+                    .take(limit)
+            }
+
+            AiBrowseMode.FOR_YOU -> {
+                val isDebateOrSpice = viewerAi.archetypeCategory != ProviderSafetyPolicy.ARCHETYPE_GENERAL
+                val interestMap = aiInterests.associateWith { 1.0 }
+                candidatePosts
+                    .filter { it.repostOfPostId == null }
+                    .mapNotNull { post ->
+                        val author = accountsById[post.authorId] ?: return@mapNotNull null
+                        val analysis = analysesByPostId[post.id]
+                        val topics = parseTopics(analysis?.topicsJson)
+                        var score = computeBaseScore(
+                            post = post,
+                            analysis = analysis,
+                            topics = topics,
+                            weights = weights,
+                            topicAffinities = interestMap,
+                            authorAffinity = if (post.authorId in viewerFollowingIds) 0.6 else 0.0,
+                            isSeen = false,
+                            nowMs = nowMs,
+                        )
+                        // Spice / debate personas pay extra attention to high-controversy/conversational posts
+                        if (isDebateOrSpice && analysis != null) {
+                            score += analysis.controversy * 0.85 + analysis.conversational * 0.35
+                        }
+                        // Viral boost: posts already gathering reposts/replies cascade into more AIs' For You feeds
+                        val eng = engagementScore(post)
+                        if (eng >= 3.0) {
+                            score += ln(1.0 + eng) * 0.65
+                        }
+                        ScoredPost(post, analysis, author, score, topics)
+                    }
+                    .sortedByDescending { it.score }
+                    .take(limit)
+            }
+        }
+    }
+
+    fun engagementScore(post: PostEntity): Double =
+        post.likeCount + 2.0 * post.replyCount + 2.5 * post.repostCount
+
+    private fun computeBaseScore(
+        post: PostEntity,
+        analysis: PostAnalysisEntity?,
+        topics: List<String>,
+        weights: RankingWeights,
+        topicAffinities: Map<String, Double>,
+        authorAffinity: Double,
+        isSeen: Boolean,
+        nowMs: Long,
+    ): Double {
+        val featScore = if (analysis != null) {
+            weights.sentiment * analysis.sentiment +
+                weights.informativeness * analysis.informativeness +
+                weights.humor * analysis.humor +
+                weights.relatability * analysis.relatability +
+                weights.controversy * analysis.controversy +
+                weights.creativity * analysis.creativity +
+                weights.conversational * analysis.conversational +
+                weights.depth * analysis.depth +
+                weights.qualityScore * analysis.qualityScore
+        } else {
+            weights.qualityScore * 0.5
+        }
+
+        val topicScore = if (topics.isEmpty()) {
+            0.0
+        } else {
+            topics.map { t -> topicAffinities[t.lowercase()] ?: topicAffinities[t] ?: 0.0 }.average()
+        }
+
+        val social = ln(1.0 + engagementScore(post).coerceAtLeast(0.0))
+        val ageHours = ((nowMs - post.createdAt).coerceAtLeast(0L)).toDouble() / 3_600_000.0
+        val freshness = exp(-weights.freshnessDecayLambdaPerHour * ageHours)
+        val explore = random.nextDouble() * weights.explorationRate
+        val seenPenalty = if (isSeen) 0.55 else 0.0
+
+        return featScore +
+            weights.topicAffinity * topicScore +
+            weights.authorAffinity * authorAffinity +
+            weights.socialEngagement * social +
+            weights.freshness * freshness +
+            explore - seenPenalty
+    }
+
+    private fun applyDiversityRerank(sorted: List<ScoredPost>): List<ScoredPost> {
+        if (sorted.size <= 2) return sorted
+        val remaining = sorted.toMutableList()
+        val result = mutableListOf<ScoredPost>()
+
+        while (remaining.isNotEmpty()) {
+            val lastAuthor = result.lastOrNull()?.post?.authorId
+            val lastWasSpice = result.lastOrNull()?.author?.archetypeCategory?.startsWith("SPICE_") == true
+            val recentTopics = result.takeLast(2).flatMap { it.matchedTopics }.groupingBy { it }.eachCount()
+
+            var bestIdx = 0
+            var bestAdjusted = Double.NEGATIVE_INFINITY
+            val window = minOf(remaining.size, 15)
+            for (i in 0 until window) {
+                val cand = remaining[i]
+                var penalty = 0.0
+                if (cand.post.authorId == lastAuthor) penalty += 0.75
+                if (lastWasSpice && cand.author.archetypeCategory.startsWith("SPICE_")) penalty += 0.65
+                if (cand.matchedTopics.any { (recentTopics[it] ?: 0) >= 2 }) penalty += 0.50
+                val adj = cand.score - penalty
+                if (adj > bestAdjusted) {
+                    bestAdjusted = adj
+                    bestIdx = i
+                }
+            }
+            result.add(remaining.removeAt(bestIdx))
+        }
+        return result
+    }
+
+    fun parseTopics(topicsJson: String?): List<String> {
+        if (topicsJson.isNullOrBlank()) return emptyList()
+        return runCatching { json.decodeFromString<List<String>>(topicsJson) }.getOrDefault(emptyList())
+    }
+}
