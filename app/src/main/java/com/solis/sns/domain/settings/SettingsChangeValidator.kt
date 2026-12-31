@@ -89,7 +89,8 @@ object SettingsChangeValidator {
         key: String,
         value: SettingValue,
         current: SolisSettings,
-    ): ValidatedChange = when (value) {
+    ): ValidatedChange {
+        return when (value) {
         is SettingValue.Bool -> ValidatedChange.Proposed(descriptor, descriptor.read(current), value)
 
         is SettingValue.IntVal -> {
@@ -124,6 +125,7 @@ object SettingsChangeValidator {
                 )
             }
             ValidatedChange.Proposed(descriptor, descriptor.read(current), value)
+        }
         }
     }
 
