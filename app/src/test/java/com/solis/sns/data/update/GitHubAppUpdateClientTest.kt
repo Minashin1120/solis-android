@@ -76,6 +76,49 @@ class GitHubAppUpdateClientTest {
     }
 
     @Test
+    fun `fetch release history parses list response`() = runBlocking {
+        server.enqueue(
+            MockResponse()
+                .setResponseCode(200)
+                .setHeader("Content-Type", "application/json")
+                .setBody(
+                    """
+                    [
+                      {
+                        "tag_name": "v9.8.7",
+                        "name": "Solis v9.8.7",
+                        "body": "latest notes",
+                        "html_url": "${server.url("/releases/v9.8.7")}",
+                        "published_at": "2027-01-02T00:00:00Z",
+                        "draft": false,
+                        "prerelease": false
+                      },
+                      {
+                        "tag_name": "v9.8.6",
+                        "name": "Solis v9.8.6",
+                        "body": "older notes",
+                        "html_url": "${server.url("/releases/v9.8.6")}",
+                        "published_at": "2027-01-01T00:00:00Z",
+                        "draft": false,
+                        "prerelease": false
+                      }
+                    ]
+                    """.trimIndent(),
+                ),
+        )
+
+        val entries = client().fetchReleaseHistory()
+
+        assertEquals(listOf("v9.8.7", "v9.8.6"), entries.map { it.tagName })
+        assertEquals("latest notes", entries[0].notes)
+        val request = server.takeRequest()
+        assertEquals(
+            "/repos/Minashin1120/solis-android/releases?per_page=20",
+            request.path,
+        )
+    }
+
+    @Test
     fun `download verifies checksum and returns apk`() = runBlocking {
         val apkBytes = "fake-apk".toByteArray()
         val hash = Sha256Sums.sha256Hex(apkBytes.inputStream())
@@ -113,6 +156,7 @@ class GitHubAppUpdateClientTest {
         httpClient = OkHttpClient(),
         currentVersionName = "1.0.1",
         latestReleaseUrl = server.url("/repos/Minashin1120/solis-android/releases/latest").toString(),
+        releaseHistoryUrl = server.url("/repos/Minashin1120/solis-android/releases").toString(),
         requireHttps = false,
         allowedHosts = null,
     )

@@ -3,6 +3,7 @@ package com.solis.sns.data.update
 import com.solis.sns.domain.update.AppRelease
 import com.solis.sns.domain.update.AppUpdateException
 import com.solis.sns.domain.update.GitHubReleaseParser
+import com.solis.sns.domain.update.ReleaseHistoryEntry
 import com.solis.sns.domain.update.Sha256Sums
 import java.io.File
 import java.io.IOException
@@ -30,6 +31,7 @@ class GitHubAppUpdateClient(
     private val httpClient: OkHttpClient,
     private val currentVersionName: String,
     private val latestReleaseUrl: String = LATEST_RELEASE_URL,
+    private val releaseHistoryUrl: String = RELEASE_HISTORY_URL,
     private val requireHttps: Boolean = true,
     private val allowedHosts: Set<String>? = DEFAULT_ALLOWED_HOSTS,
 ) {
@@ -46,6 +48,22 @@ class GitHubAppUpdateClient(
         validateDownloadUrl(release.apkAsset.downloadUrl)
         validateDownloadUrl(release.checksumAsset.downloadUrl)
         return release
+    }
+
+    /** Fetches recent releases (newest first) for the update history. */
+    suspend fun fetchReleaseHistory(limit: Int = DEFAULT_HISTORY_LIMIT): List<ReleaseHistoryEntry> {
+        val separator = if (releaseHistoryUrl.contains('?')) "&" else "?"
+        val url = releaseHistoryUrl + separator + "per_page=" + limit.coerceIn(1, MAX_HISTORY_LIMIT)
+        val body = executeText(
+            request(url)
+                .header("Accept", "application/vnd.github+json")
+                .header("X-GitHub-Api-Version", "2022-11-28")
+                .build(),
+            maxBytes = MAX_HISTORY_JSON_BYTES,
+        )
+        val entries = GitHubReleaseParser.parseReleaseHistory(body)
+        entries.forEach { validateDownloadUrl(it.htmlUrl) }
+        return entries
     }
 
     /**
@@ -213,9 +231,13 @@ class GitHubAppUpdateClient(
     companion object {
         const val REPOSITORY = "Minashin1120/solis-android"
         const val LATEST_RELEASE_URL = "https://api.github.com/repos/$REPOSITORY/releases/latest"
+        const val RELEASE_HISTORY_URL = "https://api.github.com/repos/$REPOSITORY/releases"
+        const val DEFAULT_HISTORY_LIMIT = 20
+        const val MAX_HISTORY_LIMIT = 50
         const val RELEASES_PAGE_URL = "https://github.com/$REPOSITORY/releases"
 
         private const val MAX_RELEASE_JSON_BYTES = 1_000_000L
+        private const val MAX_HISTORY_JSON_BYTES = 4_000_000L
         private const val MAX_CHECKSUM_BYTES = 64_000L
         private const val MAX_APK_BYTES = 250_000_000L
 

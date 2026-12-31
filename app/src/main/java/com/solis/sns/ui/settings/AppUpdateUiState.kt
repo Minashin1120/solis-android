@@ -1,6 +1,7 @@
 package com.solis.sns.ui.settings
 
 import com.solis.sns.domain.update.AppRelease
+import com.solis.sns.domain.update.ReleaseHistoryEntry
 import java.io.File
 
 /** State of the GitHub Releases based in-app updater shown in settings. */
@@ -41,4 +42,15 @@ sealed interface AppUpdateUiState {
         val release: AppRelease? = null,
         val downloadedApkFile: File? = null,
     ) : AppUpdateUiState
+}
+
+/** State of the release-history list shown from the settings update section. */
+sealed interface ReleaseHistoryUiState {
+    data object Idle : ReleaseHistoryUiState
+
+    data object Loading : ReleaseHistoryUiState
+
+    data class Loaded(val entries: List<ReleaseHistoryEntry>) : ReleaseHistoryUiState
+
+    data class Failed(val message: String) : ReleaseHistoryUiState
 }

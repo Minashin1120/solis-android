@@ -13,7 +13,7 @@ flowchart TD
     
     subgraph Domain["Domain Layer"]
         SAFE["Safety Layer<br/>ProviderSafetyPolicy / SafetyConstitution / OutputSafetyFilter"]
-        ALGO["Algorithm Layer<br/>PostAnalysisService / PostCategories / FeedRankingEngine /<br/>InteractionTracker / AlgorithmSelfImprovementEngine / WeightSafetyGuard"]
+        ALGO["Algorithm Layer<br/>PostAnalysisService / PostCategories / FeedRankingEngine / FeedPromptTuning /<br/>InteractionTracker / AlgorithmSelfImprovementEngine / WeightSafetyGuard"]
         SIM["Simulation Layer<br/>PersonaArchetypes / AiAccountGenerator / AiContentGenerator /<br/>PostStylePlanner / GeneratedTextGuard / PersonaNameGuard /<br/>AiImageGenerator / SimulationEngine / SimulationWorker"]
     end
 
@@ -94,7 +94,7 @@ flowchart TD
 
 ## 2.6 アプリ内更新（GitHub Releases）
 
-- **取得経路**: 設定画面の「アプリ更新」カテゴリから、`https://api.github.com/repos/Minashin1120/solis-android/releases/latest` で最新リリースを取得します。認証情報は送らず、HTTPSかつGitHub系ホスト（`api.github.com` / `github.com` / `objects.githubusercontent.com` / `release-assets.githubusercontent.com`）のURLだけを許可します。
+- **取得経路**: 設定画面の「アプリ更新」カテゴリから、`https://api.github.com/repos/Minashin1120/solis-android/releases/latest` で最新リリースを取得します。設定の「更新履歴」ボタンは同じリポジトリの `releases?per_page=20` から過去バージョンのリリースノートを取得して新しい順に表示し（下書きと解析できないタグは除外）、更新ダイアログにも最新リリースの更新内容を表示します。取得失敗時はエラーと再試行を表示します。認証情報は送らず、HTTPSかつGitHub系ホスト（`api.github.com` / `github.com` / `objects.githubusercontent.com` / `release-assets.githubusercontent.com`）のURLだけを許可します。
 - **バージョン判定**: リリースタグ（`vX.Y.Z`）をセマンティックバージョンとして解析し、現在の `versionName` より新しい場合だけ更新として案内します。自動確認は設定レジストリの `appUpdateAutoCheckEnabled`（初期値ON）で制御され、プロセス開始時に毎回実行されます。プロセス単位のゲートにより、バックグラウンドからの復帰（resume）や設定画面の再表示では再確認しません。失敗時は無言で戻り、更新が見つかった場合はホーム画面の設定アイコンにバッジを表示します。ダウンロードとインストールは常に手動操作です。
 - **ダウンロードと検証**: リリース資産の `solis-v*.apk` をキャッシュ配下（`cacheDir/updates/`）へダウンロードし、同じリリースの `SHA256SUMS.txt` とSHA-256を照合します。不一致・サイズ不一致・上限超過の場合は部分ファイルを削除して中止します。
 - **インストール**: `REQUEST_INSTALL_PACKAGES` 権限と、ユーザーによる「不明なアプリのインストール」許可が必要です。APKはFileProvider経由でシステムインストーラーへ渡します。事前にパッケージ名・バージョンコード・署名証明書を確認し、署名が異なる場合はAndroidが上書き更新を拒否する旨を表示してインストーラーを開きません。

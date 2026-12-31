@@ -99,6 +99,17 @@ data class AppRelease(
     val checksumAsset: ReleaseAsset,
 )
 
+/** One entry of the release history shown from settings. */
+data class ReleaseHistoryEntry(
+    val version: AppVersion,
+    val tagName: String,
+    val name: String,
+    val notes: String,
+    val htmlUrl: String,
+    val publishedAt: String?,
+    val prerelease: Boolean,
+)
+
 class AppUpdateException(message: String, cause: Throwable? = null) : Exception(message, cause)
 
 /** Parser for the GitHub Releases API response used by the in-app updater. */
@@ -141,6 +152,32 @@ object GitHubReleaseParser {
             apkAsset = apkAsset,
             checksumAsset = checksumAsset,
         )
+    }
+
+    /**
+     * Parses the releases list for the update history. Drafts and entries
+     * without a parseable version tag or release page are skipped rather
+     * than failing the whole history.
+     */
+    fun parseReleaseHistory(responseBody: String): List<ReleaseHistoryEntry> {
+        val root = runCatching { json.parseToJsonElement(responseBody).jsonArray }
+            .getOrElse { throw AppUpdateException("更新履歴の解析に失敗しました", it) }
+        return root.mapNotNull { element ->
+            val obj = element as? JsonObject ?: return@mapNotNull null
+            if (obj.boolean("draft") == true) return@mapNotNull null
+            val tagName = obj.string("tag_name") ?: return@mapNotNull null
+            val version = AppVersion.parse(tagName) ?: return@mapNotNull null
+            val htmlUrl = obj.string("html_url") ?: return@mapNotNull null
+            ReleaseHistoryEntry(
+                version = version,
+                tagName = tagName,
+                name = obj.string("name")?.takeIf { it.isNotBlank() } ?: tagName,
+                notes = obj.string("body").orEmpty(),
+                htmlUrl = htmlUrl,
+                publishedAt = obj.string("published_at"),
+                prerelease = obj.boolean("prerelease") == true,
+            )
+        }
     }
 
     private fun parseAsset(obj: JsonObject): ReleaseAsset? {

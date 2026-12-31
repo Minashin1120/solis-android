@@ -16,6 +16,9 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.Settings
+import androidx.compose.material.icons.filled.Tune
+import androidx.compose.material.icons.filled.Close
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Badge
 import androidx.compose.material3.BadgedBox
 import androidx.compose.material3.Button
@@ -26,6 +29,10 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.TextButton
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.width
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarDuration
 import androidx.compose.material3.SnackbarHost
@@ -51,6 +58,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
+import com.solis.sns.domain.algorithm.FeedPromptTuning
 import com.solis.sns.domain.algorithm.RankingWeights
 import com.solis.sns.domain.algorithm.effectiveScore
 import com.solis.sns.domain.algorithm.ScoredPost
@@ -94,6 +102,15 @@ fun HomeScreen(
     val coroutineScope = rememberCoroutineScope()
     val isRunningCycle by viewModel.isRunningCycle.collectAsState()
     val appUpdateState by viewModel.appUpdateState.collectAsState()
+    val isFeedPromptSending by viewModel.isFeedPromptSending.collectAsState()
+    val pendingFeedTuning by viewModel.pendingFeedTuning.collectAsState()
+    val isFeedBackfillRunning by viewModel.isFeedBackfillRunning.collectAsState()
+    var showFeedPromptDialog by rememberSaveable { mutableStateOf(false) }
+    var feedPromptInput by rememberSaveable { mutableStateOf("") }
+    val activeFeedTuning = remember(settings.feedTuningJson) {
+        FeedPromptTuning.decode(settings.feedTuningJson)
+            ?.takeIf { it.isActive(System.currentTimeMillis()) }
+    }
 
     // Saveable so returning from compose/reply restores the tab and scroll
     // position instead of resetting the timeline to the top.
@@ -137,7 +154,7 @@ fun HomeScreen(
                 scored.post.repostOfPostId !in hiddenNotInterestedIds)
     }
     val feedLoaded = feedCache.containsKey(selectedTab)
-    LaunchedEffect(posts, analysesByPostId, accountsById, activeWeights, topicAffinities, authorAffinities, notInterestedPosts, followingIds, owner, selectedTab) {
+    LaunchedEffect(posts, analysesByPostId, accountsById, activeWeights, topicAffinities, authorAffinities, notInterestedPosts, followingIds, owner, selectedTab, settings.feedTuningJson) {
         delay(80)
         val tab = selectedTab
         val result = withContext(Dispatchers.Default) {
@@ -157,7 +174,15 @@ fun HomeScreen(
                     followingIds = followingIds,
                     notInterestedPosts = notInterestedPosts.associate { it.postId to it.createdAt },
                     nowMs = System.currentTimeMillis(),
-                )
+                ).let { ranked ->
+                    // Prompt tuning is a timeline operation: it bends the
+                    // For You ranking only, after safety/mute exclusion.
+                    FeedPromptTuning.apply(
+                        ranked,
+                        FeedPromptTuning.decode(settings.feedTuningJson),
+                        System.currentTimeMillis(),
+                    )
+                }
                 1 -> engine.buildFollowingTimeline(
                     posts = posts,
                     analysesByPostId = analysesByPostId,
@@ -193,6 +218,16 @@ fun HomeScreen(
                                 Icon(Icons.Filled.AutoAwesome, contentDescription = "今すぐAIサイクル実行")
                             }
                         }
+                        IconButton(onClick = { showFeedPromptDialog = true }) {
+                            BadgedBox(
+                                badge = { if (activeFeedTuning != null) Badge() },
+                            ) {
+                                Icon(
+                                    Icons.Filled.Tune,
+                                    contentDescription = "プロンプトでおすすめを調整",
+                                )
+                            }
+                        }
                         IconButton(onClick = onSettingsClick) {
                             BadgedBox(
                                 badge = {
@@ -208,6 +243,34 @@ fun HomeScreen(
                         }
                     },
                 )
+                if (selectedTab == 0 && activeFeedTuning != null) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 16.dp, vertical = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(
+                            text = "調整中: " + activeFeedTuning.describeJa(
+                                System.currentTimeMillis(),
+                            ).joinToString(" / "),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.weight(1f),
+                            maxLines = 2,
+                        )
+                        if (isFeedBackfillRunning) {
+                            CircularProgressIndicator(
+                                modifier = Modifier.size(16.dp),
+                                strokeWidth = 2.dp,
+                            )
+                            Spacer(Modifier.width(8.dp))
+                        }
+                        IconButton(onClick = { viewModel.clearFeedTuning() }) {
+                            Icon(Icons.Filled.Close, contentDescription = "調整を解除")
+                        }
+                    }
+                }
                 TabRow(
                     selectedTabIndex = selectedTab,
                     indicator = { tabPositions -> SolisTabIndicator(tabPositions, selectedTab) },
@@ -332,5 +395,99 @@ fun HomeScreen(
                 item { Spacer(Modifier.height(80.dp)) }
             }
         }
+    if (showFeedPromptDialog) {
+        AlertDialog(
+            onDismissRequest = { if (!isFeedPromptSending) showFeedPromptDialog = false },
+            title = { Text("プロンプトでおすすめを調整") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        "見たい投稿の内容や頻度をそのまま書いてください。" +
+                            "例:「コーヒーの投稿をたまーに見せて」「猫だけ見せて」" +
+                            "「愚痴は減らして、テックを半分くらい。今日だけ」",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    if (activeFeedTuning != null) {
+                        Text(
+                            "現在の調整: " + activeFeedTuning.describeJa(
+                                System.currentTimeMillis(),
+                            ).joinToString(" / "),
+                            style = MaterialTheme.typography.bodySmall,
+                        )
+                    }
+                    OutlinedTextField(
+                        value = feedPromptInput,
+                        onValueChange = { feedPromptInput = it },
+                        placeholder = { Text("例: コーヒーの投稿をたまーに見せて") },
+                        modifier = Modifier.fillMaxWidth(),
+                        minLines = 2,
+                        enabled = !isFeedPromptSending,
+                    )
+                    if (settings.feedPromptModelConfigId.isNullOrBlank()) {
+                        Text(
+                            "使うモデルが未選択です。設定→アルゴリズム解析・統計で選んでください。",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.error,
+                        )
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        viewModel.submitFeedPrompt(feedPromptInput)
+                        showFeedPromptDialog = false
+                        feedPromptInput = ""
+                    },
+                    enabled = !isFeedPromptSending && feedPromptInput.isNotBlank(),
+                ) {
+                    Text(if (isFeedPromptSending) "解釈中..." else "送信")
+                }
+            },
+            dismissButton = {
+                TextButton(
+                    onClick = { showFeedPromptDialog = false },
+                    enabled = !isFeedPromptSending,
+                ) { Text("キャンセル") }
+            },
+        )
+    }
+
+    pendingFeedTuning?.let { pending ->
+        AlertDialog(
+            onDismissRequest = { viewModel.discardPendingFeedTuning() },
+            title = { Text("この調整を適用しますか？") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    if (pending.rules.isEmpty()) {
+                        Text("現在の調整を解除して通常のおすすめに戻します。")
+                    } else {
+                        pending.describeJa(System.currentTimeMillis()).forEach { line ->
+                            Text("・$line", style = MaterialTheme.typography.bodyMedium)
+                        }
+                        if (settings.feedBackfillEnabled) {
+                            Text(
+                                "条件に合う投稿が不足する場合は、過去に投稿されたように見える形で補充生成します（設定で変更可）。",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { viewModel.applyPendingFeedTuning() }) {
+                    Text("適用する")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { viewModel.discardPendingFeedTuning() }) {
+                    Text("やめる")
+                }
+            },
+        )
+    }
+
     }
 }

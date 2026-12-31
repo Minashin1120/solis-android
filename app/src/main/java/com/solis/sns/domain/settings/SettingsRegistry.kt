@@ -378,6 +378,37 @@ object SettingsRegistry {
             set = { s, v -> s.copy(selfImproveIntervalHours = v.coerceIn(1, 168)) },
         ))
 
+        add(bool(
+            key = "feedBackfillEnabled",
+            category = SettingCategory.ALGORITHM,
+            nameJa = "プロンプト調整の補充生成",
+            descriptionJa = "おすすめのプロンプト調整で条件に合う投稿が不足するとき、その場で生成して過去に投稿されたように見せる補充生成を行います。生成は通常の予算・安全チェック経路を通ります",
+            danger = SettingDanger.CONFIRM,
+            get = { it.feedBackfillEnabled },
+            set = { s, v -> s.copy(feedBackfillEnabled = v) },
+        ))
+        add(int(
+            key = "feedBackfillMaxPerAdjustment",
+            category = SettingCategory.ALGORITHM,
+            nameJa = "補充生成の最大件数（1回の調整あたり）",
+            descriptionJa = "プロンプト調整1回で補充生成する投稿の上限。増やすほどAPI消費が増えます",
+            danger = SettingDanger.CONFIRM,
+            range = 0..20,
+            suffixJa = "件",
+            get = { it.feedBackfillMaxPerAdjustment },
+            set = { s, v -> s.copy(feedBackfillMaxPerAdjustment = v.coerceIn(0, 20)) },
+        ))
+        add(int(
+            key = "feedBackfillLookbackHours",
+            category = SettingCategory.ALGORITHM,
+            nameJa = "補充生成の投稿日時の遡り範囲",
+            descriptionJa = "補充生成した投稿の日時を、現在から最大で何時間前までに散らすか",
+            range = 1..720,
+            suffixJa = "時間",
+            get = { it.feedBackfillLookbackHours },
+            set = { s, v -> s.copy(feedBackfillLookbackHours = v.coerceIn(1, 720)) },
+        ))
+
         add(int(
             key = "dailyApiCallLimit",
             category = SettingCategory.BUDGET,
@@ -783,6 +814,7 @@ object SettingsBlacklist {
         "lastSimulationEpochMs" to "内部実行状態（設定ではない）",
         "lastSelfImproveEpochMs" to "内部実行状態（設定ではない）",
         "appUpdateLastNotifiedVersion" to "更新通知の内部状態（設定ではない）",
+        "feedTuningJson" to "プロンプト調整の内部状態（操作はタイムライン側。設定アシスタントからは変更させない）",
     )
 
     /** Provider entity fields never shown to the assistant. */

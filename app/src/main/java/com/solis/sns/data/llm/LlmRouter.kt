@@ -88,6 +88,35 @@ class LlmRouter(
         modelConfigId: String,
         request: LlmRequest,
         settings: SolisSettings,
+    ): RoutedLlmResult = completeForSelectedModel(
+        modelConfigId = modelConfigId,
+        request = request,
+        settings = settings,
+        purpose = ApiPurpose.SETTINGS_CHAT,
+    )
+
+    /**
+     * Feed prompt-tuning call: same selected-model pipeline as the
+     * settings assistant (shared budget, 1-strike breaker), recorded
+     * under its own purpose. The tuning itself is a timeline operation,
+     * not a settings change; only the model choice lives in settings.
+     */
+    suspend fun completeForFeedPrompt(
+        modelConfigId: String,
+        request: LlmRequest,
+        settings: SolisSettings,
+    ): RoutedLlmResult = completeForSelectedModel(
+        modelConfigId = modelConfigId,
+        request = request,
+        settings = settings,
+        purpose = ApiPurpose.FEED_PROMPT_TUNING,
+    )
+
+    private suspend fun completeForSelectedModel(
+        modelConfigId: String,
+        request: LlmRequest,
+        settings: SolisSettings,
+        purpose: String,
     ): RoutedLlmResult {
         val model = llmConfigDao.getModelById(modelConfigId)
             ?: throw LlmCallException.NoAvailableModel("選択されたモデルが見つかりません")
@@ -107,10 +136,11 @@ class LlmRouter(
         }
         val target = ResolvedModelTarget(provider, model)
 
-        val separated = settings.settingsChatBudgetSeparated
+        val separated = purpose == ApiPurpose.SETTINGS_CHAT &&
+            settings.settingsChatBudgetSeparated
         return executeTextCall(
             target = target,
-            purpose = ApiPurpose.SETTINGS_CHAT,
+            purpose = purpose,
             request = request,
             settings = settings,
             isHumanTriggered = true,

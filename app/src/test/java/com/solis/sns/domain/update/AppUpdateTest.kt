@@ -91,6 +91,55 @@ class AppUpdateTest {
     }
 
     @Test
+    fun `release history parser keeps published entries and skips drafts`() {
+        val entries = GitHubReleaseParser.parseReleaseHistory(
+            """
+            [
+              {
+                "tag_name": "v1.2.3",
+                "name": "Solis v1.2.3",
+                "body": "new notes",
+                "html_url": "https://github.com/Minashin1120/solis-android/releases/tag/v1.2.3",
+                "published_at": "2027-01-02T00:00:00Z",
+                "draft": false,
+                "prerelease": false
+              },
+              {
+                "tag_name": "v1.2.4",
+                "name": "draft",
+                "body": "hidden",
+                "html_url": "https://github.com/Minashin1120/solis-android/releases/tag/v1.2.4",
+                "published_at": null,
+                "draft": true,
+                "prerelease": false
+              },
+              {
+                "tag_name": "v1.2.2",
+                "name": "Solis v1.2.2",
+                "body": "",
+                "html_url": "https://github.com/Minashin1120/solis-android/releases/tag/v1.2.2",
+                "published_at": "2027-01-01T00:00:00Z",
+                "draft": false,
+                "prerelease": false
+              },
+              { "tag_name": "not-a-version", "html_url": "https://github.com/x" }
+            ]
+            """.trimIndent(),
+        )
+
+        assertEquals(listOf("v1.2.3", "v1.2.2"), entries.map { it.tagName })
+        assertEquals("new notes", entries[0].notes)
+        assertEquals("", entries[1].notes)
+    }
+
+    @Test
+    fun `release history parser rejects non array response`() {
+        assertUpdateFails {
+            GitHubReleaseParser.parseReleaseHistory("""{"tag_name":"v1.2.3"}""")
+        }
+    }
+
+    @Test
     fun `sha256 sums parser handles sha256sum output`() {
         val hash = "a".repeat(64)
         val other = "b".repeat(64)

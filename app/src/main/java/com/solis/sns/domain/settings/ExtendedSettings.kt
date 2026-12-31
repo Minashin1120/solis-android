@@ -66,6 +66,7 @@ sealed class ExtendedApply {
     data class McpKeyWriteRateLimit(val keyId: String) : ExtendedApply()
     data class McpKeyDailyPostLimit(val keyId: String) : ExtendedApply()
     object SettingsChatModel : ExtendedApply()
+    object FeedPromptModel : ExtendedApply()
 }
 
 /** One dynamic setting: a synthesized descriptor plus how to apply it. */
@@ -220,6 +221,23 @@ object ExtendedSettings {
             ),
             currentValue = SettingValue.EnumVal(settings.settingsChatModelConfigId ?: "NONE"),
             apply = ExtendedApply.SettingsChatModel,
+        )
+
+        // --- Feed prompt-tuning model (timeline operation, model chosen in settings) ---
+        result += ExtendedSettingDescriptor(
+            descriptor = descriptor(
+                key = "feedPromptModelConfigId",
+                category = SettingCategory.ALGORITHM,
+                nameJa = "プロンプト調整で使うモデル",
+                descriptionJa = "おすすめタイムラインのプロンプト調整の指示を解釈するテキストモデル。NONEで未選択。調整自体はタイムライン側の操作で、設定アシスタントとは別系統",
+                type = SettingType.ENUM,
+                danger = SettingDanger.CONFIRM,
+                currentValue = SettingValue.EnumVal(settings.feedPromptModelConfigId ?: "NONE"),
+                options = listOf(SettingOption("NONE", "未選択")) +
+                    chatModels.map { SettingOption(it.id, modelLabel(it, providerById)) },
+            ),
+            currentValue = SettingValue.EnumVal(settings.feedPromptModelConfigId ?: "NONE"),
+            apply = ExtendedApply.FeedPromptModel,
         )
 
         // --- Per-role model assignments (all 8 roles) ---

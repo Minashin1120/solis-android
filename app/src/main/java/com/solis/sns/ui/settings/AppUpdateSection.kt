@@ -8,17 +8,22 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -32,6 +37,7 @@ import androidx.compose.ui.unit.dp
 import com.solis.sns.core.update.AppUpdateInstaller
 import com.solis.sns.data.update.GitHubAppUpdateClient
 import com.solis.sns.domain.update.AppRelease
+import com.solis.sns.domain.update.AppVersion
 import com.solis.sns.ui.SolisViewModel
 import java.text.DateFormat
 import java.util.Date
@@ -45,6 +51,7 @@ fun AppUpdateSection(viewModel: SolisViewModel) {
     val context = LocalContext.current
     val state by viewModel.appUpdateState.collectAsState()
     var showPermissionDialog by remember { mutableStateOf(false) }
+    var showReleaseHistory by remember { mutableStateOf(false) }
 
     Column(
         modifier = Modifier
@@ -63,6 +70,13 @@ fun AppUpdateSection(viewModel: SolisViewModel) {
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
+
+        OutlinedButton(
+            onClick = { showReleaseHistory = true },
+            modifier = Modifier.fillMaxWidth(),
+        ) {
+            Text("更新履歴")
+        }
 
         when (val currentState = state) {
             AppUpdateUiState.Idle -> {
@@ -208,6 +222,122 @@ fun AppUpdateSection(viewModel: SolisViewModel) {
     if (showPermissionDialog) {
         InstallPermissionDialog(onDismiss = { showPermissionDialog = false })
     }
+    if (showReleaseHistory) {
+        ReleaseHistoryDialog(
+            viewModel = viewModel,
+            onDismiss = { showReleaseHistory = false },
+        )
+    }
+}
+
+/**
+ * Release history from GitHub Releases: past versions with their release
+ * notes, newest first. Loading and failure (e.g. offline) states offer a
+ * retry instead of an empty list.
+ */
+@Composable
+private fun ReleaseHistoryDialog(viewModel: SolisViewModel, onDismiss: () -> Unit) {
+    val historyState by viewModel.releaseHistoryState.collectAsState()
+    LaunchedEffect(Unit) { viewModel.loadReleaseHistory() }
+    val currentVersion = AppVersion.parse(viewModel.currentVersionName)
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("更新履歴") },
+        text = {
+            Column(
+                modifier = Modifier
+                    .heightIn(max = 480.dp)
+                    .verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                when (val current = historyState) {
+                    ReleaseHistoryUiState.Idle, ReleaseHistoryUiState.Loading -> {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            CircularProgressIndicator()
+                            Spacer(Modifier.width(12.dp))
+                            Text("GitHub Releasesから取得しています…")
+                        }
+                    }
+
+                    is ReleaseHistoryUiState.Failed -> {
+                        Text(
+                            text = "更新履歴を取得できませんでした。通信状態を確認して再試行してください。",
+                            style = MaterialTheme.typography.bodyMedium,
+                        )
+                        Text(
+                            text = current.message,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.error,
+                        )
+                        OutlinedButton(
+                            onClick = { viewModel.loadReleaseHistory(force = true) },
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            Text("再試行")
+                        }
+                    }
+
+                    is ReleaseHistoryUiState.Loaded -> {
+                        if (current.entries.isEmpty()) {
+                            Text(
+                                text = "表示できる更新履歴がありません。",
+                                style = MaterialTheme.typography.bodyMedium,
+                            )
+                        }
+                        current.entries.forEach { entry ->
+                            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                val isCurrent = currentVersion != null &&
+                                    entry.version == currentVersion
+                                Text(
+                                    text = entry.tagName +
+                                        if (isCurrent) "（現在のバージョン）" else "",
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    fontWeight = FontWeight.Bold,
+                                )
+                                val publishedDate = entry.publishedAt?.take(10)
+                                if (!publishedDate.isNullOrBlank()) {
+                                    Text(
+                                        text = "公開日: $publishedDate",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    )
+                                }
+                                val notes = entry.notes.trim()
+                                Text(
+                                    text = if (notes.isEmpty()) {
+                                        "更新内容は記載されていません。"
+                                    } else {
+                                        notes.take(MAX_RELEASE_NOTES_CHARS)
+                                    },
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                                if (notes.length > MAX_RELEASE_NOTES_CHARS) {
+                                    Text(
+                                        text = "（リリースノートは一部のみ表示しています）",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    )
+                                }
+                            }
+                            HorizontalDivider()
+                        }
+                        TextButton(
+                            onClick = { viewModel.loadReleaseHistory(force = true) },
+                        ) {
+                            Text("再読み込み")
+                        }
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = onDismiss) {
+                Text("閉じる")
+            }
+        },
+    )
 }
 
 /** Explains the unknown-app install permission and opens Android settings. */
@@ -258,8 +388,19 @@ internal fun ReleaseSummary(release: AppRelease) {
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
         }
+        Text(
+            text = "更新内容",
+            style = MaterialTheme.typography.bodyMedium,
+            fontWeight = FontWeight.Medium,
+        )
         val notes = release.notes.trim()
-        if (notes.isNotEmpty()) {
+        if (notes.isEmpty()) {
+            Text(
+                text = "更新内容は記載されていません。",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        } else {
             Text(
                 text = notes.take(MAX_RELEASE_NOTES_CHARS),
                 style = MaterialTheme.typography.bodySmall,

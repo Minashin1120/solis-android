@@ -36,6 +36,8 @@ import com.solis.sns.data.local.prefs.SolisSettings
 import com.solis.sns.domain.algorithm.InteractionEventType
 import com.solis.sns.domain.algorithm.InteractionSnapshot
 import com.solis.sns.domain.algorithm.ScoredPost
+import com.solis.sns.domain.algorithm.FeedPromptTuning
+import com.solis.sns.domain.algorithm.FeedTuningState
 import com.solis.sns.data.llm.LlmImageInput
 import com.solis.sns.domain.safety.OutputSafetyFilter
 import com.solis.sns.domain.safety.SafetyBlockHistory
@@ -70,6 +72,7 @@ import com.solis.sns.domain.update.AppUpdateAutoCheckGate
 import com.solis.sns.domain.update.AppUpdateDialogPolicy
 import com.solis.sns.domain.update.AppVersion
 import com.solis.sns.ui.settings.AppUpdateUiState
+import com.solis.sns.ui.settings.ReleaseHistoryUiState
 import com.solis.sns.mcp.IssuedMcpToken
 import com.solis.sns.mcp.McpForegroundService
 import com.solis.sns.mcp.McpNetworkStatus
@@ -236,6 +239,12 @@ class SolisViewModel(
 
     private var appUpdateJob: Job? = null
 
+    private val _releaseHistoryState =
+        MutableStateFlow<ReleaseHistoryUiState>(ReleaseHistoryUiState.Idle)
+    val releaseHistoryState: StateFlow<ReleaseHistoryUiState> = _releaseHistoryState.asStateFlow()
+
+    private var releaseHistoryJob: Job? = null
+
     private val _statusMessage = MutableStateFlow<String?>(null)
     val statusMessage: StateFlow<String?> = _statusMessage.asStateFlow()
 
@@ -325,6 +334,190 @@ class SolisViewModel(
 
     fun selectSettingsChatModel(modelConfigId: String?) {
         updateSettings { it.copy(settingsChatModelConfigId = modelConfigId) }
+    }
+
+    // --- Feed prompt tuning (timeline operation, not settings) ---
+
+    private val _isFeedPromptSending = MutableStateFlow(false)
+    val isFeedPromptSending: StateFlow<Boolean> = _isFeedPromptSending.asStateFlow()
+
+    /** Interpreted tuning awaiting the owner's confirm/cancel. */
+    private val _pendingFeedTuning = MutableStateFlow<FeedTuningState?>(null)
+    val pendingFeedTuning: StateFlow<FeedTuningState?> = _pendingFeedTuning.asStateFlow()
+
+    private val _isFeedBackfillRunning = MutableStateFlow(false)
+    val isFeedBackfillRunning: StateFlow<Boolean> = _isFeedBackfillRunning.asStateFlow()
+
+    fun selectFeedPromptModel(modelConfigId: String?) {
+        updateSettings { it.copy(feedPromptModelConfigId = modelConfigId) }
+    }
+
+    /**
+     * Sends the owner's instruction to the model chosen in settings and
+     * holds the interpreted rules as a pending proposal. Nothing changes
+     * until [applyPendingFeedTuning]; the model sees only the instruction
+     * and the current tuning summary, never posts or settings.
+     */
+    fun submitFeedPrompt(rawText: String) {
+        val text = rawText.trim()
+        if (text.isEmpty() || !_isFeedPromptSending.compareAndSet(expect = false, update = true)) {
+            return
+        }
+        viewModelScope.launch(Dispatchers.IO) {
+            try {
+                if (SettingsInputSanitizer.containsLikelySecret(text)) {
+                    showMessage("APIキーらしき文字列が含まれているため送信しませんでした")
+                    return@launch
+                }
+                val current = container.preferences.current()
+                val modelConfigId = current.feedPromptModelConfigId
+                if (modelConfigId.isNullOrBlank()) {
+                    showMessage("プロンプト調整で使うモデルが未選択です（設定→アルゴリズム）")
+                    return@launch
+                }
+                val active = FeedPromptTuning.decode(current.feedTuningJson)
+                    ?.takeIf { it.isActive(container.clock.nowMs()) }
+                val result = container.llmRouter.completeForFeedPrompt(
+                    modelConfigId = modelConfigId,
+                    request = LlmRequest(
+                        messages = listOf(
+                            LlmMessage(role = "system", text = FeedPromptTuning.systemPrompt()),
+                            LlmMessage(
+                                role = "user",
+                                text = FeedPromptTuning.userPrompt(text, active),
+                            ),
+                        ),
+                        maxTokens = 1200,
+                        temperature = 0.2,
+                        expectJson = true,
+                        fastTask = true,
+                    ),
+                    settings = current,
+                )
+                val parsed = FeedPromptTuning.parseReply(
+                    text = result.response.text,
+                    sourcePrompt = text,
+                    nowMs = container.clock.nowMs(),
+                )
+                if (parsed == null) {
+                    showMessage("調整内容を解釈できませんでした。言い方を変えて試してください")
+                } else {
+                    _pendingFeedTuning.value = parsed
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                showMessage("プロンプト調整に失敗しました: ${e.message ?: e.javaClass.simpleName}")
+            } finally {
+                _isFeedPromptSending.value = false
+            }
+        }
+    }
+
+    fun applyPendingFeedTuning() {
+        val pending = _pendingFeedTuning.value ?: return
+        _pendingFeedTuning.value = null
+        updateSettings {
+            it.copy(
+                feedTuningJson = if (pending.rules.isEmpty()) {
+                    ""
+                } else {
+                    FeedPromptTuning.encode(pending)
+                },
+            )
+        }
+        if (pending.rules.isNotEmpty()) {
+            showMessage("おすすめの調整を適用しました")
+            maybeBackfillFeedPosts(pending)
+        } else {
+            showMessage("おすすめの調整を解除しました")
+        }
+    }
+
+    fun discardPendingFeedTuning() {
+        _pendingFeedTuning.value = null
+    }
+
+    fun clearFeedTuning() {
+        updateSettings { it.copy(feedTuningJson = "") }
+        showMessage("おすすめの調整を解除しました")
+    }
+
+    /**
+     * When the tuning matches too few existing posts, generate fresh ones
+     * on the missing topics and stamp them in the past (within the
+     * configured lookback) so the timeline reads as if they had been
+     * there. Normal budget/safety pipeline; debug mode shows the marker
+     * in the model label. Controlled from settings (on/off, count, range).
+     */
+    private fun maybeBackfillFeedPosts(state: FeedTuningState) {
+        viewModelScope.launch(Dispatchers.IO) {
+            val current = container.preferences.current()
+            if (!current.feedBackfillEnabled || current.feedBackfillMaxPerAdjustment <= 0) {
+                return@launch
+            }
+            if (!_isFeedBackfillRunning.compareAndSet(expect = false, update = true)) {
+                return@launch
+            }
+            try {
+                val nowMs = container.clock.nowMs()
+                val allPosts = posts.value
+                val analysesById = analyses.value.associateBy { it.postId }
+                val accountsById = accounts.value.associateBy { it.id }
+                val missing = FeedPromptTuning.shortage(
+                    posts = allPosts,
+                    analysesByPostId = analysesById,
+                    accountsById = accountsById,
+                    topicsOf = { post ->
+                        container.feedRankingEngine.parseTopics(
+                            analysesById[post.id]?.topicsJson,
+                        )
+                    },
+                    state = state,
+                    nowMs = nowMs,
+                )
+                if (missing.isEmpty()) return@launch
+                val authors = accounts.value
+                    .filter { !it.isHumanOwner && !it.isExternalAgent && !it.isMuted && !it.isBlocked }
+                    .shuffled()
+                if (authors.isEmpty()) return@launch
+                val surrounding = allPosts
+                    .filter { !it.isHiddenBySafety && it.replyToPostId == null }
+                    .sortedByDescending { it.createdAt }
+                    .take(20)
+                val lookbackMs = current.feedBackfillLookbackHours * 3_600_000L
+                var generated = 0
+                var authorIndex = 0
+                while (generated < current.feedBackfillMaxPerAdjustment) {
+                    val rule = missing[generated % missing.size]
+                    val author = authors[authorIndex % authors.size]
+                    authorIndex++
+                    val backdateMs = if (lookbackMs <= 900_000L) {
+                        lookbackMs
+                    } else {
+                        900_000L + kotlin.random.Random.nextLong(lookbackMs - 900_000L)
+                    }
+                    val post = runCatching {
+                        container.aiContentGenerator.generateOriginalPost(
+                            author = author,
+                            surroundingPosts = surrounding,
+                            topTrends = emptyList(),
+                            deferredSearchKeyword = null,
+                            settings = current,
+                            topicHint = FeedPromptTuning.backfillTopicHint(rule),
+                            createdAtOverrideMs = nowMs - backdateMs,
+                        )
+                    }.getOrNull()
+                    if (post == null) break
+                    generated++
+                }
+                if (generated > 0) {
+                    showMessage("条件に合う投稿を${generated}件補充しました")
+                }
+            } finally {
+                _isFeedBackfillRunning.value = false
+            }
+        }
     }
 
     fun clearSettingsChatHistory() {
@@ -455,6 +648,12 @@ class SolisViewModel(
                     val id = (change.newValue as SettingValue.EnumVal).value
                     container.preferences.update {
                         it.copy(settingsChatModelConfigId = if (id == "NONE") null else id)
+                    }
+                }
+                is ExtendedApply.FeedPromptModel -> {
+                    val id = (change.newValue as SettingValue.EnumVal).value
+                    container.preferences.update {
+                        it.copy(feedPromptModelConfigId = if (id == "NONE") null else id)
                     }
                 }
                 is ExtendedApply.ProviderEnabled -> db.llmConfigDao().getProviderById(apply.providerId)
@@ -1861,6 +2060,26 @@ class SolisViewModel(
         }
         appUpdateDialogSession = true
         _appUpdateDialogVisible.value = true
+    }
+
+    /** Loads the GitHub Releases history for the settings update section. */
+    fun loadReleaseHistory(force: Boolean = false) {
+        if (releaseHistoryJob?.isActive == true) return
+        if (!force && _releaseHistoryState.value is ReleaseHistoryUiState.Loaded) return
+        _releaseHistoryState.value = ReleaseHistoryUiState.Loading
+        releaseHistoryJob = viewModelScope.launch(Dispatchers.IO) {
+            try {
+                val entries = container.appUpdateClient.fetchReleaseHistory()
+                _releaseHistoryState.value = ReleaseHistoryUiState.Loaded(entries)
+            } catch (error: CancellationException) {
+                _releaseHistoryState.value = ReleaseHistoryUiState.Idle
+                throw error
+            } catch (error: Exception) {
+                _releaseHistoryState.value = ReleaseHistoryUiState.Failed(
+                    error.message ?: "更新履歴の取得に失敗しました",
+                )
+            }
+        }
     }
 
     fun dismissAppUpdateDialog() {

@@ -133,6 +133,7 @@ object ApiUsageAnalytics {
         "IMAGE_GENERATION" -> "画像生成"
         "SAFETY_MODERATION" -> "安全モデレーション"
         "SETTINGS_CHAT" -> "設定アシスタント"
+        "FEED_PROMPT_TUNING" -> "プロンプト調整"
         "PRE_PUBLISH_SAFETY_BLOCK" -> "公開前安全ブロック"
         "PRE_PUBLISH_QUALITY_BLOCK" -> "公開前品質ブロック"
         "PRE_PUBLISH_TOPIC_SATURATION_BLOCK" -> "公開前トピック飽和ブロック"

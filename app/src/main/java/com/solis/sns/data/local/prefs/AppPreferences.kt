@@ -68,6 +68,14 @@ data class SolisSettings(
     val settingsChatBudgetSeparated: Boolean = false,
     val settingsChatDailyCallLimit: Int = DEFAULT_SETTINGS_CHAT_DAILY_CALL_LIMIT, // finite limit (only used when separated)
     val settingsChatModelConfigId: String? = null,
+    /** Model that interprets timeline prompt tuning; chosen in settings. */
+    val feedPromptModelConfigId: String? = null,
+    /** Active prompt-derived feed tuning (FeedTuningState JSON); user operation state. */
+    val feedTuningJson: String = "",
+    /** Generate backdated posts when a tuning matches too few existing posts. */
+    val feedBackfillEnabled: Boolean = true,
+    val feedBackfillMaxPerAdjustment: Int = 5,
+    val feedBackfillLookbackHours: Int = 72,
     val appUpdateAutoCheckEnabled: Boolean = true,
     /** Last version announced by the automatic-check update dialog; the same version is not announced again. */
     val appUpdateLastNotifiedVersion: String = "",
@@ -157,6 +165,11 @@ class AppPreferences(
                 if (raw <= 0) SolisSettings.DEFAULT_SETTINGS_CHAT_DAILY_CALL_LIMIT else raw.coerceIn(1, 1000)
             },
             settingsChatModelConfigId = prefs[KEY_SETTINGS_CHAT_MODEL_ID],
+            feedPromptModelConfigId = prefs[KEY_FEED_PROMPT_MODEL_ID],
+            feedTuningJson = prefs[KEY_FEED_TUNING_JSON] ?: "",
+            feedBackfillEnabled = prefs[KEY_FEED_BACKFILL_ENABLED] ?: true,
+            feedBackfillMaxPerAdjustment = (prefs[KEY_FEED_BACKFILL_MAX] ?: 5).coerceIn(0, 20),
+            feedBackfillLookbackHours = (prefs[KEY_FEED_BACKFILL_LOOKBACK] ?: 72).coerceIn(1, 720),
             appUpdateAutoCheckEnabled = prefs[KEY_APP_UPDATE_AUTO_CHECK] ?: true,
             appUpdateLastNotifiedVersion = prefs[KEY_APP_UPDATE_LAST_NOTIFIED_VERSION] ?: "",
             llmEffortGlobal = effortPref(prefs[KEY_LLM_EFFORT_GLOBAL]),
@@ -218,6 +231,16 @@ class AppPreferences(
             } else {
                 prefs[KEY_SETTINGS_CHAT_MODEL_ID] = settingsChatModelId
             }
+            val feedPromptModelId = updated.feedPromptModelConfigId
+            if (feedPromptModelId == null) {
+                prefs.remove(KEY_FEED_PROMPT_MODEL_ID)
+            } else {
+                prefs[KEY_FEED_PROMPT_MODEL_ID] = feedPromptModelId
+            }
+            prefs[KEY_FEED_TUNING_JSON] = updated.feedTuningJson
+            prefs[KEY_FEED_BACKFILL_ENABLED] = updated.feedBackfillEnabled
+            prefs[KEY_FEED_BACKFILL_MAX] = updated.feedBackfillMaxPerAdjustment
+            prefs[KEY_FEED_BACKFILL_LOOKBACK] = updated.feedBackfillLookbackHours
             prefs[KEY_APP_UPDATE_AUTO_CHECK] = updated.appUpdateAutoCheckEnabled
             prefs[KEY_APP_UPDATE_LAST_NOTIFIED_VERSION] = updated.appUpdateLastNotifiedVersion
             prefs[KEY_LLM_EFFORT_GLOBAL] = updated.llmEffortGlobal.name
@@ -297,6 +320,11 @@ class AppPreferences(
         private val KEY_SETTINGS_CHAT_BUDGET_SEPARATED = booleanPreferencesKey("settings_chat_budget_separated")
         private val KEY_SETTINGS_CHAT_DAILY_LIMIT = intPreferencesKey("settings_chat_daily_call_limit")
         private val KEY_SETTINGS_CHAT_MODEL_ID = stringPreferencesKey("settings_chat_model_config_id")
+        private val KEY_FEED_PROMPT_MODEL_ID = stringPreferencesKey("feed_prompt_model_config_id")
+        private val KEY_FEED_TUNING_JSON = stringPreferencesKey("feed_tuning_json")
+        private val KEY_FEED_BACKFILL_ENABLED = booleanPreferencesKey("feed_backfill_enabled")
+        private val KEY_FEED_BACKFILL_MAX = intPreferencesKey("feed_backfill_max")
+        private val KEY_FEED_BACKFILL_LOOKBACK = intPreferencesKey("feed_backfill_lookback_hours")
         private val KEY_APP_UPDATE_AUTO_CHECK = booleanPreferencesKey("app_update_auto_check")
         private val KEY_APP_UPDATE_LAST_NOTIFIED_VERSION = stringPreferencesKey("app_update_last_notified_version")
         private val KEY_DEVICE_INSTANCE_ID_ENC = stringPreferencesKey("device_instance_id_enc")

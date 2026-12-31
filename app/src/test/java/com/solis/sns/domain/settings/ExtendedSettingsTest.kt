@@ -228,7 +228,7 @@ class ExtendedSettingsTest {
     fun `every SolisSettings field is covered or blacklisted`() {
         val covered = SettingsRegistry.descriptors.map { it.fieldName }.toSet() +
             // Covered by the extended settings-chat model descriptor.
-            setOf("settingsChatModelConfigId")
+            setOf("settingsChatModelConfigId", "feedPromptModelConfigId")
         val fields = SolisSettings::class.java.declaredFields
             .filter { !it.isSynthetic && !Modifier.isStatic(it.modifiers) }
             .map { it.name }

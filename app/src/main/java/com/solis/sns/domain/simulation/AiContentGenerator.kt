@@ -113,6 +113,14 @@ class AiContentGenerator(
         topTrends: List<String>,
         deferredSearchKeyword: String?,
         settings: SolisSettings,
+        /**
+         * Backfill generation for prompt tuning: steer the post onto this
+         * topic and stamp it at [createdAtOverrideMs] so it reads as if it
+         * had been posted then. Safety/budget pipeline is unchanged; the
+         * model label carries a marker so debug mode can tell.
+         */
+        topicHint: String? = null,
+        createdAtOverrideMs: Long? = null,
     ): PostEntity? {
         // Safety-hidden bodies must never enter generation context.
         val budget = GenerationContext.budgetFor(settings.dailyApiCallLimit)
@@ -219,6 +227,9 @@ class AiContentGenerator(
             if (!deferredSearchKeyword.isNullOrBlank()) {
                 appendLine("\n最近ちょっと気になっているキーワード（無理のない範囲で触れてもよい）: $deferredSearchKeyword")
             }
+            if (!topicHint.isNullOrBlank()) {
+                appendLine("\n今回は「$topicHint」に関する投稿にしてください。あなたの言葉で自然に。")
+            }
             appendLine("\n上記は雰囲気の参考です。直近投稿の言い回しや定型句を繰り返さず、話題を無理に自分の趣味へ逸らさず、あなたらしい自然な日本語のSNS投稿を1件作成してください。")
         }
 
@@ -249,7 +260,7 @@ class AiContentGenerator(
                         analysisStatus = AnalysisStatus.SKIPPED_SAFETY,
                         isHiddenBySafety = true,
                         generatedByModelLabel = generation.modelLabel,
-                        createdAt = clock.nowMs(),
+                        createdAt = createdAtOverrideMs ?: clock.nowMs(),
                     ),
                     author = author,
                     flagged = generation,
@@ -277,8 +288,12 @@ class AiContentGenerator(
             imageUrisJson = if (imageUri != null) json.encodeToString(listOf(imageUri)) else "[]",
             isAiGeneratedImage = isAiImg,
             analysisStatus = AnalysisStatus.PENDING,
-            generatedByModelLabel = modelLabel,
-            createdAt = clock.nowMs(),
+            generatedByModelLabel = if (createdAtOverrideMs != null) {
+                "$modelLabel ·補充生成"
+            } else {
+                modelLabel
+            },
+            createdAt = createdAtOverrideMs ?: clock.nowMs(),
         )
         postDao.upsert(post)
         mentionService?.recordMentions(post, author, settings.snsOsNotificationsEnabled)

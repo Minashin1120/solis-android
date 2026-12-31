@@ -1,0 +1,200 @@
+package com.solis.sns.domain.algorithm
+
+import com.solis.sns.data.local.entity.AccountEntity
+import com.solis.sns.data.local.entity.PostEntity
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+class FeedPromptTuningTest {
+
+    private val now = 10_000_000_000L
+
+    private fun account(id: String) = AccountEntity(
+        id = id,
+        handle = id,
+        displayName = id,
+        bio = "",
+        isHumanOwner = false,
+        archetypeCategory = "GENERAL",
+        createdAt = 1_000L,
+    )
+
+    private fun scored(id: String, content: String, score: Double, authorId: String = "a1") =
+        ScoredPost(
+            post = PostEntity(
+                id = id,
+                authorId = authorId,
+                content = content,
+                createdAt = now - 3_600_000L,
+            ),
+            analysis = null,
+            author = account(authorId),
+            score = score,
+        )
+
+    @Test
+    fun `parseReply clamps values and drops invalid categories`() {
+        val state = FeedPromptTuning.parseReply(
+            text = """前置き {"summaryJa":"コーヒーをたまに","durationHours":99999,
+                "rules":[{"keywords":["コーヒー","カフェ"],"categories":["食事","存在しない"],
+                "mode":"BOOST","strength":5.0,"targetSharePercent":500}]} 後置き""",
+            sourcePrompt = "コーヒーの投稿をたまーに見せて",
+            nowMs = now,
+        )
+        assertNotNull(state)
+        val rule = state!!.rules.single()
+        assertEquals(listOf("食事"), rule.categories)
+        assertEquals(1.0, rule.strength, 0.0)
+        assertEquals(100, rule.targetSharePercent)
+        assertEquals(now + 720 * 3_600_000L, state.expiresAtMs)
+    }
+
+    @Test
+    fun `parseReply clearAll and garbage`() {
+        val cleared = FeedPromptTuning.parseReply(
+            """{"clearAll":true,"rules":[]}""", "元に戻して", now,
+        )
+        assertNotNull(cleared)
+        assertTrue(cleared!!.rules.isEmpty())
+        assertNull(FeedPromptTuning.parseReply("JSONではない", "x", now))
+        assertNull(
+            FeedPromptTuning.parseReply(
+                """{"rules":[{"keywords":[],"mode":"BOOST"}]}""", "x", now,
+            ),
+        )
+    }
+
+    @Test
+    fun `only mode keeps matching posts only`() {
+        val ranked = listOf(
+            scored("1", "猫がかわいい", 3.0),
+            scored("2", "コーヒーうまい", 2.0),
+            scored("3", "うちの猫", 1.0),
+        )
+        val state = FeedTuningState(
+            rules = listOf(
+                FeedTuningRule(keywords = listOf("猫"), mode = FeedTuningMode.ONLY),
+            ),
+            updatedAtMs = now,
+        )
+        val result = FeedPromptTuning.apply(ranked, state, now)
+        assertEquals(listOf("1", "3"), result.map { it.post.id })
+    }
+
+    @Test
+    fun `exclude and suppress bend ranking`() {
+        val ranked = listOf(
+            scored("1", "愚痴ばかり", 3.0),
+            scored("2", "今日はいい天気", 2.0),
+        )
+        val exclude = FeedTuningState(
+            rules = listOf(
+                FeedTuningRule(keywords = listOf("愚痴"), mode = FeedTuningMode.EXCLUDE),
+            ),
+            updatedAtMs = now,
+        )
+        assertEquals(
+            listOf("2"),
+            FeedPromptTuning.apply(ranked, exclude, now).map { it.post.id },
+        )
+        val suppress = FeedTuningState(
+            rules = listOf(
+                FeedTuningRule(
+                    keywords = listOf("愚痴"),
+                    mode = FeedTuningMode.SUPPRESS,
+                    strength = 1.0,
+                ),
+            ),
+            updatedAtMs = now,
+        )
+        assertEquals(
+            "2",
+            FeedPromptTuning.apply(ranked, suppress, now).first().post.id,
+        )
+    }
+
+    @Test
+    fun `target share interleaves matching posts at roughly the requested frequency`() {
+        val ranked = (1..50).map { i ->
+            if (i % 2 == 0) {
+                scored("c$i", "コーヒー $i", 100.0 - i)
+            } else {
+                scored("o$i", "日常 $i", 100.0 - i)
+            }
+        }
+        val state = FeedTuningState(
+            rules = listOf(
+                FeedTuningRule(
+                    keywords = listOf("コーヒー"),
+                    mode = FeedTuningMode.BOOST,
+                    targetSharePercent = 10,
+                ),
+            ),
+            updatedAtMs = now,
+        )
+        val result = FeedPromptTuning.apply(ranked, state, now)
+        val head = result.take(50)
+        val coffeeInHead = head.count { it.post.content.contains("コーヒー") }
+        assertEquals(5, coffeeInHead)
+        // Evenly spaced, not clustered at the top.
+        val positions = head.mapIndexedNotNull { index, scored ->
+            index.takeIf { scored.post.content.contains("コーヒー") }
+        }
+        assertTrue(positions.first() >= 5)
+    }
+
+    @Test
+    fun `expired tuning does not apply`() {
+        val ranked = listOf(scored("1", "猫", 1.0), scored("2", "犬", 0.5))
+        val state = FeedTuningState(
+            rules = listOf(
+                FeedTuningRule(keywords = listOf("猫"), mode = FeedTuningMode.ONLY),
+            ),
+            updatedAtMs = now - 10_000L,
+            expiresAtMs = now - 1L,
+        )
+        assertEquals(2, FeedPromptTuning.apply(ranked, state, now).size)
+    }
+
+    @Test
+    fun `shortage detects only-rule with too few matches`() {
+        val posts = listOf(
+            PostEntity(id = "1", authorId = "a1", content = "コーヒー", createdAt = now),
+            PostEntity(id = "2", authorId = "a1", content = "日常", createdAt = now),
+        )
+        val state = FeedTuningState(
+            rules = listOf(
+                FeedTuningRule(keywords = listOf("コーヒー"), mode = FeedTuningMode.ONLY),
+            ),
+            updatedAtMs = now,
+        )
+        val missing = FeedPromptTuning.shortage(
+            posts = posts,
+            analysesByPostId = emptyMap(),
+            accountsById = mapOf("a1" to account("a1")),
+            topicsOf = { emptyList() },
+            state = state,
+            nowMs = now,
+        )
+        assertEquals(1, missing.size)
+        assertEquals("コーヒー", FeedPromptTuning.backfillTopicHint(missing.single()))
+    }
+
+    @Test
+    fun `state encode decode round trip`() {
+        val state = FeedTuningState(
+            summaryJa = "猫だけ",
+            sourcePrompt = "猫だけ見せて",
+            rules = listOf(
+                FeedTuningRule(keywords = listOf("猫"), mode = FeedTuningMode.ONLY),
+            ),
+            updatedAtMs = now,
+        )
+        assertEquals(state, FeedPromptTuning.decode(FeedPromptTuning.encode(state)))
+        assertNull(FeedPromptTuning.decode(""))
+        assertNull(FeedPromptTuning.decode("壊れたJSON"))
+    }
+}

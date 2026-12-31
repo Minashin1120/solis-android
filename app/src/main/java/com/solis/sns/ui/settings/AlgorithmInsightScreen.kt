@@ -2,6 +2,7 @@ package com.solis.sns.ui.settings
 
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -17,6 +18,8 @@ import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -29,10 +32,14 @@ import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
+import com.solis.sns.data.local.entity.ModelCapability
+import com.solis.sns.domain.algorithm.FeedPromptTuning
 import com.solis.sns.domain.algorithm.PersonalizationProfile
 import com.solis.sns.domain.algorithm.RankingWeights
 import com.solis.sns.domain.safety.SafetyBlockHistory
@@ -53,6 +60,27 @@ fun AlgorithmInsightScreen(
     val notInterested by viewModel.notInterestedPosts.collectAsState()
     val usageLogs by viewModel.apiUsageLogs.collectAsState()
     val safetyFlags by viewModel.safetyFlags.collectAsState()
+    val settings by viewModel.settings.collectAsState()
+    val providers by viewModel.providers.collectAsState()
+    val models by viewModel.models.collectAsState()
+    var feedModelMenuExpanded by remember { mutableStateOf(false) }
+    val providerById = remember(providers) { providers.associateBy { it.id } }
+    val feedPromptModels = remember(models, providers) {
+        val activeProviderIds = providers
+            .filter { it.isEnabled && it.circuitBrokenReason == null && it.encryptedApiKey.isNotBlank() }
+            .map { it.id }
+            .toSet()
+        models.filter {
+            it.providerId in activeProviderIds && it.isEnabled &&
+                it.modelCapability == ModelCapability.TEXT_VISION
+        }
+    }
+    val selectedFeedPromptModel =
+        feedPromptModels.firstOrNull { it.id == settings.feedPromptModelConfigId }
+    val activeFeedTuning = remember(settings.feedTuningJson) {
+        FeedPromptTuning.decode(settings.feedTuningJson)
+            ?.takeIf { it.isActive(System.currentTimeMillis()) }
+    }
 
     val activeVersion = remember(versions) { versions.firstOrNull { it.isActive } }
     val activeWeights = remember(activeVersion) {
@@ -136,6 +164,75 @@ fun AlgorithmInsightScreen(
                     Spacer(Modifier.height(6.dp))
                     Button(onClick = { viewModel.runAlgorithmOptimizeNow() }) {
                         Text("今すぐLLM自己改善を実行")
+                    }
+                }
+            }
+
+            Card(
+                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant),
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text("プロンプト調整（おすすめ）", style = MaterialTheme.typography.titleSmall)
+                    Text(
+                        "ホームのおすすめタブで、見たい内容や頻度をプロンプトで指示して表示を調整できます。" +
+                            "調整自体はタイムライン側の操作で、ここでは指示を解釈するモデルと補充生成の設定を変えます。" +
+                            "補充生成のON/OFF・件数・遡り範囲は設定のアルゴリズム項目から変更できます。",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    if (activeFeedTuning != null) {
+                        Text(
+                            "現在の調整: " + activeFeedTuning.describeJa(
+                                System.currentTimeMillis(),
+                            ).joinToString(" / "),
+                            style = MaterialTheme.typography.bodySmall,
+                        )
+                        OutlinedButton(onClick = { viewModel.clearFeedTuning() }) {
+                            Text("調整を解除")
+                        }
+                    }
+                    Box(modifier = Modifier.fillMaxWidth()) {
+                        OutlinedButton(
+                            onClick = { feedModelMenuExpanded = true },
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            Text(
+                                selectedFeedPromptModel?.let { m ->
+                                    val prov = providerById[m.providerId]?.displayName ?: m.providerId
+                                    "${m.displayName} ($prov)"
+                                } ?: if (feedPromptModels.isEmpty()) {
+                                    "利用可能なテキストモデルがありません"
+                                } else {
+                                    "プロンプト調整で使うモデルを選択"
+                                },
+                            )
+                        }
+                        DropdownMenu(
+                            expanded = feedModelMenuExpanded,
+                            onDismissRequest = { feedModelMenuExpanded = false },
+                        ) {
+                            feedPromptModels.forEach { model ->
+                                val prov = providerById[model.providerId]?.displayName
+                                    ?: model.providerId
+                                DropdownMenuItem(
+                                    text = {
+                                        Column {
+                                            Text(model.displayName)
+                                            Text(
+                                                "$prov / ${model.modelId}",
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            )
+                                        }
+                                    },
+                                    onClick = {
+                                        viewModel.selectFeedPromptModel(model.id)
+                                        feedModelMenuExpanded = false
+                                    },
+                                )
+                            }
+                        }
                     }
                 }
             }
