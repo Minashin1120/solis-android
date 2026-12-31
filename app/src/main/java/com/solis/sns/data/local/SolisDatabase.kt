@@ -13,9 +13,11 @@ import com.solis.sns.data.local.dao.ApiUsageDao
 import com.solis.sns.data.local.dao.EngagementDao
 import com.solis.sns.data.local.dao.LlmConfigDao
 import com.solis.sns.data.local.dao.McpDao
+import com.solis.sns.data.local.dao.MentionDao
 import com.solis.sns.data.local.dao.PostAnalysisDao
 import com.solis.sns.data.local.dao.PostDao
 import com.solis.sns.data.local.dao.SearchHistoryDao
+import com.solis.sns.data.local.dao.SettingsChatDao
 import com.solis.sns.data.local.entity.AccountEntity
 import com.solis.sns.data.local.entity.AlgorithmWeightVersionEntity
 import com.solis.sns.data.local.entity.ApiUsageLogEntity
@@ -28,11 +30,13 @@ import com.solis.sns.data.local.entity.McpAgentKeyEntity
 import com.solis.sns.data.local.entity.McpAgentTokenEntity
 import com.solis.sns.data.local.entity.McpAuditLogEntity
 import com.solis.sns.data.local.entity.McpIdempotencyKeyEntity
+import com.solis.sns.data.local.entity.MentionEntity
 import com.solis.sns.data.local.entity.ModelRoleAssignmentEntity
 import com.solis.sns.data.local.entity.NotificationEntity
 import com.solis.sns.data.local.entity.PostAnalysisEntity
 import com.solis.sns.data.local.entity.PostEntity
 import com.solis.sns.data.local.entity.SearchHistoryEntity
+import com.solis.sns.data.local.entity.SettingsChatMessageEntity
 import com.solis.sns.data.local.entity.UserAuthorAffinityEntity
 import com.solis.sns.data.local.entity.UserInteractionEntity
 import com.solis.sns.data.local.entity.UserTopicAffinityEntity
@@ -59,6 +63,8 @@ import com.solis.sns.data.local.entity.UserTopicAffinityEntity
         McpAuditLogEntity::class,
         McpIdempotencyKeyEntity::class,
         ApiUsageLogEntity::class,
+        MentionEntity::class,
+        SettingsChatMessageEntity::class,
     ],
     version = SolisDatabase.SCHEMA_VERSION,
     exportSchema = true,
@@ -73,6 +79,8 @@ abstract class SolisDatabase : RoomDatabase() {
     abstract fun searchHistoryDao(): SearchHistoryDao
     abstract fun mcpDao(): McpDao
     abstract fun apiUsageDao(): ApiUsageDao
+    abstract fun mentionDao(): MentionDao
+    abstract fun settingsChatDao(): SettingsChatDao
 
     /**
      * Safely deletes a non-human (AI or external agent) account and cleans up its posts,
@@ -82,11 +90,14 @@ abstract class SolisDatabase : RoomDatabase() {
         val target = accountDao().getById(accountId) ?: return false
         if (target.isHumanOwner) return false
         withTransaction {
+            // Delete mentions before posts so the postId subquery in deleteForAccount can still see them.
+            mentionDao().deleteForAccount(accountId)
             postDao().deleteByAuthor(accountId)
             postAnalysisDao().deleteOrphans()
             engagementDao().deleteFollowsForAccount(accountId)
             engagementDao().deleteLikesForAccount(accountId)
             engagementDao().deleteNotificationsByActor(accountId)
+            engagementDao().deleteNotificationsByRecipient(accountId)
             mcpDao().deleteTokensForAccount(accountId)
             mcpDao().deleteAgentKeysForAccount(accountId)
             accountDao().deleteNonHumanAccount(accountId)
@@ -106,6 +117,7 @@ abstract class SolisDatabase : RoomDatabase() {
             engagementDao().deleteAllLikes()
             engagementDao().deleteAllBookmarks()
             engagementDao().deleteAllNotifications()
+            mentionDao().deleteAll()
             algorithmDao().deleteAllInteractions()
             algorithmDao().deleteAllTopicAffinities()
             algorithmDao().deleteAllAuthorAffinities()
@@ -129,19 +141,20 @@ abstract class SolisDatabase : RoomDatabase() {
                 mcpDao().deleteAllAgentKeys()
                 mcpDao().deleteAllAuditLogs()
                 mcpDao().deleteAllIdempotencyKeys()
+                settingsChatDao().deleteAll()
             }
         }
     }
 
     companion object {
-        const val SCHEMA_VERSION = 2
+        const val SCHEMA_VERSION = 4
         private const val DB_NAME = "solis.db"
 
         fun create(context: Context): SolisDatabase {
             // NOTE: fallbackToDestructiveMigration() is intentionally NOT used.
             // Future schema changes must provide explicit Migration(from, to) definitions.
             return Room.databaseBuilder(context.applicationContext, SolisDatabase::class.java, DB_NAME)
-                .addMigrations(MIGRATION_1_2)
+                .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4)
                 .addCallback(singleHumanOwnerTriggerCallback())
                 .build()
         }
@@ -183,6 +196,57 @@ abstract class SolisDatabase : RoomDatabase() {
                 db.execSQL(
                     "CREATE INDEX IF NOT EXISTS `index_mcp_agent_keys_boundAccountId` " +
                         "ON `mcp_agent_keys` (`boundAccountId`)",
+                )
+            }
+        }
+
+        /** v3: resolved `@handle` mentions (`post_mentions`) + notification recipient. */
+        val MIGRATION_2_3 = object : Migration(2, 3) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `post_mentions` (
+                        `postId` TEXT NOT NULL,
+                        `mentionedAccountId` TEXT NOT NULL,
+                        `isReactionProcessed` INTEGER NOT NULL,
+                        `reactionPostId` TEXT,
+                        `reactedAt` INTEGER,
+                        `createdAt` INTEGER NOT NULL,
+                        PRIMARY KEY(`postId`, `mentionedAccountId`)
+                    )
+                    """.trimIndent(),
+                )
+                db.execSQL(
+                    "CREATE INDEX IF NOT EXISTS `index_post_mentions_mentionedAccountId` " +
+                        "ON `post_mentions` (`mentionedAccountId`)",
+                )
+                db.execSQL(
+                    "CREATE INDEX IF NOT EXISTS `index_post_mentions_isReactionProcessed_createdAt` " +
+                        "ON `post_mentions` (`isReactionProcessed`, `createdAt`)",
+                )
+                db.execSQL("ALTER TABLE `notifications` ADD COLUMN `recipientAccountId` TEXT")
+            }
+        }
+
+        /** v4: settings assistant chat history (`settings_chat_messages`). */
+        val MIGRATION_3_4 = object : Migration(3, 4) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `settings_chat_messages` (
+                        `id` TEXT NOT NULL,
+                        `role` TEXT NOT NULL,
+                        `text` TEXT NOT NULL,
+                        `modelLabel` TEXT,
+                        `pendingChangesJson` TEXT,
+                        `createdAt` INTEGER NOT NULL,
+                        PRIMARY KEY(`id`)
+                    )
+                    """.trimIndent(),
+                )
+                db.execSQL(
+                    "CREATE INDEX IF NOT EXISTS `index_settings_chat_messages_createdAt` " +
+                        "ON `settings_chat_messages` (`createdAt`)",
                 )
             }
         }

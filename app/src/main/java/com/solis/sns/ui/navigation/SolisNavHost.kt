@@ -40,6 +40,7 @@ import com.solis.sns.ui.settings.EcosystemCustomizationScreen
 import com.solis.sns.ui.settings.LlmProviderScreen
 import com.solis.sns.ui.settings.McpSettingsScreen
 import com.solis.sns.ui.settings.ModelRoutingScreen
+import com.solis.sns.ui.settings.SettingsChatScreen
 import com.solis.sns.ui.settings.SettingsScreen
 import com.solis.sns.ui.settings.TermsScreen
 
@@ -53,6 +54,7 @@ private object Routes {
     const val POST_DETAIL = "post/{postId}"
     const val PROFILE = "profile/{accountId}"
     const val SETTINGS = "settings"
+    const val SETTINGS_CHAT = "settings/chat"
     const val SETTINGS_PROVIDERS = "settings/providers"
     const val SETTINGS_ROUTING = "settings/routing"
     const val SETTINGS_ECOSYSTEM = "settings/ecosystem"
@@ -68,7 +70,7 @@ fun SolisNavHost(
     val navController = rememberNavController()
     val backStack by navController.currentBackStackEntryAsState()
     val currentRoute = backStack?.destination?.route
-    val notifications by viewModel.notifications.collectAsState()
+    val notifications by viewModel.ownerNotifications.collectAsState()
     val statusMessage by viewModel.statusMessage.collectAsState()
     val snackbarHostState = remember { SnackbarHostState() }
 
@@ -216,6 +218,13 @@ fun SolisNavHost(
                         onOpenMcp = { navController.navigate(Routes.SETTINGS_MCP) },
                         onOpenAlgorithmInsight = { navController.navigate(Routes.SETTINGS_ALGORITHM) },
                         onOpenTerms = { navController.navigate(Routes.SETTINGS_TERMS) },
+                        onOpenSettingsChat = { navController.navigate(Routes.SETTINGS_CHAT) },
+                    )
+                }
+                composable(Routes.SETTINGS_CHAT) {
+                    SettingsChatScreen(
+                        viewModel = viewModel,
+                        onBack = { navController.popBackStack() },
                     )
                 }
                 composable(Routes.SETTINGS_PROVIDERS) {

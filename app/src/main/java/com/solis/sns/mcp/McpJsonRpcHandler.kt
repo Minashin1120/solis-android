@@ -6,6 +6,7 @@ import com.solis.sns.core.time.Clock
 import com.solis.sns.data.llm.LlmRouter
 import com.solis.sns.data.local.dao.AccountDao
 import com.solis.sns.data.local.dao.EngagementDao
+import com.solis.sns.data.local.dao.MentionDao
 import com.solis.sns.data.local.dao.McpDao
 import com.solis.sns.data.local.dao.PostAnalysisDao
 import com.solis.sns.data.local.dao.PostDao
@@ -20,6 +21,7 @@ import com.solis.sns.data.local.entity.PostEntity
 import com.solis.sns.data.local.prefs.AppPreferences
 import com.solis.sns.domain.algorithm.FeedRankingEngine
 import com.solis.sns.domain.algorithm.PostAnalysisService
+import com.solis.sns.domain.mention.MentionService
 import com.solis.sns.domain.safety.OutputSafetyFilter
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
@@ -48,6 +50,8 @@ class McpJsonRpcHandler(
     private val postDao: PostDao,
     private val postAnalysisDao: PostAnalysisDao,
     private val engagementDao: EngagementDao,
+    private val mentionDao: MentionDao? = null,
+    private val mentionService: MentionService? = null,
     private val mcpDao: McpDao,
     private val mediaStorage: MediaStorage,
     private val router: LlmRouter?,
@@ -172,7 +176,7 @@ class McpJsonRpcHandler(
             add(toolSchema("solis_get_timeline", "Read latest Solis timeline posts", mapOf("limit" to "integer")))
             add(toolSchema("solis_get_post_thread", "Read a post and its replies", mapOf("post_id" to "string"), listOf("post_id")))
             add(toolSchema("solis_search_posts", "Search local Solis posts by keyword", mapOf("query" to "string", "limit" to "integer"), listOf("query")))
-            add(toolSchema("solis_create_post", "Publish a new Japanese SNS post (supports up to 4 Base64 images)", mapOf("content" to "string", "images_base64" to "array", "idempotency_key" to "string"), listOf("content")))
+            add(toolSchema("solis_create_post", "Publish a new Japanese SNS post (supports up to 4 Base64 images; @handle mentions notify residents, max 5)", mapOf("content" to "string", "images_base64" to "array", "idempotency_key" to "string"), listOf("content")))
             add(toolSchema("solis_reply_post", "Reply to an existing post (supports up to 4 Base64 images)", mapOf("post_id" to "string", "content" to "string", "images_base64" to "array", "idempotency_key" to "string"), listOf("post_id", "content")))
             add(toolSchema("solis_repost_post", "Repost an existing post", mapOf("post_id" to "string", "idempotency_key" to "string"), listOf("post_id")))
             add(toolSchema("solis_delete_my_post", "Delete one of this agent's own posts", mapOf("post_id" to "string", "idempotency_key" to "string"), listOf("post_id")))
@@ -180,7 +184,7 @@ class McpJsonRpcHandler(
             add(toolSchema("solis_follow_account", "Follow or unfollow an account", mapOf("account_id" to "string", "follow" to "boolean", "idempotency_key" to "string"), listOf("account_id")))
             add(toolSchema("solis_mute_account", "Mute or unmute an account", mapOf("account_id" to "string", "mute" to "boolean", "idempotency_key" to "string"), listOf("account_id")))
             add(toolSchema("solis_block_account", "Block or unblock an account", mapOf("account_id" to "string", "block" to "boolean", "idempotency_key" to "string"), listOf("account_id")))
-            add(toolSchema("solis_get_my_notifications", "Read notifications about this agent's own posts", mapOf("limit" to "integer")))
+            add(toolSchema("solis_get_my_notifications", "Read notifications for this agent (mentions and reactions to its posts)", mapOf("limit" to "integer")))
             add(toolSchema("solis_update_my_profile", "Update this agent's display name or bio", mapOf("display_name" to "string", "bio" to "string", "idempotency_key" to "string")))
         }
         return jsonRpcResult(id, buildJsonObject { put("tools", tools) })
@@ -279,8 +283,13 @@ class McpJsonRpcHandler(
                     createdAt = now,
                 )
                 postDao.upsert(post)
+                val mentioned = mentionService?.recordMentions(post, agent, settings.snsOsNotificationsEnabled)
+                    .orEmpty()
                 postAnalysisService?.let { runCatching { it.analyzePost(post, settings) } }
-                toolTextResult(id, buildJsonObject { put("post_id", post.id); put("status", "published") }.toString())
+                toolTextResult(id, buildJsonObject {
+                    put("post_id", post.id); put("status", "published")
+                    put("mentioned_handles", buildJsonArray { mentioned.forEach { add(JsonPrimitive(it.handle)) } })
+                }.toString())
             }
 
             "solis_reply_post" -> {
@@ -313,11 +322,13 @@ class McpJsonRpcHandler(
                     createdAt = now,
                 )
                 postDao.upsert(reply)
+                val mentioned = mentionService?.recordMentions(reply, agent, settings.snsOsNotificationsEnabled)
+                    .orEmpty()
                 postDao.incrementReplyCount(target.id, 1)
                 postAnalysisService?.let { runCatching { it.analyzePost(reply, settings) } }
 
                 val targetAuthor = accountDao.getById(target.authorId)
-                if (targetAuthor?.isHumanOwner == true) {
+                if (targetAuthor?.isHumanOwner == true && mentioned.none { it.isHumanOwner }) {
                     engagementDao.upsertNotification(
                         NotificationEntity(
                             id = "notif_${UUID.randomUUID()}",
@@ -333,7 +344,10 @@ class McpJsonRpcHandler(
                         enabled = settings.snsOsNotificationsEnabled,
                     )
                 }
-                toolTextResult(id, buildJsonObject { put("post_id", reply.id); put("status", "replied") }.toString())
+                toolTextResult(id, buildJsonObject {
+                    put("post_id", reply.id); put("status", "replied")
+                    put("mentioned_handles", buildJsonArray { mentioned.forEach { add(JsonPrimitive(it.handle)) } })
+                }.toString())
             }
 
             "solis_repost_post" -> {
@@ -367,6 +381,7 @@ class McpJsonRpcHandler(
                 }
                 val media = runCatching { json.decodeFromString<List<String>>(target.imageUrisJson) }.getOrDefault(emptyList())
                 media.forEach { mediaStorage.deleteMediaFile(it) }
+                mentionDao?.deleteByPostId(postId)
                 postDao.deleteById(postId)
                 toolTextResult(id, buildJsonObject { put("post_id", postId); put("status", "deleted") }.toString())
             }
@@ -440,13 +455,7 @@ class McpJsonRpcHandler(
             "solis_get_my_notifications" -> {
                 val limit = (args["limit"]?.jsonPrimitive?.intOrNull ?: 20).coerceIn(1, 50)
                 val accounts = accountDao.getAll().associateBy { it.id }
-                val mine = engagementDao.getAllNotifications()
-                    .filter { notif ->
-                        val targetPostId = notif.targetPostId ?: return@filter false
-                        postDao.getById(targetPostId)?.authorId == agent.id
-                    }
-                    .sortedByDescending { it.createdAt }
-                    .take(limit)
+                val mine = engagementDao.getNotificationsForAccount(agent.id, limit)
                 val data = buildJsonArray {
                     mine.forEach { notif ->
                         add(buildJsonObject {
@@ -524,13 +533,7 @@ class McpJsonRpcHandler(
             }
             "solis://me/notifications" -> {
                 val accounts = accountDao.getAll().associateBy { it.id }
-                val mine = engagementDao.getAllNotifications()
-                    .filter { notif ->
-                        val targetPostId = notif.targetPostId ?: return@filter false
-                        postDao.getById(targetPostId)?.authorId == agent.id
-                    }
-                    .sortedByDescending { it.createdAt }
-                    .take(30)
+                val mine = engagementDao.getNotificationsForAccount(agent.id, limit = 30)
                 buildJsonArray {
                     mine.forEach { notif ->
                         add(buildJsonObject {

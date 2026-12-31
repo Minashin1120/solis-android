@@ -5,8 +5,13 @@ import android.net.Uri
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
+import com.solis.sns.BuildConfig
 import com.solis.sns.SolisAppContainer
+import com.solis.sns.core.update.AppUpdateInstallResult
+import com.solis.sns.core.update.AppUpdateInstaller
 import com.solis.sns.data.export.ImportMode
+import com.solis.sns.data.llm.LlmMessage
+import com.solis.sns.data.llm.LlmRequest
 import com.solis.sns.data.llm.ProviderPresetInfo
 import com.solis.sns.data.llm.ProviderType
 import com.solis.sns.data.local.entity.AccountEntity
@@ -18,27 +23,47 @@ import com.solis.sns.data.local.entity.LlmModelConfigEntity
 import com.solis.sns.data.local.entity.LlmProviderEntity
 import com.solis.sns.data.local.entity.ModelCapability
 import com.solis.sns.data.local.entity.ModelRoleAssignmentEntity
+import com.solis.sns.data.local.entity.NotificationEntity
 import com.solis.sns.data.local.entity.PostEntity
 import com.solis.sns.data.local.entity.SearchHistoryEntity
+import com.solis.sns.data.local.entity.SettingsChatMessageEntity
 import com.solis.sns.data.local.prefs.McpBindMode
 import com.solis.sns.data.local.prefs.SolisSettings
 import com.solis.sns.domain.algorithm.InteractionEventType
 import com.solis.sns.domain.safety.OutputSafetyFilter
 import com.solis.sns.domain.safety.ProviderSafetyPolicy
+import com.solis.sns.domain.settings.SettingDanger
+import com.solis.sns.domain.settings.SettingValue
+import com.solis.sns.domain.settings.SettingsChangeProposal
+import com.solis.sns.domain.settings.SettingsChangeValidator
+import com.solis.sns.domain.settings.SettingsChatProtocol
+import com.solis.sns.domain.settings.SettingsDocument
+import com.solis.sns.domain.settings.SettingsInputSanitizer
+import com.solis.sns.domain.settings.SettingsRegistry
+import com.solis.sns.domain.settings.ValidatedChange
 import com.solis.sns.domain.simulation.SimulationWorker
+import com.solis.sns.domain.update.AppUpdateAutoCheckGate
+import com.solis.sns.domain.update.AppVersion
+import com.solis.sns.ui.settings.AppUpdateUiState
 import com.solis.sns.mcp.IssuedMcpToken
 import com.solis.sns.mcp.McpForegroundService
 import com.solis.sns.mcp.McpNetworkStatus
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
+import java.io.File
 import java.util.UUID
 
 class SolisViewModel(
@@ -72,8 +97,12 @@ class SolisViewModel(
     val bookmarks = db.engagementDao().observeAllBookmarks()
         .stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
 
-    val notifications = db.engagementDao().observeNotifications()
-        .stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
+    /** Owner-visible notifications only (external-agent mention rows are filtered out in SQL). */
+    @OptIn(ExperimentalCoroutinesApi::class)
+    val ownerNotifications: StateFlow<List<NotificationEntity>> =
+        ownerAccount.flatMapLatest { owner ->
+            db.engagementDao().observeNotificationsForOwner(owner?.id)
+        }.stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
 
     val providers = db.llmConfigDao().observeProviders()
         .stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
@@ -99,6 +128,9 @@ class SolisViewModel(
     val apiUsageLogs = db.apiUsageDao().observeRecent()
         .stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
 
+    val settingsChatMessages = db.settingsChatDao().observeAll()
+        .stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
+
     val mcpTokens = db.mcpDao().observeTokens()
         .stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
 
@@ -112,6 +144,17 @@ class SolisViewModel(
 
     private val _isRunningCycle = MutableStateFlow(false)
     val isRunningCycle: StateFlow<Boolean> = _isRunningCycle.asStateFlow()
+
+    private val _isSettingsChatSending = MutableStateFlow(false)
+    val isSettingsChatSending: StateFlow<Boolean> = _isSettingsChatSending.asStateFlow()
+
+    val currentVersionName: String = BuildConfig.VERSION_NAME
+    val currentVersionCode: Int = BuildConfig.VERSION_CODE
+
+    private val _appUpdateState = MutableStateFlow<AppUpdateUiState>(AppUpdateUiState.Idle)
+    val appUpdateState: StateFlow<AppUpdateUiState> = _appUpdateState.asStateFlow()
+
+    private var appUpdateJob: Job? = null
 
     private val _statusMessage = MutableStateFlow<String?>(null)
     val statusMessage: StateFlow<String?> = _statusMessage.asStateFlow()
@@ -130,6 +173,7 @@ class SolisViewModel(
             _deviceInstanceId.value = container.mcpAuthManager.getOrCreateInstanceId()
             refreshMcpNetworkStatus()
         }
+        maybeAutoCheckForAppUpdateOnProcessStart()
     }
 
     fun clearStatusMessage() {
@@ -149,17 +193,259 @@ class SolisViewModel(
             val prev = container.preferences.current()
             container.preferences.update(transform)
             val next = container.preferences.current()
-            if (next.onboardingCompleted && (
-                    prev.activityPace != next.activityPace ||
-                        prev.globalSimulationPaused != next.globalSimulationPaused ||
-                        prev.allowBackgroundOnMobileData != next.allowBackgroundOnMobileData
+            applySettingsSideEffects(prev, next)
+        }
+    }
+
+    private fun applySettingsSideEffects(prev: SolisSettings, next: SolisSettings) {
+        if (next.onboardingCompleted && (
+                prev.activityPace != next.activityPace ||
+                    prev.globalSimulationPaused != next.globalSimulationPaused ||
+                    prev.allowBackgroundOnMobileData != next.allowBackgroundOnMobileData
+                )
+        ) {
+            SimulationWorker.schedule(container.appContext, next)
+        }
+        if (prev.mcpServerEnabled != next.mcpServerEnabled) {
+            if (next.mcpServerEnabled) {
+                McpForegroundService.start(container.appContext)
+            } else {
+                McpForegroundService.stop(container.appContext)
+                container.mcpServer.stop("停止中")
+            }
+        }
+        val mcpEndpointChanged = prev.mcpBindMode != next.mcpBindMode || prev.mcpPort != next.mcpPort
+        if (prev.mcpServerEnabled == next.mcpServerEnabled && mcpEndpointChanged && next.mcpServerEnabled) {
+            // Restart/reconfigure the running foreground service so the server rebinds to the new interface/port.
+            McpForegroundService.start(container.appContext)
+        }
+        if (mcpEndpointChanged || prev.mcpServerEnabled != next.mcpServerEnabled) {
+            refreshMcpNetworkStatus()
+        }
+    }
+
+    /**
+     * Applies a single setting through the registry so the settings screen and assistant stay aligned.
+     * CONFIRM / DANGEROUS settings are refused unless [confirmedDanger] is true after an explicit UI dialog.
+     */
+    fun applySettingValue(key: String, value: SettingValue, confirmedDanger: Boolean = false): Boolean {
+        val descriptor = SettingsRegistry.byKey(key) ?: return false
+        if (descriptor.danger != SettingDanger.NORMAL && !confirmedDanger) {
+            showMessage("「${descriptor.nameJa}」を変更するには確認が必要です")
+            return false
+        }
+        if (key == "mcpServerEnabled" && value is SettingValue.Bool) {
+            return setMcpServerEnabled(value.value, confirmedDanger = true)
+        }
+        updateSettings { current -> descriptor.apply(current, value) }
+        return true
+    }
+
+    // --- Settings Assistant Chat ---
+
+    fun selectSettingsChatModel(modelConfigId: String?) {
+        updateSettings { it.copy(settingsChatModelConfigId = modelConfigId) }
+    }
+
+    fun clearSettingsChatHistory() {
+        viewModelScope.launch(Dispatchers.IO) {
+            db.settingsChatDao().deleteAll()
+        }
+    }
+
+    fun sendSettingsChatMessage(rawText: String) {
+        val text = rawText.trim()
+        if (text.isEmpty() || !_isSettingsChatSending.compareAndSet(expect = false, update = true)) return
+        viewModelScope.launch(Dispatchers.IO) {
+            val chatDao = db.settingsChatDao()
+            val now = container.clock.nowMs()
+            try {
+                if (SettingsInputSanitizer.containsLikelySecret(text)) {
+                    insertAssistantChatMessage(
+                        chatDao = chatDao,
+                        text = "APIキーやトークンのような秘密情報らしい文字列が含まれていたため、送信せず履歴にも保存しませんでした。秘密情報は入力しないでください。",
+                        modelLabel = null,
+                        pendingChanges = emptyList(),
+                        afterMs = now,
                     )
-            ) {
-                SimulationWorker.schedule(container.appContext, next)
+                    return@launch
+                }
+                val current = container.preferences.current()
+                val modelConfigId = current.settingsChatModelConfigId
+                if (modelConfigId.isNullOrBlank()) {
+                    insertAssistantChatMessage(
+                        chatDao = chatDao,
+                        text = "設定アシスタントで使うモデルが選択されていません。画面上部のモデル選択から登録済みモデルを選んでください。",
+                        modelLabel = null,
+                        pendingChanges = emptyList(),
+                        afterMs = now,
+                    )
+                    return@launch
+                }
+                val safeText = SettingsInputSanitizer.redact(text)
+                chatDao.insert(
+                    SettingsChatMessageEntity(
+                        id = "settings_chat_${UUID.randomUUID()}",
+                        role = "user",
+                        text = safeText,
+                        createdAt = now,
+                    ),
+                )
+                val history = chatDao.getLatest(30)
+                val messages = buildList {
+                    add(LlmMessage(role = "system", text = SettingsDocument.buildSystemPrompt(current)))
+                    history.forEach { m ->
+                        val role = if (m.role == "user") "user" else "assistant"
+                        add(LlmMessage(role = role, text = SettingsInputSanitizer.redact(m.text)))
+                    }
+                }
+                val request = LlmRequest(
+                    messages = messages,
+                    maxTokens = 1024,
+                    temperature = 0.3,
+                    expectJson = true,
+                )
+                val result = container.llmRouter.completeForSettingsChat(
+                    modelConfigId = modelConfigId,
+                    request = request,
+                    settings = current,
+                )
+                val reply = SettingsChatProtocol.parseReply(result.response.text)
+                val validated = SettingsChangeValidator.validateAll(
+                    proposals = reply.changes,
+                    descriptors = SettingsRegistry.descriptors,
+                    current = current,
+                )
+                val valid = validated.filterIsInstance<ValidatedChange.Proposed>()
+                val rejected = validated.filterIsInstance<ValidatedChange.Rejected>()
+                val pendingProposals = valid
+                    .map { SettingsChatProtocol.proposalOf(it.descriptor.key, it.newValue) }
+                    .distinctBy { it.key }
+                val baseMessage = SettingsInputSanitizer.redact(
+                    reply.message.ifBlank {
+                        if (pendingProposals.isNotEmpty()) "設定変更を提案します。" else "了解しました。"
+                    },
+                )
+                val rejectedNote = if (rejected.isNotEmpty()) {
+                    "\n\n検証できなかった変更:\n" + rejected.joinToString("\n") { "- ${it.key}: ${it.reason}" }
+                } else {
+                    ""
+                }
+                insertAssistantChatMessage(
+                    chatDao = chatDao,
+                    text = baseMessage + rejectedNote,
+                    modelLabel = result.label,
+                    pendingChanges = pendingProposals,
+                    afterMs = now,
+                )
+            } catch (e: Exception) {
+                insertAssistantChatMessage(
+                    chatDao = chatDao,
+                    text = SettingsInputSanitizer.redact(
+                        "設定アシスタントの呼び出しに失敗しました: ${e.message ?: e.javaClass.simpleName}",
+                    ),
+                    modelLabel = null,
+                    pendingChanges = emptyList(),
+                    afterMs = now,
+                )
+            } finally {
+                _isSettingsChatSending.value = false
             }
-            if (prev.mcpBindMode != next.mcpBindMode || prev.mcpPort != next.mcpPort) {
-                refreshMcpNetworkStatus()
+        }
+    }
+
+    private suspend fun insertAssistantChatMessage(
+        chatDao: com.solis.sns.data.local.dao.SettingsChatDao,
+        text: String,
+        modelLabel: String?,
+        pendingChanges: List<SettingsChangeProposal>,
+        afterMs: Long,
+    ) {
+        val latest = chatDao.getLatest(1).lastOrNull()?.createdAt ?: 0L
+        val createdAt = maxOf(container.clock.nowMs(), afterMs + 1L, latest + 1L)
+        chatDao.insert(
+            SettingsChatMessageEntity(
+                id = "settings_chat_${UUID.randomUUID()}",
+                role = "assistant",
+                text = text,
+                modelLabel = modelLabel,
+                pendingChangesJson = if (pendingChanges.isNotEmpty()) {
+                    SettingsChatProtocol.encodeProposals(pendingChanges)
+                } else {
+                    null
+                },
+                createdAt = createdAt,
+            ),
+        )
+    }
+
+    fun applySettingsChatPendingChanges(messageId: String, confirmedDanger: Boolean = false) {
+        viewModelScope.launch(Dispatchers.IO) {
+            val chatDao = db.settingsChatDao()
+            val message = chatDao.getById(messageId) ?: return@launch
+            val proposals = SettingsChatProtocol.decodeProposals(message.pendingChangesJson)
+            if (proposals.isEmpty()) return@launch
+            val current = container.preferences.current()
+            val validated = SettingsChangeValidator.validateAll(
+                proposals = proposals,
+                descriptors = SettingsRegistry.descriptors,
+                current = current,
+            )
+            val valid = validated.filterIsInstance<ValidatedChange.Proposed>()
+            val rejected = validated.filterIsInstance<ValidatedChange.Rejected>()
+            if (SettingsChangeValidator.requiresConfirmation(valid) && !confirmedDanger) {
+                showMessage("危険度が「要確認」以上の変更には確認が必要です")
+                return@launch
             }
+            if (valid.isNotEmpty()) {
+                container.preferences.update { latest ->
+                    SettingsChangeValidator.applyAll(latest, valid)
+                }
+                val next = container.preferences.current()
+                applySettingsSideEffects(current, next)
+            }
+            chatDao.insert(message.copy(pendingChangesJson = null))
+            val resultText = buildString {
+                if (valid.isNotEmpty()) {
+                    appendLine("設定を適用しました:")
+                    valid.forEach { change ->
+                        appendLine(
+                            "- ${change.descriptor.nameJa}: " +
+                                "${change.descriptor.formatValue(change.currentValue)} → " +
+                                change.descriptor.formatValue(change.newValue),
+                        )
+                    }
+                }
+                if (rejected.isNotEmpty()) {
+                    if (isNotEmpty()) appendLine()
+                    appendLine("適用できなかった項目:")
+                    rejected.forEach { appendLine("- ${it.key}: ${it.reason}") }
+                }
+                if (isEmpty()) append("適用できる変更がありませんでした。")
+            }.trim()
+            insertAssistantChatMessage(
+                chatDao = chatDao,
+                text = resultText,
+                modelLabel = null,
+                pendingChanges = emptyList(),
+                afterMs = message.createdAt,
+            )
+        }
+    }
+
+    fun discardSettingsChatPendingChanges(messageId: String) {
+        viewModelScope.launch(Dispatchers.IO) {
+            val chatDao = db.settingsChatDao()
+            val message = chatDao.getById(messageId) ?: return@launch
+            if (message.pendingChangesJson.isNullOrBlank()) return@launch
+            chatDao.insert(message.copy(pendingChangesJson = null))
+            insertAssistantChatMessage(
+                chatDao = chatDao,
+                text = "変更案を破棄しました（設定は変更されていません）。",
+                modelLabel = null,
+                pendingChanges = emptyList(),
+                afterMs = message.createdAt,
+            )
         }
     }
 
@@ -245,6 +531,9 @@ class SolisViewModel(
             )
             db.postDao().upsert(post)
             val currentSettings = container.preferences.current()
+            val mentioned = container.mentionService.recordMentions(
+                post, owner, currentSettings.snsOsNotificationsEnabled,
+            )
             if (parent != null) {
                 db.postDao().incrementReplyCount(parent.id, 1)
                 container.interactionTracker.record(
@@ -256,8 +545,20 @@ class SolisViewModel(
             }
             withContext(Dispatchers.Main) { onDone() }
 
-            // Analyze asynchronously in background (never blocks posting; never triggers instant AI reply)
+            // Analyze asynchronously in background (never blocks posting)
             runCatching { container.postAnalysisService.analyzePost(post, currentSettings) }
+            // Mentions are priority events: short delay, then high-probability AI reply
+            if (mentioned.any { !it.isHumanOwner && !it.isExternalAgent }) {
+                launch {
+                    delay(30_000L)
+                    runCatching {
+                        container.simulationEngine.processPendingMentions(
+                            settings = container.preferences.current(),
+                            forceDue = true,
+                        )
+                    }
+                }
+            }
         }
     }
 
@@ -400,7 +701,8 @@ class SolisViewModel(
 
     fun markNotificationsRead() {
         viewModelScope.launch(Dispatchers.IO) {
-            db.engagementDao().markAllNotificationsRead()
+            val ownerId = db.accountDao().getHumanOwner()?.id
+            db.engagementDao().markOwnerNotificationsRead(ownerId)
         }
     }
 
@@ -621,7 +923,11 @@ class SolisViewModel(
         }
     }
 
-    fun setMcpServerEnabled(enabled: Boolean) {
+    fun setMcpServerEnabled(enabled: Boolean, confirmedDanger: Boolean = false): Boolean {
+        if (!confirmedDanger) {
+            showMessage("MCPサーバーの変更には確認が必要です")
+            return false
+        }
         viewModelScope.launch(Dispatchers.IO) {
             container.preferences.update { it.copy(mcpServerEnabled = enabled) }
             if (enabled) {
@@ -632,6 +938,7 @@ class SolisViewModel(
             }
             refreshMcpNetworkStatus()
         }
+        return true
     }
 
     fun regenerateDeviceInstanceId() {
@@ -775,7 +1082,150 @@ class SolisViewModel(
         }
     }
 
+
+    // --- In-app updates (GitHub Releases) ---
+
+    /**
+     * Automatic check for a cold start. The process-wide gate is claimed once
+     * when the first ViewModel for this process is created, so merely
+     * returning from the background (resume) or reopening settings does not
+     * check again. The next process start checks again, with no time-based
+     * throttle. Failures are silent.
+     */
+    private fun maybeAutoCheckForAppUpdateOnProcessStart() {
+        if (!AppUpdateAutoCheckGate.processGate.tryClaim()) return
+        if (_appUpdateState.value !is AppUpdateUiState.Idle) return
+        if (appUpdateJob?.isActive == true) return
+        // Read persisted preferences directly: the StateFlow starts from
+        // defaults before DataStore has loaded, which would ignore the
+        // user's automatic-check toggle.
+        viewModelScope.launch(Dispatchers.IO) {
+            val currentSettings = container.preferences.current()
+            if (!currentSettings.appUpdateAutoCheckEnabled) return@launch
+            if (_appUpdateState.value is AppUpdateUiState.Idle) {
+                checkForAppUpdate(manual = false)
+            }
+        }
+    }
+
+    fun checkForAppUpdate(manual: Boolean = true) {
+        if (appUpdateJob?.isActive == true) return
+        val previous = _appUpdateState.value
+        if (previous is AppUpdateUiState.Downloading) return
+        _appUpdateState.value = AppUpdateUiState.Checking
+        appUpdateJob = viewModelScope.launch(Dispatchers.IO) {
+            try {
+                val release = container.appUpdateClient.fetchLatestRelease()
+                val checkedAt = container.clock.nowMs()
+                val currentVersion = AppVersion.parse(currentVersionName)
+                _appUpdateState.value = if (currentVersion != null && release.version > currentVersion) {
+                    AppUpdateUiState.Available(release)
+                } else {
+                    AppUpdateUiState.UpToDate(release, checkedAt)
+                }
+            } catch (error: CancellationException) {
+                _appUpdateState.value = previous
+                throw error
+            } catch (error: Exception) {
+                _appUpdateState.value = if (manual) {
+                    AppUpdateUiState.Failed(
+                        message = error.message ?: "更新確認に失敗しました",
+                        release = (previous as? AppUpdateUiState.Available)?.release
+                            ?: (previous as? AppUpdateUiState.ReadyToInstall)?.release
+                            ?: (previous as? AppUpdateUiState.Failed)?.release,
+                        downloadedApkFile = (previous as? AppUpdateUiState.ReadyToInstall)?.apkFile
+                            ?: (previous as? AppUpdateUiState.Failed)?.downloadedApkFile,
+                    )
+                } else {
+                    AppUpdateUiState.Idle
+                }
+            }
+        }
+    }
+
+    fun downloadAppUpdate() {
+        if (appUpdateJob?.isActive == true) return
+        val release = when (val state = _appUpdateState.value) {
+            is AppUpdateUiState.Available -> state.release
+            is AppUpdateUiState.Failed -> state.release ?: return
+            else -> return
+        }
+        _appUpdateState.value = AppUpdateUiState.Downloading(release, 0L, release.apkAsset.sizeBytes)
+        appUpdateJob = viewModelScope.launch(Dispatchers.IO) {
+            var lastReportedBytes = 0L
+            try {
+                val updateDirectory = File(container.appContext.cacheDir, "updates")
+                val apkFile = container.appUpdateClient.downloadAndVerify(
+                    release = release,
+                    destinationDirectory = updateDirectory,
+                ) { downloadedBytes, totalBytes ->
+                    if (downloadedBytes - lastReportedBytes >= APP_UPDATE_PROGRESS_STEP_BYTES ||
+                        (totalBytes > 0 && downloadedBytes >= totalBytes)
+                    ) {
+                        lastReportedBytes = downloadedBytes
+                        _appUpdateState.value = AppUpdateUiState.Downloading(
+                            release = release,
+                            downloadedBytes = downloadedBytes,
+                            totalBytes = totalBytes,
+                        )
+                    }
+                }
+                _appUpdateState.value = AppUpdateUiState.ReadyToInstall(release, apkFile)
+            } catch (error: CancellationException) {
+                _appUpdateState.value = AppUpdateUiState.Available(release)
+                throw error
+            } catch (error: Exception) {
+                _appUpdateState.value = AppUpdateUiState.Failed(
+                    message = error.message ?: "APKのダウンロードに失敗しました",
+                    release = release,
+                )
+            }
+        }
+    }
+
+    fun cancelAppUpdateDownload() {
+        if (_appUpdateState.value is AppUpdateUiState.Downloading) {
+            appUpdateJob?.cancel()
+        }
+    }
+
+    fun installDownloadedAppUpdate(context: Context) {
+        val (release, apkFile) = when (val state = _appUpdateState.value) {
+            is AppUpdateUiState.ReadyToInstall -> state.release to state.apkFile
+            is AppUpdateUiState.Failed -> {
+                val failedRelease = state.release ?: return
+                val failedFile = state.downloadedApkFile ?: return
+                failedRelease to failedFile
+            }
+            else -> return
+        }
+        viewModelScope.launch(Dispatchers.IO) {
+            when (val result = AppUpdateInstaller.install(context.applicationContext, apkFile)) {
+                AppUpdateInstallResult.Launched -> {
+                    showMessage("インストーラーを開きました。画面の指示に従って更新してください")
+                }
+                AppUpdateInstallResult.PermissionRequired -> {
+                    _appUpdateState.value = AppUpdateUiState.Failed(
+                        message = "このアプリからAPKをインストールする許可が必要です。" +
+                            "下のボタンからAndroidの設定で「不明なアプリのインストール」を許可してください",
+                        release = release,
+                        downloadedApkFile = apkFile,
+                    )
+                }
+                is AppUpdateInstallResult.Failed -> {
+                    _appUpdateState.value = AppUpdateUiState.Failed(
+                        message = result.message,
+                        release = release,
+                        downloadedApkFile = apkFile,
+                    )
+                }
+            }
+        }
+    }
+
     companion object {
+        private const val APP_UPDATE_PROGRESS_STEP_BYTES = 256L * 1024L
+
         fun factory(container: SolisAppContainer): ViewModelProvider.Factory =
             object : ViewModelProvider.Factory {
                 @Suppress("UNCHECKED_CAST")

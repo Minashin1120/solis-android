@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<paths>
+    <!-- Verified in-app update APKs downloaded from GitHub Releases. -->
+    <cache-path
+        name="app_updates"
+        path="updates/" />
+</paths>

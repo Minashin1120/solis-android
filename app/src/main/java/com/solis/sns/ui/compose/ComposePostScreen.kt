@@ -5,6 +5,7 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -44,9 +45,13 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.TextRange
+import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.unit.dp
 import coil.compose.AsyncImage
+import com.solis.sns.domain.mention.MentionParser
 import com.solis.sns.ui.SolisViewModel
+import com.solis.sns.ui.components.SolisAvatar
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -61,7 +66,15 @@ fun ComposePostScreen(
     val parentPost = remember(posts, replyToPostId) { replyToPostId?.let { id -> posts.firstOrNull { it.id == id } } }
     val parentAuthor = remember(accounts, parentPost) { parentPost?.let { p -> accounts.firstOrNull { it.id == p.authorId } } }
 
-    var content by remember { mutableStateOf("") }
+    var contentField by remember { mutableStateOf(TextFieldValue("")) }
+    val content = contentField.text
+    val owner by viewModel.ownerAccount.collectAsState()
+    val mentionQuery = remember(contentField) {
+        MentionParser.activeQuery(contentField.text, contentField.selection.end)
+    }
+    val mentionCandidates = remember(mentionQuery, accounts, owner) {
+        mentionQuery?.let { MentionParser.candidates(it.query, owner?.id, accounts) }.orEmpty()
+    }
     var selectedUris by remember { mutableStateOf<List<Uri>>(emptyList()) }
 
     val photoPicker = rememberLauncherForActivityResult(
@@ -126,13 +139,53 @@ fun ComposePostScreen(
             }
 
             OutlinedTextField(
-                value = content,
-                onValueChange = { if (it.length <= 500) content = it },
-                placeholder = { Text("いまどうしてる？") },
+                value = contentField,
+                onValueChange = { if (it.text.length <= 500) contentField = it },
+                placeholder = { Text("いまどうしてる？（@でメンション）") },
                 minLines = 5,
                 maxLines = 12,
                 modifier = Modifier.fillMaxWidth(),
             )
+
+            if (mentionQuery != null && mentionCandidates.isNotEmpty()) {
+                Card(
+                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant),
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Column {
+                        mentionCandidates.forEach { candidate ->
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clickable {
+                                        val replacement = "@${candidate.handle} "
+                                        val newText = content.replaceRange(
+                                            mentionQuery.range.first,
+                                            mentionQuery.range.last + 1,
+                                            replacement,
+                                        ).take(500)
+                                        val newCursor = (mentionQuery.range.first + replacement.length)
+                                            .coerceIn(0, newText.length)
+                                        contentField = TextFieldValue(newText, TextRange(newCursor))
+                                    }
+                                    .padding(horizontal = 12.dp, vertical = 8.dp),
+                            ) {
+                                SolisAvatar(account = candidate, size = 32.dp)
+                                Spacer(Modifier.size(10.dp))
+                                Column {
+                                    Text(candidate.displayName, style = MaterialTheme.typography.bodyMedium)
+                                    Text(
+                                        "@${candidate.handle}",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
 
             Row(
                 modifier = Modifier.fillMaxWidth(),

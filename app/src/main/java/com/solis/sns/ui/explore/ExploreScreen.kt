@@ -185,6 +185,8 @@ fun ExploreScreen(
                             onReplyClick = { onReplyClick(post.id) },
                             onRepostClick = { viewModel.repostAsHuman(post) },
                             onBookmarkClick = { viewModel.toggleBookmark(post) },
+                            mentionAccounts = accounts,
+                            onMentionClick = onProfileClick,
                         )
                     }
                 }

@@ -11,6 +11,7 @@ import com.solis.sns.data.llm.provider.XaiGrokProvider
 import com.solis.sns.data.local.dao.LlmConfigDao
 import com.solis.sns.data.local.entity.LlmModelConfigEntity
 import com.solis.sns.data.local.entity.LlmProviderEntity
+import com.solis.sns.data.local.entity.ModelCapability
 import com.solis.sns.data.local.entity.ModelRole
 import com.solis.sns.data.local.prefs.SolisSettings
 import com.solis.sns.domain.safety.ProviderSafetyPolicy
@@ -75,6 +76,47 @@ class LlmRouter(
         )
     }
 
+    /**
+     * Settings assistant call: uses a user-selected registered model directly (no role routing)
+     * while still passing through the shared budget / 1-strike circuit-breaker pipeline. When the
+     * assistant uses a dedicated budget ([SolisSettings.settingsChatBudgetSeparated]) its daily
+     * limit is scoped to [ApiPurpose.SETTINGS_CHAT] and excluded from the shared SNS limit.
+     */
+    suspend fun completeForSettingsChat(
+        modelConfigId: String,
+        request: LlmRequest,
+        settings: SolisSettings,
+    ): RoutedLlmResult {
+        val model = llmConfigDao.getModelById(modelConfigId)
+            ?: throw LlmCallException.NoAvailableModel("選択されたモデルが見つかりません")
+        if (!model.isEnabled) {
+            throw LlmCallException.NoAvailableModel("選択されたモデルは無効化されています")
+        }
+        if (model.modelCapability != ModelCapability.TEXT_VISION) {
+            throw LlmCallException.NoAvailableModel("選択されたモデルはテキスト会話に対応していません")
+        }
+        val provider = llmConfigDao.getProviderById(model.providerId)
+            ?: throw LlmCallException.NoAvailableModel("選択されたモデルのプロバイダーが見つかりません")
+        if (!provider.isEnabled || provider.circuitBrokenReason != null) {
+            throw LlmCallException.NoAvailableModel("選択されたモデルのプロバイダーは停止中です")
+        }
+        if (provider.encryptedApiKey.isBlank()) {
+            throw LlmCallException.NoAvailableModel("選択されたモデルのプロバイダーにAPIキーが設定されていません")
+        }
+        val target = ResolvedModelTarget(provider, model)
+
+        val separated = settings.settingsChatBudgetSeparated
+        return executeTextCall(
+            target = target,
+            purpose = ApiPurpose.SETTINGS_CHAT,
+            request = request,
+            settings = settings,
+            isHumanTriggered = true,
+            purposeKey = if (separated) ApiPurpose.SETTINGS_CHAT else null,
+            purposeDailyLimit = if (separated) settings.settingsChatDailyCallLimit else null,
+        )
+    }
+
     suspend fun generateImageForRole(
         request: ImageGenRequest,
         settings: SolisSettings,
@@ -91,6 +133,7 @@ class LlmRouter(
                 dailyGlobalCallLimit = settings.dailyApiCallLimit,
                 humanReservePercent = settings.humanReservePercent,
                 isHumanTriggered = false,
+                excludePurpose = if (settings.settingsChatBudgetSeparated) ApiPurpose.SETTINGS_CHAT else null,
             )
         ) {
             is ReservationResult.Approved -> res.reservation
@@ -176,6 +219,8 @@ class LlmRouter(
         request: LlmRequest,
         settings: SolisSettings,
         isHumanTriggered: Boolean,
+        purposeKey: String? = null,
+        purposeDailyLimit: Int? = null,
     ): RoutedLlmResult {
         val apiKey = cipher.decrypt(target.provider.encryptedApiKey)
         val estimate = TokenEstimator.estimateRequest(target.model, request)
@@ -186,6 +231,13 @@ class LlmRouter(
                 dailyGlobalCallLimit = settings.dailyApiCallLimit,
                 humanReservePercent = settings.humanReservePercent,
                 isHumanTriggered = isHumanTriggered,
+                purposeKey = purposeKey,
+                purposeDailyLimit = purposeDailyLimit,
+                excludePurpose = if (purposeKey == null && settings.settingsChatBudgetSeparated) {
+                    ApiPurpose.SETTINGS_CHAT
+                } else {
+                    null
+                },
             )
         ) {
             is ReservationResult.Approved -> res.reservation

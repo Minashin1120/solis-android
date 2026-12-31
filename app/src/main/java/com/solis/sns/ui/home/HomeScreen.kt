@@ -15,6 +15,8 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.Settings
+import androidx.compose.material3.Badge
+import androidx.compose.material3.BadgedBox
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -43,6 +45,7 @@ import androidx.compose.ui.unit.dp
 import com.solis.sns.domain.algorithm.RankingWeights
 import com.solis.sns.ui.SolisViewModel
 import com.solis.sns.ui.components.PostCard
+import com.solis.sns.ui.settings.AppUpdateUiState
 import kotlinx.serialization.json.Json
 
 private val homeJson = Json { ignoreUnknownKeys = true }
@@ -69,6 +72,7 @@ fun HomeScreen(
     val topicAffinities by viewModel.topicAffinities.collectAsState()
     val authorAffinities by viewModel.authorAffinities.collectAsState()
     val isRunningCycle by viewModel.isRunningCycle.collectAsState()
+    val appUpdateState by viewModel.appUpdateState.collectAsState()
 
     var selectedTab by remember { mutableIntStateOf(0) } // 0 = For You, 1 = Following
 
@@ -132,7 +136,17 @@ fun HomeScreen(
                             }
                         }
                         IconButton(onClick = onSettingsClick) {
-                            Icon(Icons.Filled.Settings, contentDescription = "設定")
+                            BadgedBox(
+                                badge = {
+                                    if (appUpdateState is AppUpdateUiState.Available ||
+                                        appUpdateState is AppUpdateUiState.ReadyToInstall
+                                    ) {
+                                        Badge()
+                                    }
+                                },
+                            ) {
+                                Icon(Icons.Filled.Settings, contentDescription = "設定")
+                            }
                         }
                     },
                 )
@@ -214,6 +228,8 @@ fun HomeScreen(
                         onReplyClick = { onReplyClick(originalPost.id) },
                         onRepostClick = { viewModel.repostAsHuman(originalPost) },
                         onBookmarkClick = { viewModel.toggleBookmark(originalPost) },
+                        mentionAccounts = accounts,
+                        onMentionClick = onProfileClick,
                     )
                 }
                 item { Spacer(Modifier.height(80.dp)) }

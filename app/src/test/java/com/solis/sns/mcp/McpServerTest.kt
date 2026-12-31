@@ -451,12 +451,35 @@ class McpServerTest {
             this.notifications.value = this.notifications.value + notifications
         }
         override fun observeNotifications(limit: Int) = notifications
+        override fun observeNotificationsForOwner(ownerAccountId: String?, limit: Int) =
+            notifications.map { list ->
+                list.filter { it.recipientAccountId == null || it.recipientAccountId == ownerAccountId }
+                    .sortedByDescending { it.createdAt }
+                    .take(limit)
+            }
+        override suspend fun getNotificationsForAccount(accountId: String, limit: Int) =
+            notifications.value
+                .filter { it.recipientAccountId == accountId || it.recipientAccountId == null }
+                .sortedByDescending { it.createdAt }
+                .take(limit)
         override suspend fun getAllNotifications() = notifications.value
         override suspend fun markAllNotificationsRead() {
             notifications.value = notifications.value.map { it.copy(isRead = true) }
         }
+        override suspend fun markOwnerNotificationsRead(ownerAccountId: String?) {
+            notifications.value = notifications.value.map {
+                if (it.recipientAccountId == null || it.recipientAccountId == ownerAccountId) {
+                    it.copy(isRead = true)
+                } else {
+                    it
+                }
+            }
+        }
         override suspend fun deleteNotificationsByActor(accountId: String) {
             notifications.value = notifications.value.filterNot { it.actorAccountId == accountId }
+        }
+        override suspend fun deleteNotificationsByRecipient(accountId: String) {
+            notifications.value = notifications.value.filterNot { it.recipientAccountId == accountId }
         }
         override suspend fun deleteAllFollows() = follows.clear()
         override suspend fun deleteAllLikes() = likes.clear()

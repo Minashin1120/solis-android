@@ -4,6 +4,7 @@ import com.solis.sns.core.notification.SolisNotificationHelper
 import com.solis.sns.core.time.Clock
 import com.solis.sns.data.local.dao.AccountDao
 import com.solis.sns.data.local.dao.EngagementDao
+import com.solis.sns.data.local.dao.MentionDao
 import com.solis.sns.data.local.dao.PostAnalysisDao
 import com.solis.sns.data.local.dao.PostDao
 import com.solis.sns.data.local.dao.SearchHistoryDao
@@ -20,6 +21,8 @@ import com.solis.sns.data.local.prefs.SolisSettings
 import com.solis.sns.domain.algorithm.AlgorithmSelfImprovementEngine
 import com.solis.sns.domain.algorithm.FeedRankingEngine
 import com.solis.sns.domain.algorithm.PostAnalysisService
+import com.solis.sns.domain.mention.MentionParser
+import com.solis.sns.domain.mention.MentionReactionPolicy
 import kotlinx.serialization.json.Json
 import java.util.UUID
 import kotlin.random.Random
@@ -48,6 +51,7 @@ class SimulationEngine(
     private val postDao: PostDao,
     private val postAnalysisDao: PostAnalysisDao,
     private val engagementDao: EngagementDao,
+    private val mentionDao: MentionDao,
     private val searchHistoryDao: SearchHistoryDao,
     private val preferences: AppPreferences,
     private val feedRankingEngine: FeedRankingEngine,
@@ -81,6 +85,9 @@ class SimulationEngine(
 
         // 1) Analyze pending posts first (including recent human posts before delayed reaction check)
         val analyzed = postAnalysisService.analyzePendingBatch(settings, limit = 4)
+
+        // 1b) Priority: react to pending @mentions of AI residents
+        repliesCreated += processPendingMentions(settings, manualTrigger = manualTrigger)
 
         // 2) Optionally pick a deferred search keyword (never real-time on search)
         val pickedSearchEntry = pickDeferredSearchEntry(settings)
@@ -228,7 +235,7 @@ class SimulationEngine(
                         val reply = contentGenerator.generateReply(ai, targetPost, settings)
                         if (reply != null) {
                             repliesCreated++
-                            if (targetAuthor.isHumanOwner) {
+                            if (targetAuthor.isHumanOwner && !mentionsAccount(reply, targetAuthor.id)) {
                                 notifyHuman(ai, "REPLY", reply.id, "${ai.displayName}: ${reply.content.take(60)}", settings, now)
                             }
                         }
@@ -267,6 +274,87 @@ class SimulationEngine(
         )
     }
 
+
+    /**
+     * Reacts to unprocessed mentions of autonomous AI residents with high
+     * probability after a short delay. Each mention is considered exactly
+     * once; repeat/mass mentions decay the probability (see
+     * [MentionReactionPolicy]). Generation goes through the normal
+     * budget/safety/provider pipeline in [AiContentGenerator.generateReply].
+     * Returns the number of replies created.
+     */
+    suspend fun processPendingMentions(
+        settings: SolisSettings,
+        manualTrigger: Boolean = false,
+        forceDue: Boolean = false,
+        limit: Int = 3,
+    ): Int {
+        if (settings.globalSimulationPaused && !manualTrigger) return 0
+        val now = clock.nowMs()
+        val currentHour = clock.currentHourOfDay()
+        var created = 0
+        var considered = 0
+        // Scan all pending mentions so older mentions for currently inactive residents never block
+        // newer mentions beyond a fixed LIMIT; only [limit] due mentions are considered per cycle.
+        for (mention in mentionDao.getAllUnprocessed()) {
+            if (considered >= limit) break
+            val target = accountDao.getById(mention.mentionedAccountId)
+            val post = postDao.getById(mention.postId)
+            val expired = MentionReactionPolicy.isExpired(mention.createdAt, now)
+            if (target == null || post == null || expired ||
+                target.isHumanOwner || target.isExternalAgent ||
+                target.isBlocked || target.isMuted ||
+                post.isHiddenBySafety || post.authorId == target.id ||
+                post.analysisStatus == AnalysisStatus.SKIPPED_SAFETY
+            ) {
+                mentionDao.markReactionProcessed(mention.postId, mention.mentionedAccountId, null, null)
+                continue
+            }
+            if (!MentionReactionPolicy.isDue(mention.createdAt, now, forceDue || manualTrigger)) continue
+            if (settings.timeOfDaySyncEnabled && !manualTrigger && !forceDue &&
+                !isAiActiveAtHour(target, currentHour)
+            ) {
+                continue // leave queued until the resident is active (or it expires)
+            }
+            considered++
+            val probability = MentionReactionPolicy.reactionProbability(
+                mentionCountInPost = mentionDao.countForPost(post.id),
+                recentMentionsFromSameAuthor = mentionDao.countRecentFromAuthor(
+                    mentionedAccountId = target.id,
+                    authorId = post.authorId,
+                    sinceMs = now - MentionReactionPolicy.RECENT_WINDOW_MS,
+                    excludePostId = post.id,
+                ),
+                recentReactionsByTarget = mentionDao.countRecentReactions(
+                    accountId = target.id,
+                    sinceMs = now - MentionReactionPolicy.RECENT_WINDOW_MS,
+                ),
+            )
+            val reply = if (random.nextDouble() < probability) {
+                contentGenerator.generateReply(target, post, settings, isMentionReaction = true)
+            } else {
+                null
+            }
+            mentionDao.markReactionProcessed(
+                postId = mention.postId,
+                mentionedAccountId = mention.mentionedAccountId,
+                reactionPostId = reply?.id,
+                reactedAt = if (reply != null) clock.nowMs() else null,
+            )
+            if (reply != null) {
+                created++
+                val postAuthor = accountDao.getById(post.authorId)
+                if (postAuthor?.isHumanOwner == true && !mentionsAccount(reply, postAuthor.id)) {
+                    notifyHuman(
+                        target, "REPLY", reply.id,
+                        "${target.displayName}: ${reply.content.take(60)}", settings, clock.nowMs(),
+                    )
+                }
+            }
+        }
+        return created
+    }
+
     private suspend fun pickDeferredSearchEntry(settings: SolisSettings) =
         if (!settings.searchHistoryDeferredGenEnabled) {
             null
@@ -282,6 +370,14 @@ class SimulationEngine(
                 null
             }
         }
+
+    /** True when a reply mentions [accountId], in which case MentionService already sent the notification. */
+    private suspend fun mentionsAccount(post: PostEntity, accountId: String): Boolean =
+        MentionParser.resolveMentionedAccounts(
+            content = post.content,
+            authorId = post.authorId,
+            accounts = accountDao.getAll(),
+        ).any { it.id == accountId }
 
     private suspend fun notifyHuman(
         actor: AccountEntity,

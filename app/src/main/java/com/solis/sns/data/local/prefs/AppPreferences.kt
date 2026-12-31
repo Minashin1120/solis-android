@@ -62,10 +62,14 @@ data class SolisSettings(
     val mcpServerEnabled: Boolean = false,
     val mcpBindMode: McpBindMode = McpBindMode.LOCALHOST_ONLY,
     val mcpPort: Int = 8765,
-    val mcpLanAllowPlaintextHttp: Boolean = false,
+    val settingsChatBudgetSeparated: Boolean = false,
+    val settingsChatDailyCallLimit: Int = DEFAULT_SETTINGS_CHAT_DAILY_CALL_LIMIT, // finite limit (only used when separated)
+    val settingsChatModelConfigId: String? = null,
+    val appUpdateAutoCheckEnabled: Boolean = true,
 ) {
     companion object {
         const val CURRENT_TOS_VERSION = 1
+        const val DEFAULT_SETTINGS_CHAT_DAILY_CALL_LIMIT = 30
 
         val DEFAULT_SPICE_ARCHETYPES = setOf(
             "SPICE_SHARP_TONGUE",
@@ -135,7 +139,13 @@ class AppPreferences(
                 McpBindMode.valueOf(prefs[KEY_MCP_BIND_MODE] ?: McpBindMode.LOCALHOST_ONLY.name)
             }.getOrDefault(McpBindMode.LOCALHOST_ONLY),
             mcpPort = (prefs[KEY_MCP_PORT] ?: 8765).coerceIn(1024, 65535),
-            mcpLanAllowPlaintextHttp = prefs[KEY_MCP_LAN_PLAINTEXT] ?: false,
+            settingsChatBudgetSeparated = prefs[KEY_SETTINGS_CHAT_BUDGET_SEPARATED] ?: false,
+            settingsChatDailyCallLimit = (prefs[KEY_SETTINGS_CHAT_DAILY_LIMIT]
+                ?: SolisSettings.DEFAULT_SETTINGS_CHAT_DAILY_CALL_LIMIT).let { raw ->
+                if (raw <= 0) SolisSettings.DEFAULT_SETTINGS_CHAT_DAILY_CALL_LIMIT else raw.coerceIn(1, 1000)
+            },
+            settingsChatModelConfigId = prefs[KEY_SETTINGS_CHAT_MODEL_ID],
+            appUpdateAutoCheckEnabled = prefs[KEY_APP_UPDATE_AUTO_CHECK] ?: true,
         )
     }
 
@@ -181,7 +191,10 @@ class AppPreferences(
             prefs[KEY_MCP_ENABLED] = updated.mcpServerEnabled
             prefs[KEY_MCP_BIND_MODE] = updated.mcpBindMode.name
             prefs[KEY_MCP_PORT] = updated.mcpPort
-            prefs[KEY_MCP_LAN_PLAINTEXT] = updated.mcpLanAllowPlaintextHttp
+            prefs[KEY_SETTINGS_CHAT_BUDGET_SEPARATED] = updated.settingsChatBudgetSeparated
+            prefs[KEY_SETTINGS_CHAT_DAILY_LIMIT] = updated.settingsChatDailyCallLimit
+            prefs[KEY_SETTINGS_CHAT_MODEL_ID] = updated.settingsChatModelConfigId
+            prefs[KEY_APP_UPDATE_AUTO_CHECK] = updated.appUpdateAutoCheckEnabled
         }
     }
 
@@ -244,7 +257,10 @@ class AppPreferences(
         private val KEY_MCP_ENABLED = booleanPreferencesKey("mcp_server_enabled")
         private val KEY_MCP_BIND_MODE = stringPreferencesKey("mcp_bind_mode")
         private val KEY_MCP_PORT = intPreferencesKey("mcp_port")
-        private val KEY_MCP_LAN_PLAINTEXT = booleanPreferencesKey("mcp_lan_plaintext")
+        private val KEY_SETTINGS_CHAT_BUDGET_SEPARATED = booleanPreferencesKey("settings_chat_budget_separated")
+        private val KEY_SETTINGS_CHAT_DAILY_LIMIT = intPreferencesKey("settings_chat_daily_call_limit")
+        private val KEY_SETTINGS_CHAT_MODEL_ID = stringPreferencesKey("settings_chat_model_config_id")
+        private val KEY_APP_UPDATE_AUTO_CHECK = booleanPreferencesKey("app_update_auto_check")
         private val KEY_DEVICE_INSTANCE_ID_ENC = stringPreferencesKey("device_instance_id_enc")
     }
 }

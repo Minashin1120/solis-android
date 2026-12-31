@@ -1,0 +1,296 @@
+package com.solis.sns.ui.settings
+
+import android.content.Intent
+import android.net.Uri
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.width
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
+import com.solis.sns.core.update.AppUpdateInstaller
+import com.solis.sns.data.update.GitHubAppUpdateClient
+import com.solis.sns.domain.update.AppRelease
+import com.solis.sns.ui.SolisViewModel
+import java.text.DateFormat
+import java.util.Date
+
+/**
+ * GitHub Releases based in-app update controls. Downloading is explicit and
+ * checksum-verified; installation is handed to Android's package installer.
+ */
+@Composable
+fun AppUpdateSection(viewModel: SolisViewModel) {
+    val context = LocalContext.current
+    val state by viewModel.appUpdateState.collectAsState()
+    var showPermissionDialog by remember { mutableStateOf(false) }
+
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 16.dp, vertical = 8.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        Text(
+            text = "現在のバージョン: ${viewModel.currentVersionName} (${viewModel.currentVersionCode})",
+            style = MaterialTheme.typography.bodyMedium,
+            fontWeight = FontWeight.Medium,
+        )
+        Text(
+            text = "GitHub Releases（${GitHubAppUpdateClient.REPOSITORY}）の最新版を確認します。" +
+                "APKはSHA-256チェックサムを検証してからインストーラーへ渡します。",
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+
+        when (val currentState = state) {
+            AppUpdateUiState.Idle -> {
+                Button(
+                    onClick = { viewModel.checkForAppUpdate(manual = true) },
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Text("更新を確認")
+                }
+            }
+
+            AppUpdateUiState.Checking -> {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    CircularProgressIndicator()
+                    Spacer(Modifier.width(12.dp))
+                    Text("GitHub Releasesを確認しています…")
+                }
+            }
+
+            is AppUpdateUiState.UpToDate -> {
+                Text(
+                    text = "最新版です（${currentState.latestRelease.tagName}）。" +
+                        "確認日時: ${formatDateTime(currentState.checkedAtEpochMs)}",
+                    style = MaterialTheme.typography.bodyMedium,
+                )
+                OutlinedButton(
+                    onClick = { viewModel.checkForAppUpdate(manual = true) },
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Text("もう一度確認")
+                }
+            }
+
+            is AppUpdateUiState.Available -> {
+                ReleaseSummary(currentState.release)
+                Button(
+                    onClick = { viewModel.downloadAppUpdate() },
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Text("${currentState.release.tagName} をダウンロード")
+                }
+                ReleasePageButton(currentState.release.htmlUrl)
+            }
+
+            is AppUpdateUiState.Downloading -> {
+                ReleaseSummary(currentState.release)
+                val fraction = currentState.progressFraction
+                if (fraction != null) {
+                    LinearProgressIndicator(
+                        progress = { fraction },
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                } else {
+                    LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+                }
+                Text(
+                    text = if (currentState.totalBytes > 0) {
+                        "${formatBytes(currentState.downloadedBytes)} / ${formatBytes(currentState.totalBytes)}"
+                    } else {
+                        "${formatBytes(currentState.downloadedBytes)} ダウンロード済み"
+                    },
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                OutlinedButton(
+                    onClick = { viewModel.cancelAppUpdateDownload() },
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Text("ダウンロードをキャンセル")
+                }
+            }
+
+            is AppUpdateUiState.ReadyToInstall -> {
+                ReleaseSummary(currentState.release)
+                Text(
+                    text = "ダウンロードとSHA-256検証が完了しました。",
+                    style = MaterialTheme.typography.bodyMedium,
+                )
+                Button(
+                    onClick = {
+                        if (AppUpdateInstaller.canRequestPackageInstalls(context)) {
+                            viewModel.installDownloadedAppUpdate(context)
+                        } else {
+                            showPermissionDialog = true
+                        }
+                    },
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Text("${currentState.release.tagName} をインストール")
+                }
+                if (!AppUpdateInstaller.canRequestPackageInstalls(context)) {
+                    Text(
+                        text = "インストールには、Androidの設定でこのアプリへ「不明なアプリのインストール」を許可する必要があります。",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+                ReleasePageButton(currentState.release.htmlUrl)
+            }
+
+            is AppUpdateUiState.Failed -> {
+                Text(
+                    text = currentState.message,
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.error,
+                )
+                val release = currentState.release
+                if (release != null) {
+                    ReleaseSummary(release)
+                }
+                if (currentState.downloadedApkFile != null) {
+                    Button(
+                        onClick = {
+                            if (AppUpdateInstaller.canRequestPackageInstalls(context)) {
+                                viewModel.installDownloadedAppUpdate(context)
+                            } else {
+                                showPermissionDialog = true
+                            }
+                        },
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Text("インストールを再試行")
+                    }
+                } else if (release != null) {
+                    Button(
+                        onClick = { viewModel.downloadAppUpdate() },
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Text("ダウンロードを再試行")
+                    }
+                }
+                OutlinedButton(
+                    onClick = { viewModel.checkForAppUpdate(manual = true) },
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Text("更新を再確認")
+                }
+                ReleasePageButton(release?.htmlUrl ?: GitHubAppUpdateClient.RELEASES_PAGE_URL)
+            }
+        }
+    }
+
+    if (showPermissionDialog) {
+        AlertDialog(
+            onDismissRequest = { showPermissionDialog = false },
+            title = { Text("インストール許可が必要です") },
+            text = {
+                Text(
+                    "GitHubから取得したAPKをインストールするには、Androidの設定でSolisへ" +
+                        "「不明なアプリのインストール」を許可してください。許可後、この画面に戻って" +
+                        "インストールボタンをもう一度押してください。\n\n" +
+                        "署名が現在のアプリと異なるAPKは、許可してもAndroidが上書き更新を拒否します。",
+                )
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        showPermissionDialog = false
+                        context.startActivity(AppUpdateInstaller.unknownAppSourcesIntent(context))
+                    },
+                ) {
+                    Text("Androidの設定を開く")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showPermissionDialog = false }) {
+                    Text("キャンセル")
+                }
+            },
+        )
+    }
+}
+
+@Composable
+private fun ReleaseSummary(release: AppRelease) {
+    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        Text(
+            text = "新しいバージョン: ${release.tagName}",
+            style = MaterialTheme.typography.bodyMedium,
+            fontWeight = FontWeight.Bold,
+        )
+        if (release.apkAsset.sizeBytes > 0) {
+            Text(
+                text = "APKサイズ: ${formatBytes(release.apkAsset.sizeBytes)}",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
+        val notes = release.notes.trim()
+        if (notes.isNotEmpty()) {
+            Text(
+                text = notes.take(MAX_RELEASE_NOTES_CHARS),
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            if (notes.length > MAX_RELEASE_NOTES_CHARS) {
+                Text(
+                    text = "（リリースノートは一部のみ表示しています）",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun ReleasePageButton(url: String) {
+    val context = LocalContext.current
+    TextButton(
+        onClick = {
+            context.startActivity(
+                Intent(Intent.ACTION_VIEW, Uri.parse(url))
+                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+            )
+        },
+    ) {
+        Text("GitHubのリリースページを開く")
+    }
+}
+
+private fun formatBytes(bytes: Long): String = when {
+    bytes >= 1_000_000 -> "%.1f MB".format(bytes / 1_000_000.0)
+    bytes >= 1_000 -> "%.1f KB".format(bytes / 1_000.0)
+    else -> "$bytes B"
+}
+
+private fun formatDateTime(epochMs: Long): String =
+    DateFormat.getDateTimeInstance(DateFormat.SHORT, DateFormat.SHORT).format(Date(epochMs))
+
+private const val MAX_RELEASE_NOTES_CHARS = 2_000

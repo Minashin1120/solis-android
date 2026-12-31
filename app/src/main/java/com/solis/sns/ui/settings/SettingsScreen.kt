@@ -6,17 +6,22 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
+import androidx.compose.material.icons.filled.Chat
+import androidx.compose.material.icons.filled.Search
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -28,6 +33,7 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.ListItem
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
@@ -42,12 +48,19 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.solis.sns.data.export.ImportMode
-import com.solis.sns.data.local.prefs.ThemeMode
+import com.solis.sns.data.local.prefs.SolisSettings
+import com.solis.sns.domain.settings.SettingCategory
+import com.solis.sns.domain.settings.SettingDanger
+import com.solis.sns.domain.settings.SettingDescriptor
+import com.solis.sns.domain.settings.SettingType
+import com.solis.sns.domain.settings.SettingValue
+import com.solis.sns.domain.settings.SettingsRegistry
 import com.solis.sns.ui.SolisViewModel
 
-@OptIn(ExperimentalMaterial3Api::class)
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
 fun SettingsScreen(
     viewModel: SolisViewModel,
@@ -58,13 +71,14 @@ fun SettingsScreen(
     onOpenMcp: () -> Unit,
     onOpenAlgorithmInsight: () -> Unit,
     onOpenTerms: () -> Unit,
+    onOpenSettingsChat: () -> Unit,
 ) {
     val context = LocalContext.current
     val settings by viewModel.settings.collectAsState()
-    val providers by viewModel.providers.collectAsState()
     val accounts by viewModel.accounts.collectAsState()
     val isRunningCycle by viewModel.isRunningCycle.collectAsState()
 
+    var searchQuery by remember { mutableStateOf("") }
     var pendingImportUri by remember { mutableStateOf<Uri?>(null) }
     var showResetSocialConfirm by remember { mutableStateOf(false) }
     var showFactoryResetConfirm by remember { mutableStateOf(false) }
@@ -83,6 +97,26 @@ fun SettingsScreen(
 
     val aiCount = remember(accounts) { accounts.count { !it.isHumanOwner && !it.isExternalAgent } }
 
+    val filteredDescriptors = remember(searchQuery) { SettingsRegistry.filterSettings(searchQuery) }
+    val filteredNavItems = remember(searchQuery) { SettingsRegistry.filterNavItems(searchQuery) }
+    val dataKeywords = listOf("データ", "バックアップ", "エクスポート", "インポート", "初期化", "リセット", "backup", "export")
+    val dataQuery = searchQuery.trim().lowercase()
+    val showDataSection = dataQuery.isBlank() || dataKeywords.any { dataQuery.contains(it) || it.contains(dataQuery) }
+    val updateKeywords = listOf("更新", "アップデート", "バージョン", "github", "リリース", "apk", "update")
+    val showUpdateSection = dataQuery.isBlank() || updateKeywords.any { dataQuery.contains(it) || it.contains(dataQuery) }
+
+    val navCallback: (String) -> (() -> Unit) = { key ->
+        when (key) {
+            "providers" -> onOpenProviders
+            "modelRouting" -> onOpenModelRouting
+            "ecosystem" -> onOpenEcosystem
+            "mcp" -> onOpenMcp
+            "algorithm" -> onOpenAlgorithmInsight
+            "terms" -> onOpenTerms
+            else -> ({})
+        }
+    }
+
     Scaffold(
         topBar = {
             TopAppBar(
@@ -90,6 +124,11 @@ fun SettingsScreen(
                 navigationIcon = {
                     IconButton(onClick = onBack) {
                         Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "戻る")
+                    }
+                },
+                actions = {
+                    IconButton(onClick = onOpenSettingsChat) {
+                        Icon(Icons.Filled.Chat, contentDescription = "設定アシスタント")
                     }
                 },
             )
@@ -101,132 +140,106 @@ fun SettingsScreen(
                 .padding(padding)
                 .verticalScroll(rememberScrollState()),
         ) {
-            Column(
-                modifier = Modifier.padding(16.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                Text("AI 稼働コントロール", style = MaterialTheme.typography.titleSmall)
-                Button(
-                    onClick = { viewModel.runSimulationCycleNow() },
-                    enabled = !isRunningCycle,
+            Column(modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp)) {
+                OutlinedTextField(
+                    value = searchQuery,
+                    onValueChange = { searchQuery = it },
                     modifier = Modifier.fillMaxWidth(),
-                ) {
-                    Text(if (isRunningCycle) "AIサイクル実行中..." else "今すぐAIサイクル実行 (現在AI住人 $aiCount/${settings.maxAiResidents}人)")
-                }
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text("全AI活動を一時停止", style = MaterialTheme.typography.bodyMedium)
-                        Text("定期実行と自動生成をすべて停止します", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    }
-                    Switch(
-                        checked = settings.globalSimulationPaused,
-                        onCheckedChange = { p -> viewModel.updateSettings { it.copy(globalSimulationPaused = p) } },
-                    )
-                }
-            }
-
-            HorizontalDivider()
-
-            SettingsNavRow("AI プロバイダー・モデル・予算", "登録済み ${providers.size}件 / 予算上限・個別停止・1ストライク保護", onOpenProviders)
-            SettingsNavRow("用途別モデル割り当て (全8ロール)", "投稿・スパイス・ペルソナ・分析・Vision・自己改善・画像・安全チェック", onOpenModelRouting)
-            SettingsNavRow("SNS・AI エコシステム詳細設定", "上限人数・ペース・スパイス・閲覧割合・バズ上限・画像生成・検索反映", onOpenEcosystem)
-            SettingsNavRow("MCP 外部エージェント連携", if (settings.mcpServerEnabled) "サーバー稼働中 (${settings.mcpBindMode.name})" else "停止中（Muse等の外部AI参加）", onOpenMcp)
-            SettingsNavRow("アルゴリズム解析・バージョン管理", "学習済み重みの確認・ロールバック・使用統計", onOpenAlgorithmInsight)
-            SettingsNavRow("利用規約・プロバイダーポリシー", "Solis利用規約と各LLM規約への準拠方針", onOpenTerms)
-
-            HorizontalDivider()
-
-            Column(
-                modifier = Modifier.padding(16.dp),
-                verticalArrangement = Arrangement.spacedBy(10.dp),
-            ) {
-                Text("表示・通知", style = MaterialTheme.typography.titleSmall)
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    listOf(
-                        ThemeMode.SYSTEM to "端末連動",
-                        ThemeMode.LIGHT to "ライト",
-                        ThemeMode.DARK to "ダーク",
-                    ).forEach { (mode, label) ->
-                        FilterChip(
-                            selected = settings.themeMode == mode,
-                            onClick = { viewModel.updateSettings { it.copy(themeMode = mode) } },
-                            label = { Text(label) },
-                        )
-                    }
-                }
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text("SNS OS通知", style = MaterialTheme.typography.bodyMedium)
-                        Text("返信・いいね・リポスト・フォローの通知（アルゴリズム更新は通知しません）", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    }
-                    Switch(
-                        checked = settings.snsOsNotificationsEnabled,
-                        onCheckedChange = { on -> viewModel.updateSettings { it.copy(snsOsNotificationsEnabled = on) } },
-                    )
-                }
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text("デバッグモード（アルゴリズム可視化）", style = MaterialTheme.typography.bodyMedium)
-                        Text("使用モデル・8特徴量スコア・外部MCPバッジ・ペルソナ情報を表示", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    }
-                    Switch(
-                        checked = settings.debugMode,
-                        onCheckedChange = { on -> viewModel.updateSettings { it.copy(debugMode = on) } },
-                    )
-                }
-            }
-
-            HorizontalDivider()
-
-            Column(
-                modifier = Modifier.padding(16.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                Text("データバックアップ・初期化", style = MaterialTheme.typography.titleSmall)
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
-                    OutlinedButton(
-                        onClick = { exportLauncher.launch("solis_backup.zip") },
-                        modifier = Modifier.weight(1f),
-                    ) {
-                        Text("全データエクスポート")
-                    }
-                    OutlinedButton(
-                        onClick = { importLauncher.launch(arrayOf("application/zip", "application/octet-stream", "*/*")) },
-                        modifier = Modifier.weight(1f),
-                    ) {
-                        Text("ZIPインポート")
-                    }
-                }
-                Text(
-                    text = "エクスポートには投稿・住人・分析・検索履歴・画像が含まれ、APIキーとMCPトークンは安全のため除外されます。",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    singleLine = true,
+                    leadingIcon = { Icon(Icons.Filled.Search, contentDescription = null) },
+                    placeholder = { Text("設定を検索（名前・説明）") },
                 )
                 Spacer(Modifier.height(4.dp))
-                OutlinedButton(
-                    onClick = { showResetSocialConfirm = true },
-                    modifier = Modifier.fillMaxWidth(),
-                ) {
-                    Text("SNSデータをリセット（APIキー・モデル設定は保持）")
+                TextButton(onClick = onOpenSettingsChat) {
+                    Icon(Icons.Filled.Chat, contentDescription = null)
+                    Spacer(Modifier.width(6.dp))
+                    Text("設定アシスタントに相談する")
                 }
-                OutlinedButton(
-                    onClick = { showFactoryResetConfirm = true },
-                    colors = ButtonDefaults.outlinedButtonColors(contentColor = MaterialTheme.colorScheme.error),
-                    modifier = Modifier.fillMaxWidth(),
+            }
+
+            val anyShown = filteredDescriptors.isNotEmpty() || filteredNavItems.isNotEmpty() || showDataSection || showUpdateSection
+            if (!anyShown) {
+                Text(
+                    text = "「${searchQuery}」に一致する設定は見つかりませんでした。",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.padding(16.dp),
+                )
+            }
+
+            SettingCategory.entries.forEach { category ->
+                val descriptors = filteredDescriptors.filter { it.category == category }
+                val navItems = filteredNavItems.filter { it.category == category }
+                val showDataHere = category == SettingCategory.DATA && showDataSection
+                val showUpdateHere = category == SettingCategory.UPDATE && showUpdateSection
+                if (descriptors.isEmpty() && navItems.isEmpty() && !showDataHere && !showUpdateHere) return@forEach
+
+                HorizontalDivider()
+                Column(
+                    modifier = Modifier.padding(vertical = 8.dp),
+                    verticalArrangement = Arrangement.spacedBy(2.dp),
                 ) {
-                    Text("完全初期化（全データ・APIキー・MCP設定を削除）")
+                    Text(
+                        text = category.labelJa,
+                        style = MaterialTheme.typography.titleSmall,
+                        color = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp),
+                    )
+
+                    if (category == SettingCategory.SIMULATION) {
+                        Column(
+                            modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp),
+                        ) {
+                            Button(
+                                onClick = { viewModel.runSimulationCycleNow() },
+                                enabled = !isRunningCycle,
+                                modifier = Modifier.fillMaxWidth(),
+                            ) {
+                                Text(
+                                    if (isRunningCycle) {
+                                        "AIサイクル実行中..."
+                                    } else {
+                                        "今すぐAIサイクル実行 (現在AI住人 $aiCount/${settings.maxAiResidents}人)"
+                                    },
+                                )
+                            }
+                        }
+                    }
+
+                    if (showUpdateHere) {
+                        AppUpdateSection(viewModel = viewModel)
+                    }
+
+                    descriptors.forEach { descriptor ->
+                        SettingControlRow(
+                            descriptor = descriptor,
+                            settings = settings,
+                            onApply = { value, confirmed ->
+                                viewModel.applySettingValue(
+                                    key = descriptor.key,
+                                    value = value,
+                                    confirmedDanger = confirmed,
+                                )
+                            },
+                        )
+                    }
+
+                    navItems.forEach { item ->
+                        SettingsNavRow(
+                            title = item.nameJa,
+                            subtitle = item.descriptionJa,
+                            onClick = navCallback(item.key),
+                        )
+                    }
+
+                    if (showDataHere) {
+                        DataSection(
+                            onExport = { exportLauncher.launch("solis_backup.zip") },
+                            onImport = { importLauncher.launch(arrayOf("application/zip", "application/octet-stream", "*/*")) },
+                            onResetSocial = { showResetSocialConfirm = true },
+                            onFactoryReset = { showFactoryResetConfirm = true },
+                        )
+                    }
                 }
             }
 
@@ -293,6 +306,262 @@ fun SettingsScreen(
                 TextButton(onClick = { showFactoryResetConfirm = false }) { Text("キャンセル") }
             },
         )
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun SettingControlRow(
+    descriptor: SettingDescriptor,
+    settings: SolisSettings,
+    onApply: (SettingValue, Boolean) -> Unit,
+) {
+    var showNumberDialog by remember { mutableStateOf(false) }
+    var numberInput by remember { mutableStateOf("") }
+    var numberError by remember { mutableStateOf<String?>(null) }
+    var pendingDangerValue by remember(descriptor.key) { mutableStateOf<SettingValue?>(null) }
+    val requestApply: (SettingValue) -> Unit = { value ->
+        if (descriptor.danger != SettingDanger.NORMAL) {
+            pendingDangerValue = value
+        } else {
+            onApply(value, false)
+        }
+    }
+
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 16.dp, vertical = 8.dp),
+        verticalArrangement = Arrangement.spacedBy(4.dp),
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.Top,
+        ) {
+            Column(modifier = Modifier.weight(1f)) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text(
+                        text = descriptor.nameJa,
+                        style = MaterialTheme.typography.bodyMedium,
+                        fontWeight = FontWeight.Medium,
+                    )
+                    if (descriptor.danger != SettingDanger.NORMAL) {
+                        Text(
+                            text = if (descriptor.danger == SettingDanger.DANGEROUS) " 危険" else " 要確認",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.error,
+                        )
+                    }
+                }
+                Text(
+                    text = descriptor.descriptionJa,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+            if (descriptor.type == SettingType.BOOLEAN) {
+                val checked = (descriptor.read(settings) as SettingValue.Bool).value
+                Switch(
+                    checked = checked,
+                    onCheckedChange = { on -> requestApply(SettingValue.Bool(on)) },
+                )
+            }
+        }
+
+        when (descriptor.type) {
+            SettingType.ENUM -> {
+                val current = (descriptor.read(settings) as SettingValue.EnumVal).value
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
+                    descriptor.options.forEach { option ->
+                        FilterChip(
+                            selected = current == option.value,
+                            onClick = { requestApply(SettingValue.EnumVal(option.value)) },
+                            label = { Text(option.labelJa, style = MaterialTheme.typography.labelSmall) },
+                        )
+                    }
+                }
+            }
+
+            SettingType.INT, SettingType.DOUBLE -> {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(
+                        text = descriptor.format(settings),
+                        style = MaterialTheme.typography.bodyMedium,
+                        fontWeight = FontWeight.Bold,
+                    )
+                    OutlinedButton(onClick = {
+                        numberInput = when (val v = descriptor.read(settings)) {
+                            is SettingValue.IntVal -> v.value.toString()
+                            is SettingValue.DoubleVal -> v.value.toString()
+                            else -> ""
+                        }
+                        numberError = null
+                        showNumberDialog = true
+                    }) {
+                        Text("変更")
+                    }
+                }
+            }
+
+            SettingType.BOOLEAN -> Unit
+        }
+    }
+
+    if (showNumberDialog) {
+        AlertDialog(
+            onDismissRequest = { showNumberDialog = false },
+            title = { Text("${descriptor.nameJa} を変更") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(descriptor.descriptionJa, style = MaterialTheme.typography.bodySmall)
+                    val rangeHint = when (descriptor.type) {
+                        SettingType.INT -> descriptor.intRange?.let { "${it.first}〜${it.last}" }.orEmpty()
+                        SettingType.DOUBLE -> descriptor.doubleRange?.let { "${it.start}〜${it.endInclusive}" }.orEmpty()
+                        else -> ""
+                    }
+                    if (rangeHint.isNotEmpty()) {
+                        Text("許可範囲: $rangeHint", style = MaterialTheme.typography.labelSmall)
+                    }
+                    OutlinedTextField(
+                        value = numberInput,
+                        onValueChange = {
+                            numberInput = it
+                            numberError = null
+                        },
+                        singleLine = true,
+                        isError = numberError != null,
+                    )
+                    if (numberError != null) {
+                        Text(
+                            text = numberError!!,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.error,
+                        )
+                    }
+                }
+            },
+            confirmButton = {
+                Button(onClick = {
+                    val raw = numberInput.trim()
+                    if (descriptor.type == SettingType.INT) {
+                        val parsed = raw.toIntOrNull()
+                        val range = descriptor.intRange
+                        when {
+                            parsed == null -> numberError = "整数を入力してください"
+                            range != null && parsed !in range ->
+                                numberError = "許可範囲 ${range.first}〜${range.last} の外です"
+                            else -> {
+                                requestApply(SettingValue.IntVal(parsed))
+                                showNumberDialog = false
+                            }
+                        }
+                    } else {
+                        val parsed = raw.toDoubleOrNull()
+                        val range = descriptor.doubleRange
+                        when {
+                            parsed == null -> numberError = "数値を入力してください"
+                            range != null && parsed !in range ->
+                                numberError = "許可範囲 ${range.start}〜${range.endInclusive} の外です"
+                            else -> {
+                                requestApply(SettingValue.DoubleVal(parsed))
+                                showNumberDialog = false
+                            }
+                        }
+                    }
+                }) { Text("適用") }
+            },
+            dismissButton = {
+                TextButton(onClick = { showNumberDialog = false }) { Text("キャンセル") }
+            },
+        )
+    }
+
+    val pendingValue = pendingDangerValue
+    if (pendingValue != null) {
+        val dangerLabel = if (descriptor.danger == SettingDanger.DANGEROUS) "危険" else "要確認"
+        AlertDialog(
+            onDismissRequest = { pendingDangerValue = null },
+            title = { Text("${descriptor.nameJa} を変更しますか？") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        text = "危険度「$dangerLabel」の設定です。内容を確認し、意図した変更である場合のみ適用してください。",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.error,
+                    )
+                    Text(descriptor.descriptionJa, style = MaterialTheme.typography.bodySmall)
+                    Text(
+                        text = "${descriptor.format(settings)} → ${descriptor.formatValue(pendingValue)}",
+                        style = MaterialTheme.typography.bodyMedium,
+                        fontWeight = FontWeight.Bold,
+                    )
+                }
+            },
+            confirmButton = {
+                Button(onClick = {
+                    onApply(pendingValue, true)
+                    pendingDangerValue = null
+                }) { Text("内容を確認して適用") }
+            },
+            dismissButton = {
+                TextButton(onClick = { pendingDangerValue = null }) { Text("キャンセル") }
+            },
+        )
+    }
+}
+
+@Composable
+private fun DataSection(
+    onExport: () -> Unit,
+    onImport: () -> Unit,
+    onResetSocial: () -> Unit,
+    onFactoryReset: () -> Unit,
+) {
+    Column(
+        modifier = Modifier.padding(16.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+            OutlinedButton(
+                onClick = onExport,
+                modifier = Modifier.weight(1f),
+            ) {
+                Text("全データエクスポート")
+            }
+            OutlinedButton(
+                onClick = onImport,
+                modifier = Modifier.weight(1f),
+            ) {
+                Text("ZIPインポート")
+            }
+        }
+        Text(
+            text = "エクスポートには投稿・住人・分析・検索履歴・画像が含まれ、APIキーとMCPトークンは安全のため除外されます。",
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+        Spacer(Modifier.height(4.dp))
+        OutlinedButton(
+            onClick = onResetSocial,
+            modifier = Modifier.fillMaxWidth(),
+        ) {
+            Text("SNSデータをリセット（APIキー・モデル設定は保持）")
+        }
+        OutlinedButton(
+            onClick = onFactoryReset,
+            colors = ButtonDefaults.outlinedButtonColors(contentColor = MaterialTheme.colorScheme.error),
+            modifier = Modifier.fillMaxWidth(),
+        ) {
+            Text("完全初期化（全データ・APIキー・MCP設定を削除）")
+        }
     }
 }
 

@@ -14,6 +14,8 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
@@ -25,10 +27,14 @@ import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Slider
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
@@ -36,6 +42,7 @@ import com.solis.sns.data.local.prefs.ActivityPace
 import com.solis.sns.data.local.prefs.SearchTopicStrength
 import com.solis.sns.data.local.prefs.SpiceMode
 import com.solis.sns.domain.safety.ProviderSafetyPolicy
+import com.solis.sns.domain.settings.SettingValue
 import com.solis.sns.domain.simulation.PersonaArchetypes
 import com.solis.sns.ui.SolisViewModel
 
@@ -46,6 +53,9 @@ fun EcosystemCustomizationScreen(
     onBack: () -> Unit,
 ) {
     val s by viewModel.settings.collectAsState()
+    var pendingMobileData by remember { mutableStateOf<Boolean?>(null) }
+    var pendingDailyLimit by remember { mutableStateOf<Int?>(null) }
+    var draftDailyLimit by remember(s.dailyApiCallLimit) { mutableStateOf(s.dailyApiCallLimit) }
 
     Scaffold(
         topBar = {
@@ -105,14 +115,14 @@ fun EcosystemCustomizationScreen(
                 title = "モバイル回線でもバックグラウンド実行",
                 subtitle = "OFF（初期値）の場合は Wi-Fi 接続時のみ定期実行します",
                 checked = s.allowBackgroundOnMobileData,
-                onCheckedChange = { on -> viewModel.updateSettings { it.copy(allowBackgroundOnMobileData = on) } },
+                onCheckedChange = { on -> pendingMobileData = on },
             )
 
             HorizontalDivider()
             SectionTitle("スパイス住人（クセ強キャラ・規約準拠）")
             FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                 listOf(
-                    SpiceMode.AUTO_POPULATION to "人口連動 (0→8→15→22%)",
+                    SpiceMode.AUTO_POPULATION to "人口連動 (10→15→20→25%)",
                     SpiceMode.OFF to "OFF",
                     SpiceMode.LOW_10 to "10%",
                     SpiceMode.STANDARD_18 to "18%",
@@ -263,13 +273,82 @@ fun EcosystemCustomizationScreen(
                 style = MaterialTheme.typography.bodySmall,
             )
             Slider(
-                value = s.dailyApiCallLimit.toFloat(),
-                onValueChange = { v -> viewModel.updateSettings { it.copy(dailyApiCallLimit = (v.toInt() / 10) * 10) } },
+                value = draftDailyLimit.toFloat(),
+                onValueChange = { v -> draftDailyLimit = (v.toInt() / 10) * 10 },
+                onValueChangeFinished = {
+                    if (draftDailyLimit != s.dailyApiCallLimit) pendingDailyLimit = draftDailyLimit
+                },
                 valueRange = 0f..500f,
             )
 
             Spacer(Modifier.height(32.dp))
         }
+    }
+
+    pendingMobileData?.let { on ->
+        AlertDialog(
+            onDismissRequest = { pendingMobileData = null },
+            title = { Text("モバイル回線でのバックグラウンド実行を変更しますか？") },
+            text = {
+                Text(
+                    "危険度「要確認」の設定です。モバイル回線でもAIサイクルが実行され、API消費が増える可能性があります。",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.error,
+                )
+            },
+            confirmButton = {
+                Button(onClick = {
+                    viewModel.applySettingValue(
+                        key = "allowBackgroundOnMobileData",
+                        value = SettingValue.Bool(on),
+                        confirmedDanger = true,
+                    )
+                    pendingMobileData = null
+                }) { Text("内容を確認して適用") }
+            },
+            dismissButton = {
+                TextButton(onClick = { pendingMobileData = null }) { Text("キャンセル") }
+            },
+        )
+    }
+
+    pendingDailyLimit?.let { limit ->
+        AlertDialog(
+            onDismissRequest = {
+                draftDailyLimit = s.dailyApiCallLimit
+                pendingDailyLimit = null
+            },
+            title = { Text("1日の全体APIコール上限を変更しますか？") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        "危険度「要確認」の設定です。上限を引き上げる（0は無制限）とAPI料金が増える可能性があります。",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.error,
+                    )
+                    Text(
+                        "${if (s.dailyApiCallLimit == 0) "無制限" else "${s.dailyApiCallLimit}回"} → ${if (limit == 0) "無制限" else "${limit}回"}",
+                        style = MaterialTheme.typography.bodyMedium,
+                    )
+                }
+            },
+            confirmButton = {
+                Button(onClick = {
+                    viewModel.applySettingValue(
+                        key = "dailyApiCallLimit",
+                        value = SettingValue.IntVal(limit),
+                        confirmedDanger = true,
+                    )
+                    pendingDailyLimit = null
+                }) { Text("内容を確認して適用") }
+            },
+            dismissButton = {
+                TextButton(onClick = {
+                    draftDailyLimit = s.dailyApiCallLimit
+                    pendingDailyLimit = null
+                }) { Text("キャンセル") }
+            },
+        )
     }
 }
 

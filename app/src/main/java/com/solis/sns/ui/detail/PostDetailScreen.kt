@@ -158,6 +158,8 @@ fun PostDetailScreen(
                         onReplyClick = { onReplyClick(chainPost.id) },
                         onRepostClick = { viewModel.repostAsHuman(chainPost) },
                         onBookmarkClick = { viewModel.toggleBookmark(chainPost) },
+                        mentionAccounts = accounts,
+                        onMentionClick = onProfileClick,
                         modifier = if (isTarget) {
                             Modifier.background(MaterialTheme.colorScheme.surfaceVariant)
                         } else {
@@ -198,6 +200,8 @@ fun PostDetailScreen(
                         onReplyClick = { onReplyClick(reply.id) },
                         onRepostClick = { viewModel.repostAsHuman(reply) },
                         onBookmarkClick = { viewModel.toggleBookmark(reply) },
+                        mentionAccounts = accounts,
+                        onMentionClick = onProfileClick,
                     )
                 }
                 item { Spacer(Modifier.height(72.dp)) }

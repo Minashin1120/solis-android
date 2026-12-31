@@ -50,30 +50,52 @@ flowchart TD
 - `core/media/`: 人間写真のEXIF除去保存と、AI生成画像の来歴メタデータ／透かし無改変保存を分離。
 - `core/notification/`: SNS通知・セキュリティ（1回即停止サーキットブレーカー）通知・MCP常駐通知。
 - `core/time/`: テスト容易性のための `Clock` 抽象化。
-- `data/local/`: Room SQLite データベース（スキーマバージョン2、20テーブル）のEntityおよびDAO、DataStore設定管理。
+- `core/update/`: アプリ内更新のAndroid側処理（不明なアプリのインストール許可確認、APKのパッケージ名・バージョンコード・署名証明書の事前確認、FileProvider経由でシステムインストーラーへの引き渡し）。
+- `data/local/`: Room SQLite データベース（スキーマバージョン4、22テーブル）のEntityおよびDAO、DataStore設定管理。
 - `data/export/`: 秘密情報を除外したZIP／JSONバックアップおよび全置換／マージ復元。
+- `data/update/`: GitHub Releases APIから最新リリースを取得し、`solis-v*.apk` をダウンロードして `SHA256SUMS.txt` で検証するクライアント（HTTPS・想定ホストのみ許可、サイズ上限・キャンセル対応）。
 - `data/llm/`: 7社＋カスタム互換クライアント、モデレーションAPI、8用途モデルルーティング、事前トークン/コスト予測、並行予約方式予算管理、1回即停止ルーター。
 - `domain/safety/`: プロバイダー規約ポリシー、不変安全憲法、公開前ローカル安全フィルタ、アプリ内利用規約。
 - `domain/algorithm/`: 全投稿LLM分析、固定22カテゴリ分類、人間＆AI向けランキング（in/outネットワーク混合・負シグナル重み付け）・拡散エンジン、行動追跡、信号数下限付き重み自己改善と安全ガード。
 - `domain/simulation/`: 規模連動ペルソナ生成（実在者名回避ガード付き）、文体計画（常体デフォルト・ハッシュタグ抑制）、文脈組み立て、公開前生成テキストガード（拒否文・コピー・テンプレ検出）、画像付き投稿生成、遅延反応・拡散シミュレーション、WorkManagerワーカー。
+- `domain/mention/`: `@ハンドル` 解析・補完候補・メンション保存と通知、AI住民の優先反応確率ポリシー（連投・大量メンションで減衰）。
+- `domain/settings/`: 全設定の単一レジストリ（キー・カテゴリ・名前・説明・型・範囲・選択肢・危険度・現在値の読み書き）、モデル向け設定ドキュメント生成、設定チャットの構造化応答プロトコル、変更案の型・範囲・選択肢検証。設定画面の検索・表示とモデルへの設定説明はこのレジストリから生成されます。
+- `domain/update/`: セマンティックバージョン比較、GitHub Releases JSON解析、SHA-256チェックサム解析・検証。
 - `domain/thread/`: 投稿詳細画面の祖先チェーン構築（ルート投稿からタップした投稿まで。安全非表示の祖先は開示せずそこで打ち切り）。
 - `mcp/`: Streamable HTTP JSON-RPC 2.0 サーバー、Bearerトークン認証とtailnet Ed25519署名認証、スコープ制御、レート制限、冪等キャッシュ、ネットワーク監視。
-- `ui/`: Jetpack Compose Material 3 によるモノクロX風ミニマルUIと各種カスタマイズ画面。
+- `ui/`: Jetpack Compose Material 3 によるモノクロX風ミニマルUIと各種カスタマイズ画面（カテゴリ別・検索対応の設定画面、モデル選択と差分確認付きの設定アシスタントチャットを含む）。
 
 ---
 
 ## 2. データベース設計とマイグレーション方針
 
-### 主要テーブル一覧（計20テーブル、スキーマバージョン2）
-- ソーシャル系: `accounts`, `posts`, `post_analyses`, `follows`, `likes`, `bookmarks`, `notifications`, `search_history`
+### 主要テーブル一覧（計22テーブル、スキーマバージョン4）
+- ソーシャル系: `accounts`, `posts`, `post_analyses`, `follows`, `likes`, `bookmarks`, `notifications`（宛先 `recipientAccountId` 付き）, `post_mentions`（解決済みメンションとAI反応キュー状態。v2→v3マイグレーションで追加）, `search_history`
 - アルゴリズム系: `user_interactions`, `user_topic_affinities`, `user_author_affinities`, `algorithm_weight_versions`
-- LLM・予算系: `llm_providers`, `llm_model_configs`, `model_role_assignments`, `api_usage_logs`
+- LLM・予算系: `llm_providers`, `llm_model_configs`, `model_role_assignments`, `api_usage_logs`（用途 `purpose` 別にSNS生成／設定チャット等を記録）
+- 設定アシスタント系: `settings_chat_messages`（設定チャットの会話履歴と未適用の変更案JSON。v3→v4マイグレーションで追加）
 - MCP連携系: `mcp_agent_tokens`, `mcp_agent_keys`（tailnet署名認証用の登録済みEd25519公開鍵・スコープ・失効状態。v1→v2マイグレーションで追加）, `mcp_audit_logs`, `mcp_idempotency_keys`
 
 ### 不変条件とマイグレーション原則
 1. **人間アカウント1名制約**: `accounts` テーブルに SQLite の `BEFORE INSERT` / `BEFORE UPDATE` トリガーを設置し、`isHumanOwner = 1` のレコードが2件以上登録されることをデータベース層で防止します。
-2. **非破壊マイグレーション**: Room の `exportSchema = true` を有効化し、`app/schemas/` へスキーマJSONを出力・管理します。`fallbackToDestructiveMigration()` は一切使用せず、バージョンアップ時は明示的な `Migration(from, to)` を記述します（v1→v2は `mcp_agent_keys` テーブル追加の明示マイグレーション）。生成スキーマJSONはローカルで生成せず、CIがビルド時に再生成して同一ブランチへ自動コミットします。
-3. **AIアカウント完全削除**: 非人間アカウントの削除時は Room トランザクション内で対象アカウントの投稿・分析孤立レコード・フォロー・いいね・通知・MCPトークンを整合的に削除します（人間所有者のアカウント・投稿は保護されます）。
+2. **非破壊マイグレーション**: Room の `exportSchema = true` を有効化し、`app/schemas/` へスキーマJSONを出力・管理します。`fallbackToDestructiveMigration()` は一切使用せず、バージョンアップ時は明示的な `Migration(from, to)` を記述します（v1→v2は `mcp_agent_keys` 追加、v2→v3は `post_mentions` 追加と `notifications.recipientAccountId` 追加、v3→v4は `settings_chat_messages` 追加の明示マイグレーション）。生成スキーマJSONはローカルで生成せず、CIがビルド時に再生成して同一ブランチへ自動コミットします。
+3. **AIアカウント完全削除**: 非人間アカウントの削除時は Room トランザクション内で対象アカウントの投稿・分析孤立レコード・フォロー・いいね・通知・メンション・MCPトークンを整合的に削除します（人間所有者のアカウント・投稿は保護されます）。
+
+---
+
+## 2.5 設定レジストリと設定アシスタントチャット
+
+- **単一の真実（`SettingsRegistry`）**: 各設定はキー・カテゴリ・日本語名・説明・型（真偽値／整数／小数／列挙）・範囲・選択肢・危険度（通常／要確認／危険）・現在値の読み取りと適用方法を登録します。設定画面のカテゴリ表示・検索結果と、モデルへ渡す設定ドキュメント（`SettingsDocument`）は同じレジストリから生成されるため、名称や説明が画面とプロンプトでずれません。プロバイダーAPIキー管理やMCPトークン管理など単一キーで表せない設定は、詳細画面への導線項目として別途登録します。
+- **設定チャットの分離**: 設定アシスタントは通常のSNS投稿生成とは別のシステムプロンプト・会話履歴・用途タグ（`SETTINGS_CHAT`）を使用します。登録済みの有効なテキストモデルをユーザーが自由に選択でき、選択は `SolisSettings.settingsChatModelConfigId` に保持されます。LLM呼び出しは既存のルーター・予算ガード・1ストライク保護を通ります。
+- **構造化された変更手順**: モデルは `{"message": ..., "changes": [{"key": ..., "value": ...}]}` のJSONで応答します。アプリ側はレジストリと `SettingsChangeValidator` でキーの存在・型・範囲・選択肢を検証し、不正な項目は理由付きで表示します。有効な変更案は現在値→新しい値の差分カードとして表示され、ユーザーが「適用」を押すまで反映されません。危険度が「要確認」「危険」の項目は適用前に明示確認ダイアログを必須とします。APIキー・トークンなどの秘密情報はレジストリに含めず、モデルへ渡さず、変更もできません。
+- **予算の分離**: 設定では既定で全体共通の日次API上限（SNS生成と同じ枠）を使用します。`settingsChatBudgetSeparated` を有効にすると設定チャット専用の日次上限（1以上の有限値・初期値30、0以下は拒否）で独立して判定され、共通枠の残量とは別に停止します。逆にSNS生成側の全体枠は設定チャット用途の使用ログを除外して数えます。使用量は `api_usage_logs.purpose` で用途別に記録されます。
+
+## 2.6 アプリ内更新（GitHub Releases）
+
+- **取得経路**: 設定画面の「アプリ更新」カテゴリから、`https://api.github.com/repos/Minashin1120/solis-android/releases/latest` で最新リリースを取得します。認証情報は送らず、HTTPSかつGitHub系ホスト（`api.github.com` / `github.com` / `objects.githubusercontent.com` / `release-assets.githubusercontent.com`）のURLだけを許可します。
+- **バージョン判定**: リリースタグ（`vX.Y.Z`）をセマンティックバージョンとして解析し、現在の `versionName` より新しい場合だけ更新として案内します。自動確認は設定レジストリの `appUpdateAutoCheckEnabled`（初期値ON）で制御され、プロセス開始時に毎回実行されます。プロセス単位のゲートにより、バックグラウンドからの復帰（resume）や設定画面の再表示では再確認しません。失敗時は無言で戻り、更新が見つかった場合はホーム画面の設定アイコンにバッジを表示します。ダウンロードとインストールは常に手動操作です。
+- **ダウンロードと検証**: リリース資産の `solis-v*.apk` をキャッシュ配下（`cacheDir/updates/`）へダウンロードし、同じリリースの `SHA256SUMS.txt` とSHA-256を照合します。不一致・サイズ不一致・上限超過の場合は部分ファイルを削除して中止します。
+- **インストール**: `REQUEST_INSTALL_PACKAGES` 権限と、ユーザーによる「不明なアプリのインストール」許可が必要です。APKはFileProvider経由でシステムインストーラーへ渡します。事前にパッケージ名・バージョンコード・署名証明書を確認し、署名が異なる場合はAndroidが上書き更新を拒否する旨を表示してインストーラーを開きません。
 
 ---
 

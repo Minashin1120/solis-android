@@ -164,4 +164,122 @@ class ApiQuotaManagerTest {
         val humanAllowed = quota.reserveBudget(provider, est, dailyGlobalCallLimit = 10, humanReservePercent = 20, isHumanTriggered = true)
         assertTrue(humanAllowed is ReservationResult.Approved)
     }
+
+    @Test
+    fun separatedSettingsAssistantBudgetIsIndependentFromSnsGlobalBudget() = runTest {
+        val provider = LlmProviderEntity(
+            id = "p_split",
+            providerType = ProviderType.GEMINI,
+            displayName = "SplitBudget",
+            baseUrl = "https://generativelanguage.googleapis.com/v1beta",
+            encryptedApiKey = "",
+            budgetWindowStartEpochMs = clock.nowMs(),
+            createdAt = clock.nowMs(),
+        )
+        db.llmConfigDao().upsertProvider(provider)
+        val model = LlmModelConfigEntity(
+            id = "m_split",
+            providerId = "p_split",
+            modelId = "gemini-3.5-flash-lite",
+            displayName = "Split",
+        )
+        val est = TokenCostEstimate(10, 10, 0.0001)
+
+        // Dedicated limit = 2, global limit = 1. Dedicated calls ignore the global cap.
+        repeat(2) { i ->
+            val res = quota.reserveBudget(
+                provider = provider,
+                estimate = est,
+                dailyGlobalCallLimit = 1,
+                humanReservePercent = 0,
+                isHumanTriggered = true,
+                purposeKey = ApiPurpose.SETTINGS_CHAT,
+                purposeDailyLimit = 2,
+            )
+            assertTrue("dedicated call $i should pass", res is ReservationResult.Approved)
+            quota.settleReservation(
+                (res as ReservationResult.Approved).reservation,
+                model,
+                ApiPurpose.SETTINGS_CHAT,
+                LlmUsage(10, 10),
+                50,
+                true,
+            )
+        }
+        val thirdDedicated = quota.reserveBudget(
+            provider = provider,
+            estimate = est,
+            dailyGlobalCallLimit = 1,
+            humanReservePercent = 0,
+            isHumanTriggered = true,
+            purposeKey = ApiPurpose.SETTINGS_CHAT,
+            purposeDailyLimit = 2,
+        )
+        assertTrue(thirdDedicated is ReservationResult.Rejected)
+
+        // SNS global limit (1) excludes the 2 settings-chat logs, so the first SNS call passes.
+        val snsFirst = quota.reserveBudget(
+            provider = provider,
+            estimate = est,
+            dailyGlobalCallLimit = 1,
+            humanReservePercent = 0,
+            isHumanTriggered = true,
+            excludePurpose = ApiPurpose.SETTINGS_CHAT,
+        )
+        assertTrue(snsFirst is ReservationResult.Approved)
+        quota.settleReservation(
+            (snsFirst as ReservationResult.Approved).reservation,
+            model,
+            "POST_GENERATION_GENERAL",
+            LlmUsage(10, 10),
+            50,
+            true,
+        )
+        val snsSecond = quota.reserveBudget(
+            provider = provider,
+            estimate = est,
+            dailyGlobalCallLimit = 1,
+            humanReservePercent = 0,
+            isHumanTriggered = true,
+            excludePurpose = ApiPurpose.SETTINGS_CHAT,
+        )
+        assertTrue(snsSecond is ReservationResult.Rejected)
+    }
+
+    @Test
+    fun separatedSettingsAssistantWithZeroLimitIsRejectedInsteadOfUnlimited() = runTest {
+        val provider = LlmProviderEntity(
+            id = "p_split_zero",
+            providerType = ProviderType.GEMINI,
+            displayName = "SplitZero",
+            baseUrl = "https://generativelanguage.googleapis.com/v1beta",
+            encryptedApiKey = "",
+            budgetWindowStartEpochMs = clock.nowMs(),
+            createdAt = clock.nowMs(),
+        )
+        db.llmConfigDao().upsertProvider(provider)
+        val est = TokenCostEstimate(10, 10, 0.0001)
+
+        val res = quota.reserveBudget(
+            provider = provider,
+            estimate = est,
+            dailyGlobalCallLimit = 1,
+            humanReservePercent = 0,
+            isHumanTriggered = true,
+            purposeKey = ApiPurpose.SETTINGS_CHAT,
+            purposeDailyLimit = 0,
+        )
+        assertTrue("zero dedicated limit must not become unlimited", res is ReservationResult.Rejected)
+
+        val nullLimit = quota.reserveBudget(
+            provider = provider,
+            estimate = est,
+            dailyGlobalCallLimit = 1,
+            humanReservePercent = 0,
+            isHumanTriggered = true,
+            purposeKey = ApiPurpose.SETTINGS_CHAT,
+            purposeDailyLimit = null,
+        )
+        assertTrue("missing dedicated limit must be rejected", nullLimit is ReservationResult.Rejected)
+    }
 }

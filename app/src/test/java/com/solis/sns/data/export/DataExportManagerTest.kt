@@ -8,7 +8,10 @@ import com.solis.sns.data.local.SolisDatabase
 import com.solis.sns.data.local.entity.AccountEntity
 import com.solis.sns.data.local.entity.LlmProviderEntity
 import com.solis.sns.data.local.entity.McpAgentTokenEntity
+import com.solis.sns.data.local.entity.MentionEntity
+import com.solis.sns.data.local.entity.NotificationEntity
 import com.solis.sns.data.local.entity.PostEntity
+import com.solis.sns.data.local.entity.SettingsChatMessageEntity
 import kotlinx.coroutines.test.runTest
 import org.junit.After
 import org.junit.Assert.assertEquals
@@ -202,5 +205,74 @@ class DataExportManagerTest {
         val deletedHuman = db.deleteNonHumanAccountCascade("human_local")
         assertFalse("Human owner cannot be deleted via AI deletion", deletedHuman)
         assertNotNull(db.accountDao().getById("human_local"))
+    }
+
+    @Test
+    fun exportImportRoundTripsMentionsNotificationRecipientsAndSettingsChat() = runTest {
+        db.accountDao().insert(
+            AccountEntity(
+                id = "human_rt",
+                handle = "owner_rt",
+                displayName = "Owner RT",
+                isHumanOwner = true,
+                createdAt = clock.nowMs(),
+            ),
+        )
+        db.accountDao().insert(
+            AccountEntity(
+                id = "ai_rt",
+                handle = "ai_rt",
+                displayName = "AI RT",
+                createdAt = clock.nowMs(),
+            ),
+        )
+        db.postDao().upsert(
+            PostEntity(
+                id = "post_rt",
+                authorId = "ai_rt",
+                content = "@owner_rt hi",
+                createdAt = clock.nowMs(),
+            ),
+        )
+        db.mentionDao().insertAllIgnore(
+            listOf(
+                MentionEntity(
+                    postId = "post_rt",
+                    mentionedAccountId = "human_rt",
+                    createdAt = clock.nowMs(),
+                ),
+            ),
+        )
+        db.engagementDao().insertNotifications(
+            listOf(
+                NotificationEntity(
+                    id = "notif_rt",
+                    type = "MENTION",
+                    actorAccountId = "ai_rt",
+                    recipientAccountId = "human_rt",
+                    targetPostId = "post_rt",
+                    createdAt = clock.nowMs(),
+                ),
+            ),
+        )
+        db.settingsChatDao().insert(
+            SettingsChatMessageEntity(
+                id = "chat_rt",
+                role = "assistant",
+                text = "履歴テスト",
+                createdAt = clock.nowMs(),
+            ),
+        )
+
+        val zipBytes = ByteArrayOutputStream().also { manager.exportZip(it) }.toByteArray()
+        db.resetSocialData(preserveProvidersAndKeys = false)
+        assertEquals(0, db.settingsChatDao().getAll().size)
+
+        manager.importZip(ByteArrayInputStream(zipBytes), ImportMode.REPLACE_ALL)
+
+        assertEquals(listOf("human_rt"), db.mentionDao().getByPostId("post_rt").map { it.mentionedAccountId })
+        val restoredNotification = db.engagementDao().getAllNotifications().single()
+        assertEquals("human_rt", restoredNotification.recipientAccountId)
+        assertEquals(listOf("履歴テスト"), db.settingsChatDao().getAll().map { it.text })
     }
 }

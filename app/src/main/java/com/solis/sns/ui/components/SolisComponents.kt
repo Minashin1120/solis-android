@@ -49,7 +49,13 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.text.LinkAnnotation
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.TextLinkStyles
+import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextDecoration
+import androidx.compose.ui.text.withLink
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
@@ -63,6 +69,7 @@ import com.solis.sns.data.local.entity.PostAnalysisEntity
 import com.solis.sns.data.local.entity.PostEntity
 import com.solis.sns.data.local.entity.RoleFallbackPolicy
 import com.solis.sns.data.local.entity.RoleSelectionMode
+import com.solis.sns.domain.mention.MentionParser
 import kotlinx.serialization.json.Json
 import java.io.File
 
@@ -160,6 +167,8 @@ fun PostCard(
     onReplyClick: () -> Unit,
     onRepostClick: () -> Unit,
     onBookmarkClick: () -> Unit,
+    mentionAccounts: List<AccountEntity> = emptyList(),
+    onMentionClick: (String) -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     val mediaPaths = remember(post.imageUrisJson, post.imageUri) {
@@ -246,10 +255,11 @@ fun PostCard(
                 }
 
                 Spacer(Modifier.height(4.dp))
-                Text(
-                    text = post.content,
-                    style = MaterialTheme.typography.bodyLarge,
-                    color = MaterialTheme.colorScheme.onSurface,
+                MentionLinkedText(
+                    content = post.content,
+                    authorId = post.authorId,
+                    accounts = mentionAccounts,
+                    onMentionClick = onMentionClick,
                 )
 
                 if (mediaPaths.isNotEmpty()) {
@@ -297,6 +307,46 @@ fun PostCard(
         }
     }
     HorizontalDivider(color = MaterialTheme.colorScheme.outline, thickness = 0.5.dp)
+}
+
+/** Post body with resolved `@handle` mentions rendered as profile links. */
+@Composable
+fun MentionLinkedText(
+    content: String,
+    authorId: String,
+    accounts: List<AccountEntity>,
+    onMentionClick: (String) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val linkColor = MaterialTheme.colorScheme.primary
+    val annotated = remember(content, authorId, accounts, linkColor, onMentionClick) {
+        val resolved = MentionParser.resolvedOccurrences(content, authorId, accounts)
+        buildAnnotatedString {
+            var cursor = 0
+            for ((occurrence, account) in resolved) {
+                if (occurrence.range.first < cursor) continue
+                append(content.substring(cursor, occurrence.range.first))
+                withLink(
+                    LinkAnnotation.Clickable(
+                        tag = "mention:${account.id}",
+                        styles = TextLinkStyles(
+                            style = SpanStyle(color = linkColor, textDecoration = TextDecoration.None),
+                        ),
+                    ) { onMentionClick(account.id) },
+                ) {
+                    append(content.substring(occurrence.range.first, occurrence.range.last + 1))
+                }
+                cursor = occurrence.range.last + 1
+            }
+            append(content.substring(cursor))
+        }
+    }
+    Text(
+        text = annotated,
+        style = MaterialTheme.typography.bodyLarge,
+        color = MaterialTheme.colorScheme.onSurface,
+        modifier = modifier,
+    )
 }
 
 @Composable

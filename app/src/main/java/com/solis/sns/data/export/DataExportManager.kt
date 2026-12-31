@@ -10,11 +10,13 @@ import com.solis.sns.data.local.entity.ApiUsageLogEntity
 import com.solis.sns.data.local.entity.BookmarkEntity
 import com.solis.sns.data.local.entity.FollowEntity
 import com.solis.sns.data.local.entity.LikeEntity
+import com.solis.sns.data.local.entity.MentionEntity
 import com.solis.sns.data.local.entity.ModelRoleAssignmentEntity
 import com.solis.sns.data.local.entity.NotificationEntity
 import com.solis.sns.data.local.entity.PostAnalysisEntity
 import com.solis.sns.data.local.entity.PostEntity
 import com.solis.sns.data.local.entity.SearchHistoryEntity
+import com.solis.sns.data.local.entity.SettingsChatMessageEntity
 import com.solis.sns.data.local.entity.UserAuthorAffinityEntity
 import com.solis.sns.data.local.entity.UserInteractionEntity
 import com.solis.sns.data.local.entity.UserTopicAffinityEntity
@@ -58,6 +60,8 @@ data class SolisExportPayload(
     val likes: List<LikeEntity>,
     val bookmarks: List<BookmarkEntity>,
     val notifications: List<NotificationEntity>,
+    val mentions: List<MentionEntity> = emptyList(),
+    val settingsChatMessages: List<SettingsChatMessageEntity> = emptyList(),
     val searchHistory: List<SearchHistoryEntity>,
     val roleAssignments: List<ModelRoleAssignmentEntity>,
     val apiUsageLogs: List<ApiUsageLogEntity>,
@@ -111,6 +115,8 @@ class DataExportManager(
             likes = db.engagementDao().getAllLikes(),
             bookmarks = db.engagementDao().getAllBookmarks(),
             notifications = db.engagementDao().getAllNotifications(),
+            mentions = db.mentionDao().getAll(),
+            settingsChatMessages = db.settingsChatDao().getAll(),
             searchHistory = db.searchHistoryDao().getAll(),
             roleAssignments = db.llmConfigDao().getAllRoleAssignments(),
             apiUsageLogs = db.apiUsageDao().getAll(),
@@ -234,6 +240,8 @@ class DataExportManager(
                     db.engagementDao().deleteAllLikes()
                     db.engagementDao().deleteAllBookmarks()
                     db.engagementDao().deleteAllNotifications()
+                    db.mentionDao().deleteAll()
+                    db.settingsChatDao().deleteAll()
                     db.algorithmDao().deleteAllInteractions()
                     db.algorithmDao().deleteAllTopicAffinities()
                     db.algorithmDao().deleteAllAuthorAffinities()
@@ -274,6 +282,8 @@ class DataExportManager(
                     db.engagementDao().insertLikes(payload.likes)
                     db.engagementDao().insertBookmarks(payload.bookmarks)
                     db.engagementDao().insertNotifications(payload.notifications)
+                    db.mentionDao().insertAllIgnore(payload.mentions)
+                    db.settingsChatDao().insertAll(payload.settingsChatMessages)
                     db.searchHistoryDao().insertAllIgnore(payload.searchHistory)
                     db.apiUsageDao().insertAllIgnore(payload.apiUsageLogs)
                 }
@@ -338,9 +348,18 @@ class DataExportManager(
                     db.engagementDao().insertBookmarks(payload.bookmarks)
                     db.engagementDao().insertNotifications(
                         payload.notifications.map { n ->
-                            n.copy(actorAccountId = authorIdRemap[n.actorAccountId] ?: n.actorAccountId)
+                            n.copy(
+                                actorAccountId = authorIdRemap[n.actorAccountId] ?: n.actorAccountId,
+                                recipientAccountId = n.recipientAccountId?.let { authorIdRemap[it] ?: it },
+                            )
                         },
                     )
+                    db.mentionDao().insertAllIgnore(
+                        payload.mentions.map { m ->
+                            m.copy(mentionedAccountId = authorIdRemap[m.mentionedAccountId] ?: m.mentionedAccountId)
+                        },
+                    )
+                    db.settingsChatDao().insertAll(payload.settingsChatMessages)
                     db.searchHistoryDao().insertAllIgnore(payload.searchHistory)
                     db.apiUsageDao().insertAllIgnore(payload.apiUsageLogs)
                 }

@@ -18,11 +18,13 @@ import com.solis.sns.data.local.entity.McpAgentKeyEntity
 import com.solis.sns.data.local.entity.McpAgentTokenEntity
 import com.solis.sns.data.local.entity.McpAuditLogEntity
 import com.solis.sns.data.local.entity.McpIdempotencyKeyEntity
+import com.solis.sns.data.local.entity.MentionEntity
 import com.solis.sns.data.local.entity.ModelRoleAssignmentEntity
 import com.solis.sns.data.local.entity.NotificationEntity
 import com.solis.sns.data.local.entity.PostAnalysisEntity
 import com.solis.sns.data.local.entity.PostEntity
 import com.solis.sns.data.local.entity.SearchHistoryEntity
+import com.solis.sns.data.local.entity.SettingsChatMessageEntity
 import com.solis.sns.data.local.entity.UserAuthorAffinityEntity
 import com.solis.sns.data.local.entity.UserInteractionEntity
 import com.solis.sns.data.local.entity.UserTopicAffinityEntity
@@ -249,14 +251,33 @@ interface EngagementDao {
     @Query("SELECT * FROM notifications ORDER BY createdAt DESC LIMIT :limit")
     fun observeNotifications(limit: Int = 200): Flow<List<NotificationEntity>>
 
+    @Query(
+        "SELECT * FROM notifications WHERE recipientAccountId IS NULL OR recipientAccountId = :ownerAccountId " +
+            "ORDER BY createdAt DESC LIMIT :limit",
+    )
+    fun observeNotificationsForOwner(ownerAccountId: String?, limit: Int = 200): Flow<List<NotificationEntity>>
+
+    @Query(
+        "SELECT * FROM notifications WHERE recipientAccountId = :accountId OR " +
+            "(recipientAccountId IS NULL AND targetPostId IN (SELECT id FROM posts WHERE authorId = :accountId)) " +
+            "ORDER BY createdAt DESC LIMIT :limit",
+    )
+    suspend fun getNotificationsForAccount(accountId: String, limit: Int = 50): List<NotificationEntity>
+
     @Query("SELECT * FROM notifications ORDER BY createdAt DESC")
     suspend fun getAllNotifications(): List<NotificationEntity>
 
     @Query("UPDATE notifications SET isRead = 1")
     suspend fun markAllNotificationsRead()
 
+    @Query("UPDATE notifications SET isRead = 1 WHERE recipientAccountId IS NULL OR recipientAccountId = :ownerAccountId")
+    suspend fun markOwnerNotificationsRead(ownerAccountId: String?)
+
     @Query("DELETE FROM notifications WHERE actorAccountId = :accountId")
     suspend fun deleteNotificationsByActor(accountId: String)
+
+    @Query("DELETE FROM notifications WHERE recipientAccountId = :accountId")
+    suspend fun deleteNotificationsByRecipient(accountId: String)
 
     @Query("DELETE FROM follows")
     suspend fun deleteAllFollows()
@@ -555,6 +576,12 @@ interface ApiUsageDao {
     @Query("SELECT COUNT(*) FROM api_usage_logs WHERE dateKey = :dateKey AND success = 1")
     suspend fun countCallsForDate(dateKey: String): Int
 
+    @Query("SELECT COUNT(*) FROM api_usage_logs WHERE dateKey = :dateKey AND success = 1 AND purpose = :purpose")
+    suspend fun countCallsForDateByPurpose(dateKey: String, purpose: String): Int
+
+    @Query("SELECT COUNT(*) FROM api_usage_logs WHERE dateKey = :dateKey AND success = 1 AND purpose != :excludePurpose")
+    suspend fun countCallsForDateExcludingPurpose(dateKey: String, excludePurpose: String): Int
+
     @Query("SELECT COALESCE(SUM(promptTokens + completionTokens), 0) FROM api_usage_logs WHERE providerId = :providerId AND createdAt >= :windowStartMs")
     suspend fun sumTokensForProviderSince(providerId: String, windowStartMs: Long): Long
 
@@ -565,5 +592,98 @@ interface ApiUsageDao {
     suspend fun countSafetyBlocked(): Int
 
     @Query("DELETE FROM api_usage_logs")
+    suspend fun deleteAll()
+}
+
+@Dao
+interface MentionDao {
+    @Insert(onConflict = OnConflictStrategy.IGNORE)
+    suspend fun insertAllIgnore(mentions: List<MentionEntity>)
+
+    @Query("SELECT * FROM post_mentions WHERE postId = :postId ORDER BY createdAt ASC")
+    suspend fun getByPostId(postId: String): List<MentionEntity>
+
+    @Query("SELECT * FROM post_mentions WHERE mentionedAccountId = :accountId ORDER BY createdAt DESC LIMIT :limit")
+    suspend fun getForAccount(accountId: String, limit: Int = 100): List<MentionEntity>
+
+    @Query("SELECT * FROM post_mentions ORDER BY createdAt ASC")
+    suspend fun getAll(): List<MentionEntity>
+
+    @Query("SELECT * FROM post_mentions WHERE isReactionProcessed = 0 ORDER BY createdAt ASC LIMIT :limit")
+    suspend fun getUnprocessed(limit: Int = 20): List<MentionEntity>
+
+    @Query(
+        "SELECT * FROM post_mentions WHERE isReactionProcessed = 0 " +
+            "ORDER BY createdAt ASC, postId ASC, mentionedAccountId ASC",
+    )
+    suspend fun getAllUnprocessed(): List<MentionEntity>
+
+    @Query("SELECT COUNT(*) FROM post_mentions WHERE postId = :postId")
+    suspend fun countForPost(postId: String): Int
+
+    /** Mentions of [mentionedAccountId] by [authorId] since [sinceMs], excluding [excludePostId]. */
+    @Query(
+        "SELECT COUNT(*) FROM post_mentions m INNER JOIN posts p ON p.id = m.postId " +
+            "WHERE m.mentionedAccountId = :mentionedAccountId AND p.authorId = :authorId " +
+            "AND m.createdAt >= :sinceMs AND m.postId != :excludePostId",
+    )
+    suspend fun countRecentFromAuthor(
+        mentionedAccountId: String,
+        authorId: String,
+        sinceMs: Long,
+        excludePostId: String,
+    ): Int
+
+    @Query(
+        "SELECT COUNT(*) FROM post_mentions WHERE mentionedAccountId = :accountId " +
+            "AND reactionPostId IS NOT NULL AND reactedAt >= :sinceMs",
+    )
+    suspend fun countRecentReactions(accountId: String, sinceMs: Long): Int
+
+    @Query(
+        "UPDATE post_mentions SET isReactionProcessed = 1, reactionPostId = :reactionPostId, " +
+            "reactedAt = :reactedAt WHERE postId = :postId AND mentionedAccountId = :mentionedAccountId",
+    )
+    suspend fun markReactionProcessed(
+        postId: String,
+        mentionedAccountId: String,
+        reactionPostId: String?,
+        reactedAt: Long?,
+    )
+
+    @Query("DELETE FROM post_mentions WHERE postId = :postId")
+    suspend fun deleteByPostId(postId: String)
+
+    @Query("DELETE FROM post_mentions WHERE mentionedAccountId = :accountId OR postId IN (SELECT id FROM posts WHERE authorId = :accountId)")
+    suspend fun deleteForAccount(accountId: String)
+
+    @Query("DELETE FROM post_mentions")
+    suspend fun deleteAll()
+}
+
+@Dao
+interface SettingsChatDao {
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insert(message: SettingsChatMessageEntity)
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertAll(messages: List<SettingsChatMessageEntity>)
+
+    @Query("SELECT * FROM settings_chat_messages ORDER BY createdAt ASC")
+    fun observeAll(): Flow<List<SettingsChatMessageEntity>>
+
+    @Query("SELECT * FROM settings_chat_messages ORDER BY createdAt ASC")
+    suspend fun getAll(): List<SettingsChatMessageEntity>
+
+    @Query("SELECT * FROM settings_chat_messages ORDER BY createdAt ASC LIMIT :limit")
+    suspend fun getRecent(limit: Int = 40): List<SettingsChatMessageEntity>
+
+    @Query("SELECT * FROM (SELECT * FROM settings_chat_messages ORDER BY createdAt DESC LIMIT :limit) ORDER BY createdAt ASC")
+    suspend fun getLatest(limit: Int = 40): List<SettingsChatMessageEntity>
+
+    @Query("SELECT * FROM settings_chat_messages WHERE id = :id LIMIT 1")
+    suspend fun getById(id: String): SettingsChatMessageEntity?
+
+    @Query("DELETE FROM settings_chat_messages")
     suspend fun deleteAll()
 }

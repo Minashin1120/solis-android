@@ -37,7 +37,7 @@ fun NotificationsScreen(
     onPostClick: (String) -> Unit,
     onProfileClick: (String) -> Unit,
 ) {
-    val notifications by viewModel.notifications.collectAsState()
+    val notifications by viewModel.ownerNotifications.collectAsState()
     val accounts by viewModel.accounts.collectAsState()
     val accountsById = remember(accounts) { accounts.associateBy { it.id } }
 
@@ -85,6 +85,7 @@ fun NotificationsScreen(
                         "REPLY" -> "があなたの投稿に返信しました"
                         "REPOST" -> "があなたの投稿をリポストしました"
                         "FOLLOW" -> "があなたをフォローしました"
+                        "MENTION" -> "があなたをメンションしました"
                         else -> "がリアクションしました"
                     }
                     Row(

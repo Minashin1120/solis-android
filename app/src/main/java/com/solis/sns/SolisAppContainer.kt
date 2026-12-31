@@ -18,10 +18,12 @@ import com.solis.sns.data.llm.provider.OpenAiCompatibleProvider
 import com.solis.sns.data.llm.provider.XaiGrokProvider
 import com.solis.sns.data.local.SolisDatabase
 import com.solis.sns.data.local.prefs.AppPreferences
+import com.solis.sns.data.update.GitHubAppUpdateClient
 import com.solis.sns.domain.algorithm.AlgorithmSelfImprovementEngine
 import com.solis.sns.domain.algorithm.FeedRankingEngine
 import com.solis.sns.domain.algorithm.InteractionTracker
 import com.solis.sns.domain.algorithm.PostAnalysisService
+import com.solis.sns.domain.mention.MentionService
 import com.solis.sns.domain.simulation.AiAccountGenerator
 import com.solis.sns.domain.simulation.AiContentGenerator
 import com.solis.sns.domain.simulation.AiImageGenerator
@@ -113,6 +115,14 @@ class SolisAppContainer(
         clock = clock,
     )
 
+    val mentionService = MentionService(
+        accountDao = database.accountDao(),
+        mentionDao = database.mentionDao(),
+        engagementDao = database.engagementDao(),
+        notificationHelper = notificationHelper,
+        clock = clock,
+    )
+
     val aiAccountGenerator = AiAccountGenerator(
         accountDao = database.accountDao(),
         roleRoutingManager = roleRoutingManager,
@@ -136,6 +146,7 @@ class SolisAppContainer(
         aiImageGenerator = aiImageGenerator,
         postAnalysisService = postAnalysisService,
         clock = clock,
+        mentionService = mentionService,
     )
 
     val simulationEngine = SimulationEngine(
@@ -143,6 +154,7 @@ class SolisAppContainer(
         postDao = database.postDao(),
         postAnalysisDao = database.postAnalysisDao(),
         engagementDao = database.engagementDao(),
+        mentionDao = database.mentionDao(),
         searchHistoryDao = database.searchHistoryDao(),
         preferences = preferences,
         feedRankingEngine = feedRankingEngine,
@@ -176,6 +188,8 @@ class SolisAppContainer(
         postDao = database.postDao(),
         postAnalysisDao = database.postAnalysisDao(),
         engagementDao = database.engagementDao(),
+        mentionDao = database.mentionDao(),
+        mentionService = mentionService,
         mcpDao = database.mcpDao(),
         mediaStorage = mediaStorage,
         router = llmRouter,
@@ -185,6 +199,11 @@ class SolisAppContainer(
         preferences = preferences,
         notificationHelper = notificationHelper,
         clock = clock,
+    )
+
+    val appUpdateClient = GitHubAppUpdateClient(
+        httpClient = httpClient,
+        currentVersionName = BuildConfig.VERSION_NAME,
     )
 
     val mcpServer = SolisMcpHttpServer(

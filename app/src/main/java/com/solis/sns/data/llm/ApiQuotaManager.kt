@@ -16,6 +16,7 @@ data class BudgetReservation(
     val estimatedTokens: Long,
     val estimatedCostUsd: Double,
     val createdAtMs: Long,
+    val purposeKey: String? = null,
 )
 
 sealed class ReservationResult {
@@ -44,13 +45,42 @@ class ApiQuotaManager(
         dailyGlobalCallLimit: Int,
         humanReservePercent: Int,
         isHumanTriggered: Boolean,
+        purposeKey: String? = null,
+        purposeDailyLimit: Int? = null,
+        excludePurpose: String? = null,
     ): ReservationResult = mutex.withLock {
         val now = clock.nowMs()
         evictExpiredReservationsLocked(now)
 
-        // Check global daily call cap + human-priority reserve
-        if (dailyGlobalCallLimit > 0) {
-            val todayCalls = apiUsageDao.countCallsForDate(clock.todayDateKey()) + activeReservations.size
+        // Dedicated per-purpose budget (e.g. settings assistant separated from SNS generation).
+        // A purpose-keyed call is governed ONLY by its own FINITE limit and never by the global cap.
+        // A missing or non-positive (0) limit is rejected rather than treated as unlimited.
+        if (purposeKey != null) {
+            val limit = purposeDailyLimit
+            if (limit == null || limit <= 0) {
+                return ReservationResult.Rejected(
+                    "専用予算の日次API上限が未設定または0以下のため実行できません。1以上の上限を設定してください",
+                )
+            }
+            val todayCalls = apiUsageDao.countCallsForDateByPurpose(clock.todayDateKey(), purposeKey) +
+                activeReservations.values.count { it.purposeKey == purposeKey }
+            if (todayCalls >= limit) {
+                return ReservationResult.Rejected(
+                    "設定アシスタント専用の日次API上限 ($limit 回) に達しました",
+                )
+            }
+        } else if (dailyGlobalCallLimit > 0) {
+            // Check global daily call cap + human-priority reserve
+            val activeCount = if (excludePurpose != null) {
+                activeReservations.values.count { it.purposeKey != excludePurpose }
+            } else {
+                activeReservations.size
+            }
+            val todayCalls = if (excludePurpose != null) {
+                apiUsageDao.countCallsForDateExcludingPurpose(clock.todayDateKey(), excludePurpose)
+            } else {
+                apiUsageDao.countCallsForDate(clock.todayDateKey())
+            } + activeCount
             val effectiveLimit = if (isHumanTriggered) {
                 dailyGlobalCallLimit
             } else {
@@ -129,6 +159,7 @@ class ApiQuotaManager(
             estimatedTokens = estimate.estimatedTotalTokens,
             estimatedCostUsd = estimate.estimatedCostUsd,
             createdAtMs = now,
+            purposeKey = purposeKey,
         )
         activeReservations[reservation.id] = reservation
         ReservationResult.Approved(reservation)

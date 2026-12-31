@@ -191,8 +191,10 @@ data class BookmarkEntity(
 )
 data class NotificationEntity(
     @PrimaryKey val id: String,
-    val type: String, // LIKE, REPLY, REPOST, FOLLOW
+    val type: String, // LIKE, REPLY, REPOST, FOLLOW, MENTION
     val actorAccountId: String,
+    /** Recipient account; null means the human owner (legacy rows). */
+    val recipientAccountId: String? = null,
     val targetPostId: String? = null,
     val isRead: Boolean = false,
     val createdAt: Long,
@@ -399,5 +401,49 @@ data class ApiUsageLogEntity(
     val success: Boolean = true,
     val safetyBlocked: Boolean = false,
     val latencyMs: Long = 0L,
+    val createdAt: Long,
+)
+
+/**
+ * A resolved `@handle` mention stored at post-save time. Unknown handles are
+ * never stored. [isReactionProcessed] tracks the autonomous-AI reply queue so
+ * each mention is considered for a reaction exactly once.
+ */
+@Serializable
+@Entity(
+    tableName = "post_mentions",
+    primaryKeys = ["postId", "mentionedAccountId"],
+    indices = [
+        Index(value = ["mentionedAccountId"]),
+        Index(value = ["isReactionProcessed", "createdAt"]),
+    ],
+)
+data class MentionEntity(
+    val postId: String,
+    val mentionedAccountId: String,
+    val isReactionProcessed: Boolean = false,
+    val reactionPostId: String? = null,
+    val reactedAt: Long? = null,
+    val createdAt: Long,
+)
+
+/**
+ * A single message in the settings assistant chat. History is kept locally so
+ * the assistant can retain context across sessions. Concrete setting changes
+ * are never applied from here: the model's structured proposals are validated
+ * and diffed by the app before the user applies them.
+ */
+@Serializable
+@Entity(
+    tableName = "settings_chat_messages",
+    indices = [Index(value = ["createdAt"])],
+)
+data class SettingsChatMessageEntity(
+    @PrimaryKey val id: String,
+    val role: String, // "user" or "assistant"
+    val text: String,
+    val modelLabel: String? = null,
+    /** JSON array of [com.solis.sns.domain.settings.SettingsChangeProposal] awaiting user confirmation. */
+    val pendingChangesJson: String? = null,
     val createdAt: Long,
 )

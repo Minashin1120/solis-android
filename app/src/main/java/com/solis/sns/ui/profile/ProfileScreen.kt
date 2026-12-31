@@ -27,6 +27,8 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Tab
+import androidx.compose.material3.TabRow
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
@@ -39,6 +41,8 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
+import com.solis.sns.domain.profile.ProfilePostFilter
+import com.solis.sns.domain.profile.ProfilePostTab
 import com.solis.sns.ui.SolisViewModel
 import com.solis.sns.ui.components.DebugPill
 import com.solis.sns.ui.components.PostCard
@@ -80,10 +84,12 @@ fun ProfileScreen(
         val tId = targetAccount?.id ?: return@remember false
         follows.any { it.followerId == oId && it.followeeId == tId }
     }
-    val accountPosts = remember(posts, targetAccount) {
+    val accountEntries = remember(posts, targetAccount) {
         val id = targetAccount?.id ?: return@remember emptyList()
         posts.filter { it.authorId == id && !it.isHiddenBySafety }
     }
+    val postsById = remember(posts) { posts.associateBy { it.id } }
+    val accountsById = remember(accounts) { accounts.associateBy { it.id } }
     val analysesByPostId = remember(analyses) { analyses.associateBy { it.postId } }
     val likedIds = remember(likes, owner) {
         val id = owner?.id ?: return@remember emptySet()
@@ -93,6 +99,11 @@ fun ProfileScreen(
 
     var showEditDialog by remember { mutableStateOf(false) }
     var showDeleteConfirm by remember { mutableStateOf(false) }
+    var selectedTab by remember(accountId) { mutableStateOf(ProfilePostTab.POSTS) }
+    val visibleEntries = remember(posts, targetAccount, selectedTab) {
+        val id = targetAccount?.id ?: return@remember emptyList()
+        ProfilePostFilter.postsForTab(posts, id, selectedTab)
+    }
 
     Scaffold(
         topBar = {
@@ -158,7 +169,7 @@ fun ProfileScreen(
                         Row(horizontalArrangement = Arrangement.spacedBy(16.dp)) {
                             Text("$followingCount フォロー中", style = MaterialTheme.typography.bodySmall)
                             Text("$followersCount フォロワー", style = MaterialTheme.typography.bodySmall)
-                            Text("${accountPosts.size} 投稿", style = MaterialTheme.typography.bodySmall)
+                            Text("${accountEntries.size} 投稿", style = MaterialTheme.typography.bodySmall)
                         }
 
                         if (!isOwnerProfile) {
@@ -206,20 +217,56 @@ fun ProfileScreen(
                     HorizontalDivider()
                 }
 
-                items(accountPosts, key = { it.id }) { post ->
+                item {
+                    TabRow(selectedTabIndex = selectedTab.ordinal) {
+                        Tab(
+                            selected = selectedTab == ProfilePostTab.POSTS,
+                            onClick = { selectedTab = ProfilePostTab.POSTS },
+                            text = { Text("投稿") },
+                        )
+                        Tab(
+                            selected = selectedTab == ProfilePostTab.REPLIES,
+                            onClick = { selectedTab = ProfilePostTab.REPLIES },
+                            text = { Text("返信") },
+                        )
+                    }
+                }
+
+                if (visibleEntries.isEmpty()) {
+                    item {
+                        Text(
+                            text = if (selectedTab == ProfilePostTab.POSTS) {
+                                "まだ投稿がありません"
+                            } else {
+                                "まだ返信がありません"
+                            },
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.padding(24.dp),
+                        )
+                    }
+                }
+
+                items(visibleEntries, key = { it.id }) { entry ->
+                    val originalPost = entry.repostOfPostId?.let { postsById[it] }
+                    val displayPost = originalPost ?: entry
+                    val displayAuthor = accountsById[displayPost.authorId] ?: targetAccount
                     PostCard(
-                        post = post,
-                        author = targetAccount,
-                        analysis = analysesByPostId[post.id],
-                        isLiked = post.id in likedIds,
-                        isBookmarked = post.id in bookmarkedIds,
+                        post = displayPost,
+                        author = displayAuthor,
+                        repostedBy = if (originalPost != null) targetAccount else null,
+                        analysis = analysesByPostId[displayPost.id],
+                        isLiked = displayPost.id in likedIds,
+                        isBookmarked = displayPost.id in bookmarkedIds,
                         debugMode = settings.debugMode,
-                        onPostClick = { onPostClick(post.id) },
-                        onAuthorClick = { onProfileClick(targetAccount.id) },
-                        onLikeClick = { viewModel.toggleLike(post) },
-                        onReplyClick = { onReplyClick(post.id) },
-                        onRepostClick = { viewModel.repostAsHuman(post) },
-                        onBookmarkClick = { viewModel.toggleBookmark(post) },
+                        onPostClick = { onPostClick(displayPost.id) },
+                        onAuthorClick = { onProfileClick(displayAuthor.id) },
+                        onLikeClick = { viewModel.toggleLike(displayPost) },
+                        onReplyClick = { onReplyClick(displayPost.id) },
+                        onRepostClick = { viewModel.repostAsHuman(displayPost) },
+                        onBookmarkClick = { viewModel.toggleBookmark(displayPost) },
+                        mentionAccounts = accounts,
+                        onMentionClick = onProfileClick,
                     )
                 }
                 item { Spacer(Modifier.height(72.dp)) }

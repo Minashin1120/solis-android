@@ -51,6 +51,15 @@ data class ImageGenResponse(
     val usage: LlmUsage,
 )
 
+/**
+ * Purpose tags recorded on [com.solis.sns.data.local.entity.ApiUsageLogEntity.purpose]
+ * so usage can be attributed (SNS generation vs. settings assistant) and counted
+ * independently when the settings assistant uses a dedicated budget.
+ */
+object ApiPurpose {
+    const val SETTINGS_CHAT = "SETTINGS_CHAT"
+}
+
 sealed class LlmCallException(
     message: String,
     val httpStatus: Int? = null,

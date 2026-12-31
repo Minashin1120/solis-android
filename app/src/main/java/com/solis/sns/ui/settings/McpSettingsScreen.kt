@@ -46,6 +46,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import com.solis.sns.data.local.prefs.McpBindMode
+import com.solis.sns.domain.settings.SettingValue
 import com.solis.sns.ui.SolisViewModel
 
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
@@ -67,6 +68,8 @@ fun McpSettingsScreen(
 
     var showCreateAgentDialog by remember { mutableStateOf(false) }
     var showRegisterKeyDialog by remember { mutableStateOf(false) }
+    var pendingServerEnabled by remember { mutableStateOf<Boolean?>(null) }
+    var pendingBindMode by remember { mutableStateOf<McpBindMode?>(null) }
 
     LaunchedEffect(Unit) {
         viewModel.refreshMcpNetworkStatus()
@@ -114,7 +117,7 @@ fun McpSettingsScreen(
                         }
                         Switch(
                             checked = settings.mcpServerEnabled,
-                            onCheckedChange = { on -> viewModel.setMcpServerEnabled(on) },
+                            onCheckedChange = { on -> pendingServerEnabled = on },
                         )
                     }
                     serverState.endpointUrl?.let { url ->
@@ -136,7 +139,7 @@ fun McpSettingsScreen(
                 ).forEach { (mode, label) ->
                     FilterChip(
                         selected = settings.mcpBindMode == mode,
-                        onClick = { viewModel.updateSettings { it.copy(mcpBindMode = mode) } },
+                        onClick = { pendingBindMode = mode },
                         label = { Text(label, style = MaterialTheme.typography.labelSmall) },
                     )
                 }
@@ -377,6 +380,67 @@ fun McpSettingsScreen(
             },
             dismissButton = {
                 TextButton(onClick = { showRegisterKeyDialog = false }) { Text("キャンセル") }
+            },
+        )
+    }
+
+    pendingServerEnabled?.let { enable ->
+        AlertDialog(
+            onDismissRequest = { pendingServerEnabled = null },
+            title = { Text(if (enable) "MCPサーバーを有効化しますか？" else "MCPサーバーを停止しますか？") },
+            text = {
+                Text(
+                    if (enable) {
+                        "危険度「危険」の設定です。外部AIエージェントから接続可能なネットワークサーバーを起動します。バインド先とトークン管理を確認したうえで有効化してください。"
+                    } else {
+                        "MCPサーバーを停止し、外部エージェントからの接続を切断します。"
+                    },
+                    style = MaterialTheme.typography.bodySmall,
+                    color = if (enable) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            },
+            confirmButton = {
+                Button(onClick = {
+                    viewModel.setMcpServerEnabled(enable, confirmedDanger = true)
+                    pendingServerEnabled = null
+                }) { Text("内容を確認して適用") }
+            },
+            dismissButton = {
+                TextButton(onClick = { pendingServerEnabled = null }) { Text("キャンセル") }
+            },
+        )
+    }
+
+    pendingBindMode?.let { mode ->
+        val current = settings.mcpBindMode
+        AlertDialog(
+            onDismissRequest = { pendingBindMode = null },
+            title = { Text("MCPバインド先を変更しますか？") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        "危険度「要確認」の設定です。公開範囲が広いほど外部から接続可能になります。",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.error,
+                    )
+                    Text(
+                        "${current.name} → ${mode.name}",
+                        style = MaterialTheme.typography.bodyMedium,
+                    )
+                }
+            },
+            confirmButton = {
+                Button(onClick = {
+                    viewModel.applySettingValue(
+                        key = "mcpBindMode",
+                        value = SettingValue.EnumVal(mode.name),
+                        confirmedDanger = true,
+                    )
+                    pendingBindMode = null
+                }) { Text("内容を確認して適用") }
+            },
+            dismissButton = {
+                TextButton(onClick = { pendingBindMode = null }) { Text("キャンセル") }
             },
         )
     }

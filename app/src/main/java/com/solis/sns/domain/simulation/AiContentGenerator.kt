@@ -18,6 +18,7 @@ import com.solis.sns.data.local.entity.ModelRole
 import com.solis.sns.data.local.entity.PostEntity
 import com.solis.sns.data.local.prefs.SolisSettings
 import com.solis.sns.domain.algorithm.PostAnalysisService
+import com.solis.sns.domain.mention.MentionService
 import com.solis.sns.domain.safety.OutputSafetyFilter
 import com.solis.sns.domain.safety.ProviderSafetyPolicy
 import com.solis.sns.domain.safety.SafetyConstitution
@@ -52,6 +53,7 @@ class AiContentGenerator(
     private val aiImageGenerator: AiImageGenerator,
     private val postAnalysisService: PostAnalysisService,
     private val clock: Clock,
+    private val mentionService: MentionService? = null,
     private val random: Random = Random.Default,
     private val json: Json = Json { ignoreUnknownKeys = true; isLenient = true },
 ) {
@@ -137,6 +139,7 @@ class AiContentGenerator(
             createdAt = clock.nowMs(),
         )
         postDao.upsert(post)
+        mentionService?.recordMentions(post, author, settings.snsOsNotificationsEnabled)
         postAnalysisService.analyzePost(post, settings)
         return post
     }
@@ -145,6 +148,7 @@ class AiContentGenerator(
         author: AccountEntity,
         targetPost: PostEntity,
         settings: SolisSettings,
+        isMentionReaction: Boolean = false,
     ): PostEntity? {
         val targetAuthor = accountDao.getById(targetPost.authorId) ?: return null
         val targetAnalysis = postAnalysisDao.getByPostId(targetPost.id)
@@ -190,6 +194,9 @@ class AiContentGenerator(
             appendLine("あなたのペルソナ情報: ${author.personaJson}")
             appendLine(stylePlan.promptFragment())
             appendLine("出力は日本語のSNS返信本文のみ。相手をAI扱いせず、自然な人間同士の距離感で返信してください。")
+            if (isMentionReaction) {
+                appendLine("あなたはこの投稿で @${author.handle} とメンションされています。呼ばれたこと自体にも自然に触れつつ、内容へ直接反応してください。")
+            }
             appendLine("返信は最後の投稿の内容そのものへ直接反応すること。話題を自分の趣味（ゲーム・アニメ等）へ強制的に逸らすこと、親投稿の文面をコピーすること、定型の感嘆や決め台詞で始めることは禁止。")
         }
 
@@ -239,6 +246,7 @@ class AiContentGenerator(
             createdAt = clock.nowMs(),
         )
         postDao.upsert(reply)
+        mentionService?.recordMentions(reply, author, settings.snsOsNotificationsEnabled)
         postDao.incrementReplyCount(targetPost.id, 1)
         postAnalysisService.analyzePost(reply, settings)
         return reply
