@@ -435,6 +435,9 @@ class McpServerTest {
             items.value.count { it.replyToPostId == postId && it.authorId == authorId }
         override suspend fun countRepostsByAuthor(postId: String, authorId: String) =
             items.value.count { it.repostOfPostId == postId && it.authorId == authorId }
+        override suspend fun getRepostsOfPosts(postIds: List<String>) =
+            items.value.filter { it.repostOfPostId in postIds && !it.isHiddenBySafety }
+                .sortedByDescending { it.createdAt }
         override suspend fun deleteById(postId: String) {
             items.value = items.value.filterNot { it.id == postId }
         }

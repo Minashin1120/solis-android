@@ -85,8 +85,8 @@ fun EcosystemCustomizationScreen(
                 valueRange = 10f..200f,
             )
 
-            Text("活動ペース", style = MaterialTheme.typography.bodyMedium)
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Text("活動ペース（投稿頻度）", style = MaterialTheme.typography.bodyMedium)
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                 ActivityPace.entries.forEach { pace ->
                     FilterChip(
                         selected = s.activityPace == pace,
@@ -94,15 +94,24 @@ fun EcosystemCustomizationScreen(
                         label = {
                             Text(
                                 when (pace) {
-                                    ActivityPace.RELAXED -> "ゆったり (60分)"
-                                    ActivityPace.NORMAL -> "標準 (30分)"
-                                    ActivityPace.LIVELY -> "にぎやか (15分)"
+                                    ActivityPace.RELAXED -> "ゆったり (60分・1人)"
+                                    ActivityPace.NORMAL -> "標準 (30分・3人)"
+                                    ActivityPace.LIVELY -> "にぎやか (15分・4人)"
+                                    ActivityPace.VERY_LIVELY -> "かなり活発 (15分・6人)"
+                                    ActivityPace.HYPER -> "最大 (15分・8人)"
                                 },
                             )
                         },
                     )
                 }
             }
+
+            Text(
+                "バックグラウンド実行は最短15分間隔のため、高速側は1回に活動する人数と投稿確率で頻度を上げます。" +
+                    "1回の人数は1日の全体APIコール上限でも制限されます（初期120回/日では最大6人）。" +
+                    "最速をフルに使うには上限も上げてください。",
+                style = MaterialTheme.typography.bodySmall,
+            )
 
             ToggleRow(
                 title = "時間帯連動（朝〜夜に活発・深夜は静か）",

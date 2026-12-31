@@ -120,11 +120,26 @@ class GenerationContextTest {
             "いいね5（A、B、Cほか2人）・返信2・リポスト1（D）",
             GenerationContext.engagementSummary(post, listOf("A", "B", "C"), listOf("D")),
         )
+        assertEquals(
+            "いいね5（A、B、Cほか2人）・返信2・リポスト1（D）・ブックマーク1（E）",
+            GenerationContext.engagementSummary(post, listOf("A", "B", "C"), listOf("D"), listOf("E")),
+        )
         assertEquals(null, GenerationContext.engagementSummary(ownPost("p2", "静か")))
         val reply = post.copy(replyToPostId = "root")
         val line = GenerationContext.timelineLine(reply, "他の人", 90)
         assertTrue(line.startsWith("- 他の人さんの返信:"))
         assertTrue(line.contains("いいね5"))
+        // A prebuilt label (who reacted) rides on any context post, not
+        // only the resident's own posts or the reply target.
+        val labelled = GenerationContext.timelineLine(
+            reply, "他の人", 90, engagementLabel = "いいね2（A、B）",
+        )
+        assertTrue(labelled.contains("（いいね2（A、B））"))
+        // The visibility note only states that engagement is visible; it
+        // never tells the model to check or react to it.
+        assertTrue(GenerationContext.ENGAGEMENT_VISIBILITY_NOTE.contains("見えています"))
+        assertTrue(!GenerationContext.ENGAGEMENT_VISIBILITY_NOTE.contains("確認"))
+        assertTrue(!GenerationContext.ENGAGEMENT_VISIBILITY_NOTE.contains("反応して"))
     }
 
     @Test

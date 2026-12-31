@@ -15,6 +15,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
@@ -49,6 +50,8 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import com.solis.sns.data.export.ImportMode
 import com.solis.sns.data.local.prefs.SolisSettings
@@ -82,6 +85,11 @@ fun SettingsScreen(
 
     var searchQuery by remember { mutableStateOf("") }
     var pendingImportUri by remember { mutableStateOf<Uri?>(null) }
+    var pendingImportEncrypted by remember { mutableStateOf(false) }
+    var importPassword by remember { mutableStateOf("") }
+    var showExportDialog by remember { mutableStateOf(false) }
+    // Held only until the document picker returns; never persisted.
+    var pendingExportPassword by remember { mutableStateOf<String?>(null) }
     var showResetSocialConfirm by remember { mutableStateOf(false) }
     var showFactoryResetConfirm by remember { mutableStateOf(false) }
 
@@ -91,17 +99,33 @@ fun SettingsScreen(
         if (uri != null) viewModel.exportAllData(context, uri)
     }
 
+    val encryptedExportLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.CreateDocument("application/octet-stream"),
+    ) { uri ->
+        val password = pendingExportPassword
+        pendingExportPassword = null
+        if (uri != null && password != null) {
+            viewModel.exportAllData(context, uri, password.toCharArray())
+        }
+    }
+
     val importLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.OpenDocument(),
     ) { uri ->
-        if (uri != null) pendingImportUri = uri
+        if (uri != null) {
+            viewModel.checkImportEncrypted(context, uri) { encrypted ->
+                pendingImportEncrypted = encrypted
+                importPassword = ""
+                pendingImportUri = uri
+            }
+        }
     }
 
     val aiCount = remember(accounts) { accounts.count { !it.isHumanOwner && !it.isExternalAgent } }
 
     val filteredDescriptors = remember(searchQuery) { SettingsRegistry.filterSettings(searchQuery) }
     val filteredNavItems = remember(searchQuery) { SettingsRegistry.filterNavItems(searchQuery) }
-    val dataKeywords = listOf("データ", "バックアップ", "エクスポート", "インポート", "初期化", "リセット", "backup", "export")
+    val dataKeywords = listOf("データ", "バックアップ", "エクスポート", "インポート", "初期化", "リセット", "backup", "export", "暗号化", "パスワード", "password")
     val dataQuery = searchQuery.trim().lowercase()
     val showDataSection = dataQuery.isBlank() || dataKeywords.any { dataQuery.contains(it) || it.contains(dataQuery) }
     val updateKeywords = listOf("更新", "アップデート", "バージョン", "github", "リリース", "apk", "update")
@@ -238,7 +262,7 @@ fun SettingsScreen(
 
                     if (showDataHere) {
                         DataSection(
-                            onExport = { exportLauncher.launch("solis_backup.zip") },
+                            onExport = { showExportDialog = true },
                             onImport = { importLauncher.launch(arrayOf("application/zip", "application/octet-stream", "*/*")) },
                             onResetSocial = { showResetSocialConfirm = true },
                             onFactoryReset = { showFactoryResetConfirm = true },
@@ -251,25 +275,146 @@ fun SettingsScreen(
         }
     }
 
-    if (pendingImportUri != null) {
-        val uri = pendingImportUri!!
+    if (showExportDialog) {
+        var exportPassword by remember { mutableStateOf("") }
+        var exportPasswordConfirm by remember { mutableStateOf("") }
+        var exportPasswordError by remember { mutableStateOf<String?>(null) }
         AlertDialog(
-            onDismissRequest = { pendingImportUri = null },
-            title = { Text("インポート方式を選択") },
-            text = { Text("既存データをすべて置き換えるか、不足分のみ統合（マージ）するか選択してください。") },
+            onDismissRequest = { showExportDialog = false },
+            title = { Text("エクスポート方式を選択") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        "通常エクスポートはAPIキー・MCPトークン・設定を含みません。" +
+                            "暗号化エクスポートはパスワードで保護したうえで、APIキー・" +
+                            "プロバイダー/モデル設定・役割ルーティング・MCP認証情報・" +
+                            "アプリ設定まで含めます。パスワードを忘れると復元できません。",
+                        style = MaterialTheme.typography.bodySmall,
+                    )
+                    OutlinedTextField(
+                        value = exportPassword,
+                        onValueChange = {
+                            exportPassword = it
+                            exportPasswordError = null
+                        },
+                        label = { Text("暗号化パスワード（8文字以上）") },
+                        singleLine = true,
+                        visualTransformation = PasswordVisualTransformation(),
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                    OutlinedTextField(
+                        value = exportPasswordConfirm,
+                        onValueChange = {
+                            exportPasswordConfirm = it
+                            exportPasswordError = null
+                        },
+                        label = { Text("パスワード確認") },
+                        singleLine = true,
+                        visualTransformation = PasswordVisualTransformation(),
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                    if (exportPasswordError != null) {
+                        Text(
+                            exportPasswordError!!,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.error,
+                        )
+                    }
+                    OutlinedButton(
+                        onClick = {
+                            showExportDialog = false
+                            exportLauncher.launch("solis_backup.zip")
+                        },
+                        modifier = Modifier.fillMaxWidth(),
+                    ) { Text("通常エクスポート（秘密情報なし）") }
+                }
+            },
             confirmButton = {
                 Button(onClick = {
-                    viewModel.importAllData(context, uri, ImportMode.MERGE)
-                    pendingImportUri = null
-                }) { Text("統合 (MERGE)") }
+                    when {
+                        exportPassword.length < 8 ->
+                            exportPasswordError = "パスワードは8文字以上にしてください"
+                        exportPassword != exportPasswordConfirm ->
+                            exportPasswordError = "パスワードが一致しません"
+                        else -> {
+                            pendingExportPassword = exportPassword
+                            showExportDialog = false
+                            encryptedExportLauncher.launch("solis_backup_encrypted.solisenc")
+                        }
+                    }
+                }) { Text("暗号化エクスポート") }
+            },
+            dismissButton = {
+                TextButton(onClick = { showExportDialog = false }) { Text("キャンセル") }
+            },
+        )
+    }
+
+    if (pendingImportUri != null) {
+        val uri = pendingImportUri!!
+        val importPasswordReady = !pendingImportEncrypted || importPassword.isNotEmpty()
+        AlertDialog(
+            onDismissRequest = {
+                pendingImportUri = null
+                importPassword = ""
+            },
+            title = { Text("インポート方式を選択") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text("既存データをすべて置き換えるか、不足分のみ統合（マージ）するか選択してください。")
+                    if (pendingImportEncrypted) {
+                        Text(
+                            "このファイルはパスワードで暗号化されています。APIキー・設定なども復元されます。",
+                            style = MaterialTheme.typography.bodySmall,
+                        )
+                        OutlinedTextField(
+                            value = importPassword,
+                            onValueChange = { importPassword = it },
+                            label = { Text("パスワード") },
+                            singleLine = true,
+                            visualTransformation = PasswordVisualTransformation(),
+                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                    }
+                }
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        viewModel.importAllData(
+                            context,
+                            uri,
+                            ImportMode.MERGE,
+                            if (pendingImportEncrypted) importPassword.toCharArray() else null,
+                        )
+                        pendingImportUri = null
+                        importPassword = ""
+                    },
+                    enabled = importPasswordReady,
+                ) { Text("統合 (MERGE)") }
             },
             dismissButton = {
                 Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    TextButton(onClick = { pendingImportUri = null }) { Text("キャンセル") }
-                    OutlinedButton(onClick = {
-                        viewModel.importAllData(context, uri, ImportMode.REPLACE_ALL)
+                    TextButton(onClick = {
                         pendingImportUri = null
-                    }) { Text("全置換") }
+                        importPassword = ""
+                    }) { Text("キャンセル") }
+                    OutlinedButton(
+                        onClick = {
+                            viewModel.importAllData(
+                                context,
+                                uri,
+                                ImportMode.REPLACE_ALL,
+                                if (pendingImportEncrypted) importPassword.toCharArray() else null,
+                            )
+                            pendingImportUri = null
+                            importPassword = ""
+                        },
+                        enabled = importPasswordReady,
+                    ) { Text("全置換") }
                 }
             },
         )
@@ -415,7 +560,7 @@ private fun SettingControlRow(
                 }
             }
 
-            SettingType.BOOLEAN -> Unit
+            SettingType.BOOLEAN, SettingType.STRING, SettingType.STRING_LIST -> Unit
         }
     }
 
@@ -548,7 +693,7 @@ private fun DataSection(
             }
         }
         Text(
-            text = "エクスポートには投稿・住人・分析・検索履歴・画像が含まれ、APIキーとMCPトークンは安全のため除外されます。",
+            text = "通常エクスポートには投稿・住人・分析・検索履歴・画像が含まれ、APIキーとMCPトークンは除外されます。パスワード暗号化エクスポートではAPIキー・設定まで含めて移行できます。",
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )

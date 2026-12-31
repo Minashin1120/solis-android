@@ -40,8 +40,13 @@ private data class AiPostWithOptionalImageJson(
 
 /**
  * Generates original AI posts and replies with structured context assembly:
- * - Own persona + last own posts (consistency & deduplication), each with a
- *   reaction summary (like/reply/repost counts and who reacted). Reposts
+ * - Own persona + last own posts (consistency & deduplication). Every post
+ *   in the context (own, surrounding, thread, sampled replies) carries a
+ *   reaction summary (like/reply/repost counts and who reacted;
+ *   bookmarkers only when the owner enabled showing them), always —
+ *   engagement visibility is not sampled. The prompt only notes that
+ *   engagement is visible; it never instructs the model to check or
+ *   react to it. Reposts
  *   the resident made are passed separately, labelled with the original
  *   author, never as the resident's own words (see [GenerationContext]).
  * - Surrounding timeline posts browsed via FeedRankingEngine (ranked top
@@ -117,13 +122,16 @@ class AiContentGenerator(
         // Fetch extra rows so reposts do not crowd out the resident's own
         // posts; the two are separated before entering the prompt.
         val ownRecent = postDao.getByAuthor(author.id, limit = 20)
-        val ownEngagement = engagementSummaries(ownRecent)
         val repliesToOwn = sampledReplyContext(
             authorId = author.id,
             ownPostIds = ownRecent.map { it.id }.toSet(),
             excludePostIds = visibleSurroundingPosts.map { it.id }.toSet(),
             rootThreadPostId = null,
             limit = budget.sampledReplies,
+        )
+        val contextEngagement = engagementSummaries(
+            ownRecent + visibleSurroundingPosts + repliesToOwn.map { it.first },
+            settings,
         )
         val repostAuthorLabels = originalAuthorLabels(ownRecent)
         val surroundingAuthorLabels = visibleSurroundingPosts.associate { post ->
@@ -156,6 +164,7 @@ class AiContentGenerator(
             appendLine(SafetyConstitution.CORE_SYSTEM_CONSTITUTION)
             appendLine("あなたのペルソナ情報: ${author.personaJson}")
             appendLine(stylePlan.promptFragment())
+            appendLine(GenerationContext.ENGAGEMENT_VISIBILITY_NOTE)
             if (wantsImage) {
                 appendLine(SafetyConstitution.IMAGE_PROMPT_CONSTITUTION)
                 appendLine("出力は JSON のみ: {\"content\":\"日本語のSNS投稿本文\",\"imagePrompt\":\"投稿に添える安全な英語の画像生成プロンプト\"}")
@@ -172,14 +181,19 @@ class AiContentGenerator(
                 repostLimit = budget.ownReposts,
                 contentLimit = budget.ownContentChars,
                 originalAuthorLabel = { repostAuthorLabels[it.id] },
-                engagementLabel = { ownEngagement[it.id] },
+                engagementLabel = { contextEngagement[it.id] },
                 nowMs = clock.nowMs(),
             )
             if (history.isNotEmpty()) appendLine(history)
             if (repliesToOwn.isNotEmpty()) {
                 appendLine("\nあなたの投稿への最近の返信（ランダム抽出。すべて他人の発言です）:")
                 repliesToOwn.forEach { (post, label) ->
-                    appendLine(GenerationContext.timelineLine(post, label, budget.surroundingContentChars, clock.nowMs()))
+                    appendLine(
+                        GenerationContext.timelineLine(
+                            post, label, budget.surroundingContentChars, clock.nowMs(),
+                            engagementLabel = contextEngagement[post.id],
+                        ),
+                    )
                 }
             }
             if (visibleSurroundingPosts.isNotEmpty()) {
@@ -191,6 +205,7 @@ class AiContentGenerator(
                             surroundingAuthorLabels[post.id],
                             budget.surroundingContentChars,
                             clock.nowMs(),
+                            engagementLabel = contextEngagement[post.id],
                         ),
                     )
                 }
@@ -311,13 +326,16 @@ class AiContentGenerator(
         // posts, so the model sees the conversation around the target.
         val threadPosts = collectParentChain(targetPost, maxDepth = budget.threadPosts)
         val ownRecent = postDao.getByAuthor(author.id, limit = 16)
-        val ownEngagement = engagementSummaries(ownRecent + targetPost)
         val sampledReplies = sampledReplyContext(
             authorId = author.id,
             ownPostIds = ownRecent.map { it.id }.toSet(),
             excludePostIds = threadPosts.map { it.id }.toSet(),
             rootThreadPostId = targetPost.rootThreadPostId ?: targetPost.id,
             limit = budget.sampledReplies,
+        )
+        val contextEngagement = engagementSummaries(
+            ownRecent + threadPosts + sampledReplies.map { it.first } + targetPost,
+            settings,
         )
         val repostAuthorLabels = originalAuthorLabels(ownRecent)
         val isFollowingTarget = engagementDao.isFollowing(author.id, targetAuthor.id)
@@ -347,6 +365,7 @@ class AiContentGenerator(
             appendLine(SafetyConstitution.CORE_SYSTEM_CONSTITUTION)
             appendLine("あなたのペルソナ情報: ${author.personaJson}")
             appendLine(stylePlan.promptFragment())
+            appendLine(GenerationContext.ENGAGEMENT_VISIBILITY_NOTE)
             appendLine("出力は日本語のSNS返信本文のみ。相手をAI扱いせず、自然な人間同士の距離感で返信してください。")
             if (isMentionReaction) {
                 appendLine("あなたはこの投稿で @${author.handle} とメンションされています。呼ばれたこと自体にも自然に触れつつ、内容へ直接反応してください。")
@@ -368,22 +387,32 @@ class AiContentGenerator(
                 repostLimit = (budget.ownReposts - 1).coerceAtLeast(1),
                 contentLimit = budget.ownContentChars,
                 originalAuthorLabel = { repostAuthorLabels[it.id] },
-                engagementLabel = { ownEngagement[it.id] },
+                engagementLabel = { contextEngagement[it.id] },
                 nowMs = clock.nowMs(),
             )
             if (history.isNotEmpty()) appendLine(history)
             appendLine("\nスレッド文脈:")
             threadPosts.forEach { p ->
                 val a = accountDao.getById(p.authorId)
-                appendLine(GenerationContext.timelineLine(p, a?.displayName, Int.MAX_VALUE, clock.nowMs()))
+                appendLine(
+                    GenerationContext.timelineLine(
+                        p, a?.displayName, Int.MAX_VALUE, clock.nowMs(),
+                        engagementLabel = contextEngagement[p.id],
+                    ),
+                )
             }
-            ownEngagement[targetPost.id]?.let { reactions ->
+            contextEngagement[targetPost.id]?.let { reactions ->
                 appendLine("返信先投稿への反応: $reactions")
             }
             if (sampledReplies.isNotEmpty()) {
                 appendLine("\n同じスレッドの他の返信・あなたの投稿への最近の返信（ランダム抽出）:")
                 sampledReplies.forEach { (post, label) ->
-                    appendLine(GenerationContext.timelineLine(post, label, budget.surroundingContentChars, clock.nowMs()))
+                    appendLine(
+                        GenerationContext.timelineLine(
+                            post, label, budget.surroundingContentChars, clock.nowMs(),
+                            engagementLabel = contextEngagement[post.id],
+                        ),
+                    )
                 }
             }
             if (targetImages.isEmpty() && !targetAnalysis?.imageCaption.isNullOrBlank()) {
@@ -754,27 +783,46 @@ class AiContentGenerator(
 
     /**
      * Reaction summaries (counts + who reacted) for the given posts, so a
-     * resident can tell how its own posts and a reply target are landing.
-     * Muted/blocked reactors are counted but never named.
+     * resident can see engagement on every post in its context — own,
+     * surrounding, thread, and sampled replies alike, deterministically
+     * (never sampled). Muted/blocked reactors are counted but never
+     * named. Bookmarkers (the owner, the only bookmarker in the current
+     * schema) are included only when the owner enabled showing them;
+     * with the setting off, bookmarks stay private and never enter the
+     * prompt.
      */
-    private suspend fun engagementSummaries(posts: List<PostEntity>): Map<String, String?> {
-        if (posts.none { it.likeCount > 0 || it.replyCount > 0 || it.repostCount > 0 }) {
-            return emptyMap()
-        }
-        val postIds = posts.map { it.id }.toSet()
+    private suspend fun engagementSummaries(
+        posts: List<PostEntity>,
+        settings: SolisSettings,
+    ): Map<String, String?> {
+        val distinctPosts = posts.distinctBy { it.id }
+        // A repost row shares its original post's engagement.
+        val targetIds = distinctPosts
+            .flatMap { listOfNotNull(it.id, it.repostOfPostId) }
+            .toSet()
         val likersByPost = engagementDao.getAllLikes()
-            .filter { it.postId in postIds }
+            .filter { it.postId in targetIds }
+            .sortedByDescending { it.createdAt }
             .groupBy({ it.postId }, { it.accountId })
-        val repostersByPost = if (posts.any { it.repostCount > 0 }) {
-            postDao.getRecentVisible(limit = 300)
-                .filter { it.repostOfPostId in postIds }
-                .groupBy({ it.repostOfPostId!! }, { it.authorId })
-        } else {
+        val repostersByPost = if (targetIds.isEmpty()) {
             emptyMap()
+        } else {
+            postDao.getRepostsOfPosts(targetIds.toList())
+                .groupBy({ it.repostOfPostId!! }, { it.authorId })
+        }
+        val bookmarkedIds = if (settings.showBookmarkersInEngagement) {
+            engagementDao.getAllBookmarks().map { it.postId }.toSet()
+        } else {
+            emptySet()
+        }
+        val ownerId = if (bookmarkedIds.isEmpty()) {
+            null
+        } else {
+            accountDao.getHumanOwner()?.id
         }
         val labelCache = mutableMapOf<String, String?>()
         suspend fun labels(accountIds: List<String>): List<String> =
-            accountIds.mapNotNull { accountId ->
+            accountIds.distinct().mapNotNull { accountId ->
                 if (accountId !in labelCache) {
                     val account = accountDao.getById(accountId)
                     labelCache[accountId] = account
@@ -783,11 +831,17 @@ class AiContentGenerator(
                 }
                 labelCache[accountId]
             }
-        return posts.associate { post ->
+        return distinctPosts.associate { post ->
+            val ids = listOfNotNull(post.id, post.repostOfPostId)
             post.id to GenerationContext.engagementSummary(
                 post = post,
-                likerLabels = labels(likersByPost[post.id].orEmpty()),
-                reposterLabels = labels(repostersByPost[post.id].orEmpty()),
+                likerLabels = labels(ids.flatMap { likersByPost[it].orEmpty() }),
+                reposterLabels = labels(ids.flatMap { repostersByPost[it].orEmpty() }),
+                bookmarkerLabels = if (ownerId != null && ids.any { it in bookmarkedIds }) {
+                    labels(listOf(ownerId))
+                } else {
+                    emptyList()
+                },
             )
         }
     }

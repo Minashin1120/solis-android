@@ -3,6 +3,7 @@ package com.solis.sns.domain.settings
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.builtins.ListSerializer
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonPrimitive
 
@@ -99,6 +100,11 @@ object SettingsChatProtocol {
         is SettingValue.IntVal -> SettingsChangeProposal(key, JsonPrimitive(value.value))
         is SettingValue.DoubleVal -> SettingsChangeProposal(key, JsonPrimitive(value.value))
         is SettingValue.EnumVal -> SettingsChangeProposal(key, JsonPrimitive(value.value))
+        is SettingValue.StringVal -> SettingsChangeProposal(key, JsonPrimitive(value.value))
+        is SettingValue.StringListVal -> SettingsChangeProposal(
+            key,
+            JsonArray(value.values.map { JsonPrimitive(it) }),
+        )
     }
 
     /** Helper for building proposals in tests without raw JSON strings. */

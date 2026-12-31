@@ -21,7 +21,7 @@ private val Context.solisDataStore: DataStore<Preferences> by preferencesDataSto
 
 enum class ThemeMode { SYSTEM, LIGHT, DARK }
 enum class SpiceMode { AUTO_POPULATION, OFF, LOW_10, STANDARD_18, CHAOS_30, CUSTOM }
-enum class ActivityPace { RELAXED, NORMAL, LIVELY }
+enum class ActivityPace { RELAXED, NORMAL, LIVELY, VERY_LIVELY, HYPER }
 enum class SearchTopicStrength { WEAK, MEDIUM, STRONG }
 enum class McpBindMode { LOCALHOST_ONLY, VPN_ONLY, LAN_WIFI, TAILNET_SIGNED }
 
@@ -30,6 +30,8 @@ data class SolisSettings(
     val confirmedAge18Plus: Boolean = false,
     val onboardingCompleted: Boolean = false,
     val debugMode: Boolean = false,
+    /** Show who bookmarked a post in its engagement list; off keeps bookmarks private. */
+    val showBookmarkersInEngagement: Boolean = false,
     val themeMode: ThemeMode = ThemeMode.SYSTEM,
     val globalSimulationPaused: Boolean = false,
     val activityPace: ActivityPace = ActivityPace.NORMAL,
@@ -67,6 +69,8 @@ data class SolisSettings(
     val settingsChatDailyCallLimit: Int = DEFAULT_SETTINGS_CHAT_DAILY_CALL_LIMIT, // finite limit (only used when separated)
     val settingsChatModelConfigId: String? = null,
     val appUpdateAutoCheckEnabled: Boolean = true,
+    /** Last version announced by the automatic-check update dialog; the same version is not announced again. */
+    val appUpdateLastNotifiedVersion: String = "",
     /** Global reasoning effort; per-purpose values below override it when not DEFAULT. */
     val llmEffortGlobal: LlmEffort = LlmEffort.DEFAULT,
     val llmEffortGeneration: LlmEffort = LlmEffort.DEFAULT,
@@ -101,6 +105,7 @@ class AppPreferences(
             confirmedAge18Plus = prefs[KEY_AGE_18_PLUS] ?: false,
             onboardingCompleted = prefs[KEY_ONBOARDING_DONE] ?: false,
             debugMode = prefs[KEY_DEBUG_MODE] ?: false,
+            showBookmarkersInEngagement = prefs[KEY_SHOW_BOOKMARKERS] ?: false,
             themeMode = runCatching { ThemeMode.valueOf(prefs[KEY_THEME_MODE] ?: ThemeMode.SYSTEM.name) }
                 .getOrDefault(ThemeMode.SYSTEM),
             globalSimulationPaused = prefs[KEY_GLOBAL_PAUSED] ?: false,
@@ -153,6 +158,7 @@ class AppPreferences(
             },
             settingsChatModelConfigId = prefs[KEY_SETTINGS_CHAT_MODEL_ID],
             appUpdateAutoCheckEnabled = prefs[KEY_APP_UPDATE_AUTO_CHECK] ?: true,
+            appUpdateLastNotifiedVersion = prefs[KEY_APP_UPDATE_LAST_NOTIFIED_VERSION] ?: "",
             llmEffortGlobal = effortPref(prefs[KEY_LLM_EFFORT_GLOBAL]),
             llmEffortGeneration = effortPref(prefs[KEY_LLM_EFFORT_GENERATION]),
             llmEffortAnalysis = effortPref(prefs[KEY_LLM_EFFORT_ANALYSIS]),
@@ -170,6 +176,7 @@ class AppPreferences(
             prefs[KEY_AGE_18_PLUS] = updated.confirmedAge18Plus
             prefs[KEY_ONBOARDING_DONE] = updated.onboardingCompleted
             prefs[KEY_DEBUG_MODE] = updated.debugMode
+            prefs[KEY_SHOW_BOOKMARKERS] = updated.showBookmarkersInEngagement
             prefs[KEY_THEME_MODE] = updated.themeMode.name
             prefs[KEY_GLOBAL_PAUSED] = updated.globalSimulationPaused
             prefs[KEY_ACTIVITY_PACE] = updated.activityPace.name
@@ -212,6 +219,7 @@ class AppPreferences(
                 prefs[KEY_SETTINGS_CHAT_MODEL_ID] = settingsChatModelId
             }
             prefs[KEY_APP_UPDATE_AUTO_CHECK] = updated.appUpdateAutoCheckEnabled
+            prefs[KEY_APP_UPDATE_LAST_NOTIFIED_VERSION] = updated.appUpdateLastNotifiedVersion
             prefs[KEY_LLM_EFFORT_GLOBAL] = updated.llmEffortGlobal.name
             prefs[KEY_LLM_EFFORT_GENERATION] = updated.llmEffortGeneration.name
             prefs[KEY_LLM_EFFORT_ANALYSIS] = updated.llmEffortAnalysis.name
@@ -237,6 +245,12 @@ class AppPreferences(
         return fresh
     }
 
+    /** Restores a Device Instance ID from a password-encrypted backup. */
+    suspend fun restoreDeviceInstanceId(instanceId: String) {
+        require(instanceId.isNotBlank()) { "Device Instance ID is blank" }
+        dataStore.edit { it[KEY_DEVICE_INSTANCE_ID_ENC] = cipher.encrypt(instanceId) }
+    }
+
     suspend fun resetAllPreferences() {
         dataStore.edit { it.clear() }
     }
@@ -246,6 +260,7 @@ class AppPreferences(
         private val KEY_AGE_18_PLUS = booleanPreferencesKey("confirmed_age_18_plus")
         private val KEY_ONBOARDING_DONE = booleanPreferencesKey("onboarding_completed")
         private val KEY_DEBUG_MODE = booleanPreferencesKey("debug_mode")
+        private val KEY_SHOW_BOOKMARKERS = booleanPreferencesKey("show_bookmarkers_in_engagement")
         private val KEY_THEME_MODE = stringPreferencesKey("theme_mode")
         private val KEY_GLOBAL_PAUSED = booleanPreferencesKey("global_simulation_paused")
         private val KEY_ACTIVITY_PACE = stringPreferencesKey("activity_pace")
@@ -283,6 +298,7 @@ class AppPreferences(
         private val KEY_SETTINGS_CHAT_DAILY_LIMIT = intPreferencesKey("settings_chat_daily_call_limit")
         private val KEY_SETTINGS_CHAT_MODEL_ID = stringPreferencesKey("settings_chat_model_config_id")
         private val KEY_APP_UPDATE_AUTO_CHECK = booleanPreferencesKey("app_update_auto_check")
+        private val KEY_APP_UPDATE_LAST_NOTIFIED_VERSION = stringPreferencesKey("app_update_last_notified_version")
         private val KEY_DEVICE_INSTANCE_ID_ENC = stringPreferencesKey("device_instance_id_enc")
         private val KEY_LLM_EFFORT_GLOBAL = stringPreferencesKey("llm_effort_global")
         private val KEY_LLM_EFFORT_GENERATION = stringPreferencesKey("llm_effort_generation")

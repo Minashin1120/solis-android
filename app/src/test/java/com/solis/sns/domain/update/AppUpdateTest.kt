@@ -137,6 +137,20 @@ class AppUpdateTest {
         assertTrue(AppUpdateAutoCheckGate().tryClaim())
     }
 
+    @Test
+    fun `update dialog announces each version only once on automatic check`() {
+        val found = AppVersion(1, 0, 5)
+        // Never announced: show.
+        assertTrue(AppUpdateDialogPolicy.shouldShowOnAutoCheck(found, ""))
+        assertTrue(AppUpdateDialogPolicy.shouldShowOnAutoCheck(found, "not-a-version"))
+        // Same version already announced: stay silent.
+        assertFalse(AppUpdateDialogPolicy.shouldShowOnAutoCheck(found, "1.0.5"))
+        // A newer version than the announced one: show again.
+        assertTrue(AppUpdateDialogPolicy.shouldShowOnAutoCheck(AppVersion(1, 0, 6), "1.0.5"))
+        // Announced version is newer than the found one: stay silent.
+        assertFalse(AppUpdateDialogPolicy.shouldShowOnAutoCheck(found, "1.0.6"))
+    }
+
     private fun assertUpdateFails(block: () -> Unit) {
         try {
             block()

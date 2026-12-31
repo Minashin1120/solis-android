@@ -302,7 +302,7 @@ fun OnboardingScreen(
                                 valueRange = 10f..150f,
                             )
                             Text("活動ペース", style = MaterialTheme.typography.titleSmall)
-                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                                 ActivityPace.entries.forEach { pace ->
                                     FilterChip(
                                         selected = settings.activityPace == pace,
@@ -313,6 +313,8 @@ fun OnboardingScreen(
                                                     ActivityPace.RELAXED -> "ゆったり"
                                                     ActivityPace.NORMAL -> "標準"
                                                     ActivityPace.LIVELY -> "にぎやか"
+                                                    ActivityPace.VERY_LIVELY -> "かなり活発"
+                                                    ActivityPace.HYPER -> "最大"
                                                 },
                                             )
                                         },

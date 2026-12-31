@@ -17,6 +17,16 @@ import com.solis.sns.data.local.entity.PostEntity
 object GenerationContext {
 
     /**
+     * Neutral visibility note for generation prompts: engagement (who
+     * liked / reposted a post) is part of the context the resident can
+     * see. It only states that fact — it must not instruct the model to
+     * check, use, or react to engagement, so the note itself never
+     * manufactures a reason to look at it.
+     */
+    const val ENGAGEMENT_VISIBILITY_NOTE =
+        "投稿に付く反応（いいね・リポストした人など）は、あなたにも見えています。"
+
+    /**
      * How much of the timeline a resident model sees per generation.
      * Sized automatically from the existing daily API call limit so a
      * tighter budget buys a narrower view instead of more calls; every
@@ -48,13 +58,14 @@ object GenerationContext {
 
     /**
      * Compact reaction summary for one post, e.g.
-     * "いいね3（A、Bほか1人）・返信2・リポスト1（C）".
+     * "いいね3（A、Bほか1人）・返信2・リポスト1（C）・ブックマーク1（D）".
      * Null when the post has no reactions yet.
      */
     fun engagementSummary(
         post: PostEntity,
         likerLabels: List<String> = emptyList(),
         reposterLabels: List<String> = emptyList(),
+        bookmarkerLabels: List<String> = emptyList(),
     ): String? {
         fun named(count: Int, labels: List<String>): String {
             val shown = labels.distinct().take(3)
@@ -70,6 +81,9 @@ object GenerationContext {
         if (post.replyCount > 0) parts += "返信${post.replyCount}"
         if (post.repostCount > 0 || reposterLabels.isNotEmpty()) {
             parts += "リポスト${named(maxOf(post.repostCount, reposterLabels.size), reposterLabels)}"
+        }
+        if (bookmarkerLabels.isNotEmpty()) {
+            parts += "ブックマーク${named(bookmarkerLabels.size, bookmarkerLabels)}"
         }
         return parts.takeIf { it.isNotEmpty() }?.joinToString("・")
     }
@@ -131,6 +145,7 @@ object GenerationContext {
         authorLabel: String?,
         contentLimit: Int,
         nowMs: Long? = null,
+        engagementLabel: String? = null,
     ): String {
         val label = authorLabel?.takeIf { it.isNotBlank() } ?: "他のユーザー"
         val head = when {
@@ -139,7 +154,7 @@ object GenerationContext {
             else -> "- ${label}さん"
         }
         val age = nowMs?.let { "（${TimeContext.relativeAgeLabel(post.createdAt, it)}）" } ?: ""
-        val reactions = engagementSummary(post)?.let { "（$it）" } ?: ""
+        val reactions = (engagementLabel ?: engagementSummary(post))?.let { "（$it）" } ?: ""
         return "$head$age: ${post.content.take(contentLimit)}$reactions"
     }
 }

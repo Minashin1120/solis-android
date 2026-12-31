@@ -47,6 +47,7 @@ import com.solis.sns.ui.notifications.NotificationsScreen
 import com.solis.sns.ui.profile.ProfileScreen
 import com.solis.sns.ui.settings.AlgorithmInsightScreen
 import com.solis.sns.ui.settings.ApiCostAnalyticsScreen
+import com.solis.sns.ui.settings.AppUpdateDialog
 import com.solis.sns.ui.settings.EcosystemCustomizationScreen
 import com.solis.sns.ui.settings.LlmProviderScreen
 import com.solis.sns.ui.settings.McpSettingsScreen
@@ -97,6 +98,10 @@ fun SolisNavHost(
     }
 
     val unreadCount = remember(notifications) { notifications.count { !it.isRead } }
+
+    // Update announcement/download/install dialog, shown above any screen.
+    AppUpdateDialog(viewModel)
+
     val showBottomBar = currentRoute in setOf(Routes.HOME, Routes.EXPLORE, Routes.NOTIFICATIONS, Routes.MY_PROFILE)
 
     Scaffold(

@@ -1,6 +1,7 @@
 package com.solis.sns.ui.detail
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -9,6 +10,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
@@ -35,10 +37,13 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
+import com.solis.sns.data.local.entity.AccountEntity
+import com.solis.sns.domain.engagement.PostEngagement
 import com.solis.sns.domain.thread.ThreadChain
 import com.solis.sns.ui.SolisViewModel
 import com.solis.sns.ui.solisAnimateItem
 import com.solis.sns.ui.components.PostCard
+import com.solis.sns.ui.components.SolisAvatar
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -88,6 +93,20 @@ fun PostDetailScreen(
         likes.filter { it.accountId == id }.map { it.postId }.toSet()
     }
     val bookmarkedIds = remember(bookmarks) { bookmarks.map { it.postId }.toSet() }
+    // Who engaged with the tapped post. Bookmarkers are listed only when
+    // the owner turned that setting on (default off: bookmarks private).
+    val engagementActors = remember(post, likes, posts, bookmarks, owner, settings.showBookmarkersInEngagement) {
+        post?.let {
+            PostEngagement.actors(
+                post = it,
+                likes = likes,
+                posts = posts,
+                bookmarks = bookmarks,
+                ownerAccountId = owner?.id,
+                showBookmarkers = settings.showBookmarkersInEngagement,
+            )
+        }
+    }
 
     var quickReply by remember { mutableStateOf("") }
 
@@ -183,6 +202,21 @@ fun PostDetailScreen(
                     }
                 }
 
+                if (engagementActors != null) {
+                    item {
+                        EngagementSection(
+                            likers = engagementActors.likerIds.mapNotNull { accountsById[it] },
+                            reposters = engagementActors.reposterIds.mapNotNull { accountsById[it] },
+                            bookmarkers = if (settings.showBookmarkersInEngagement) {
+                                engagementActors.bookmarkerIds.mapNotNull { accountsById[it] }
+                            } else {
+                                null
+                            },
+                            onProfileClick = onProfileClick,
+                        )
+                    }
+                }
+
                 if (replies.isNotEmpty()) {
                     item {
                         Text(
@@ -216,6 +250,83 @@ fun PostDetailScreen(
                 }
                 item { Spacer(Modifier.height(72.dp)) }
             }
+        }
+    }
+}
+
+/**
+ * Who engaged with the tapped post: plain account rows (avatar, name,
+ * handle) grouped by like / repost / bookmark, in the same design
+ * language as the rest of the detail screen. No charts or metrics.
+ * [bookmarkers] is null when the owner keeps bookmarks private.
+ */
+@Composable
+private fun EngagementSection(
+    likers: List<AccountEntity>,
+    reposters: List<AccountEntity>,
+    bookmarkers: List<AccountEntity>?,
+    onProfileClick: (String) -> Unit,
+) {
+    Column(modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp)) {
+        Text(
+            text = "エンゲージメント",
+            style = MaterialTheme.typography.titleSmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
+        )
+        EngagementGroup("いいねした人", likers, onProfileClick)
+        EngagementGroup("リポストした人", reposters, onProfileClick)
+        if (bookmarkers != null) {
+            EngagementGroup("ブックマークした人", bookmarkers, onProfileClick)
+        }
+        HorizontalDivider(
+            modifier = Modifier.padding(top = 8.dp),
+            color = MaterialTheme.colorScheme.outlineVariant,
+        )
+    }
+}
+
+@Composable
+private fun EngagementGroup(
+    title: String,
+    accounts: List<AccountEntity>,
+    onProfileClick: (String) -> Unit,
+) {
+    Text(
+        text = "$title (${accounts.size})",
+        style = MaterialTheme.typography.labelLarge,
+        color = MaterialTheme.colorScheme.onSurfaceVariant,
+        modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp),
+    )
+    if (accounts.isEmpty()) {
+        Text(
+            text = "まだいません",
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.padding(horizontal = 16.dp, vertical = 2.dp),
+        )
+    }
+    accounts.forEach { account ->
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            modifier = Modifier
+                .fillMaxWidth()
+                .clickable { onProfileClick(account.id) }
+                .padding(horizontal = 16.dp, vertical = 6.dp),
+        ) {
+            SolisAvatar(account = account, size = 32.dp)
+            Spacer(Modifier.width(10.dp))
+            Text(
+                text = account.displayName,
+                style = MaterialTheme.typography.titleSmall,
+                modifier = Modifier.weight(1f, fill = false),
+            )
+            Spacer(Modifier.width(6.dp))
+            Text(
+                text = "@${account.handle}",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
         }
     }
 }

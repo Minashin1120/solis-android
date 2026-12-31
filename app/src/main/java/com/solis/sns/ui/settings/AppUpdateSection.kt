@@ -206,38 +206,45 @@ fun AppUpdateSection(viewModel: SolisViewModel) {
     }
 
     if (showPermissionDialog) {
-        AlertDialog(
-            onDismissRequest = { showPermissionDialog = false },
-            title = { Text("インストール許可が必要です") },
-            text = {
-                Text(
-                    "GitHubから取得したAPKをインストールするには、Androidの設定でSolisへ" +
-                        "「不明なアプリのインストール」を許可してください。許可後、この画面に戻って" +
-                        "インストールボタンをもう一度押してください。\n\n" +
-                        "署名が現在のアプリと異なるAPKは、許可してもAndroidが上書き更新を拒否します。",
-                )
-            },
-            confirmButton = {
-                Button(
-                    onClick = {
-                        showPermissionDialog = false
-                        context.startActivity(AppUpdateInstaller.unknownAppSourcesIntent(context))
-                    },
-                ) {
-                    Text("Androidの設定を開く")
-                }
-            },
-            dismissButton = {
-                TextButton(onClick = { showPermissionDialog = false }) {
-                    Text("キャンセル")
-                }
-            },
-        )
+        InstallPermissionDialog(onDismiss = { showPermissionDialog = false })
     }
 }
 
+/** Explains the unknown-app install permission and opens Android settings. */
 @Composable
-private fun ReleaseSummary(release: AppRelease) {
+internal fun InstallPermissionDialog(onDismiss: () -> Unit) {
+    val context = LocalContext.current
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("インストール許可が必要です") },
+        text = {
+            Text(
+                "GitHubから取得したAPKをインストールするには、Androidの設定でSolisへ" +
+                    "「不明なアプリのインストール」を許可してください。許可後、この画面に戻って" +
+                    "インストールボタンをもう一度押してください。\n\n" +
+                    "署名が現在のアプリと異なるAPKは、許可してもAndroidが上書き更新を拒否します。",
+            )
+        },
+        confirmButton = {
+            Button(
+                onClick = {
+                    onDismiss()
+                    context.startActivity(AppUpdateInstaller.unknownAppSourcesIntent(context))
+                },
+            ) {
+                Text("Androidの設定を開く")
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) {
+                Text("キャンセル")
+            }
+        },
+    )
+}
+
+@Composable
+internal fun ReleaseSummary(release: AppRelease) {
     Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
         Text(
             text = "新しいバージョン: ${release.tagName}",
@@ -284,7 +291,7 @@ private fun ReleasePageButton(url: String) {
     }
 }
 
-private fun formatBytes(bytes: Long): String = when {
+internal fun formatBytes(bytes: Long): String = when {
     bytes >= 1_000_000 -> "%.1f MB".format(bytes / 1_000_000.0)
     bytes >= 1_000 -> "%.1f KB".format(bytes / 1_000.0)
     else -> "$bytes B"

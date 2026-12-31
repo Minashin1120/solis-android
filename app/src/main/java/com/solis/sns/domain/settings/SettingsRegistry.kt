@@ -9,7 +9,7 @@ import com.solis.sns.data.local.prefs.SpiceMode
 import com.solis.sns.data.local.prefs.ThemeMode
 
 /** Kind of value a setting accepts. */
-enum class SettingType { BOOLEAN, INT, DOUBLE, ENUM }
+enum class SettingType { BOOLEAN, INT, DOUBLE, ENUM, STRING, STRING_LIST }
 
 /** How carefully a change must be confirmed before it is applied. */
 enum class SettingDanger { NORMAL, CONFIRM, DANGEROUS }
@@ -36,6 +36,8 @@ sealed class SettingValue {
     data class IntVal(val value: Int) : SettingValue()
     data class DoubleVal(val value: Double) : SettingValue()
     data class EnumVal(val value: String) : SettingValue()
+    data class StringVal(val value: String) : SettingValue()
+    data class StringListVal(val values: List<String>) : SettingValue()
 }
 
 data class SettingOption(val value: String, val labelJa: String)
@@ -58,6 +60,8 @@ data class SettingDescriptor(
     val suffixJa: String = "",
     val read: (SolisSettings) -> SettingValue,
     val apply: (SolisSettings, SettingValue) -> SolisSettings,
+    /** SolisSettings field this descriptor covers (blacklist-coverage test). */
+    val fieldName: String = key,
 ) {
     fun format(settings: SolisSettings): String = formatValue(read(settings))
 
@@ -66,6 +70,12 @@ data class SettingDescriptor(
         is SettingValue.IntVal -> "${value.value}$suffixJa"
         is SettingValue.DoubleVal -> "${value.value}$suffixJa"
         is SettingValue.EnumVal -> options.firstOrNull { it.value == value.value }?.labelJa ?: value.value
+        is SettingValue.StringVal -> value.value
+        is SettingValue.StringListVal ->
+            if (value.values.isEmpty()) "未選択"
+            else value.values.joinToString("、") { v ->
+                options.firstOrNull { it.value == v }?.labelJa ?: v
+            }
     }
 }
 
@@ -96,13 +106,19 @@ object SettingsRegistry {
         add(enum(
             key = "activityPace",
             category = SettingCategory.SIMULATION,
-            nameJa = "活動ペース",
-            descriptionJa = "AI住民の活動間隔。ゆったりほどAPI消費と投稿量が減ります",
+            nameJa = "活動ペース（投稿頻度）",
+            descriptionJa = "AI住民の投稿頻度。ゆったり=60分に1人、標準=30分に3人、にぎやか=15分に4人、" +
+                "かなり活発=15分に6人、最大=15分に8人が活動します（バックグラウンド実行は最短15分間隔のため、" +
+                "高速側は1回の人数と投稿確率で増やします）。1回の人数は1日の全体APIコール上限でも制限されるため、" +
+                "最速をフルに使うには上限の引き上げも必要です。上げるほどAPI消費が増えます",
+            danger = SettingDanger.CONFIRM,
             options = enumOptions(ActivityPace.entries) {
                 when (it) {
-                    ActivityPace.RELAXED -> "ゆったり (60分)"
-                    ActivityPace.NORMAL -> "標準 (30分)"
-                    ActivityPace.LIVELY -> "にぎやか (15分)"
+                    ActivityPace.RELAXED -> "ゆったり (60分・1人)"
+                    ActivityPace.NORMAL -> "標準 (30分・3人)"
+                    ActivityPace.LIVELY -> "にぎやか (15分・4人)"
+                    ActivityPace.VERY_LIVELY -> "かなり活発 (15分・6人)"
+                    ActivityPace.HYPER -> "最大 (15分・8人)"
                 }
             },
             get = { it.activityPace.name },
@@ -194,6 +210,33 @@ object SettingsRegistry {
             get = { it.customSpicePercent },
             set = { s, v -> s.copy(customSpicePercent = v.coerceIn(0, 50)) },
         ))
+        // Spice archetypes are individually toggleable; one descriptor per
+        // archetype so the settings assistant can change them like any
+        // other setting (blacklist-default-allow: see SettingsBlacklist).
+        listOf(
+            "SPICE_SHARP_TONGUE" to "毒舌・口が悪い系",
+            "SPICE_COMPLAINER" to "クレーマー気質",
+            "SPICE_SOCIAL_DEBATER" to "強硬社会派・フェミ論客",
+            "SPICE_CONTRARIAN" to "逆張り・クソリプ風",
+            "SPICE_CHILDISH_ADULT" to "キッズ風（幼いノリの成人）",
+            "SPICE_OJISAN" to "おっさん構文・説教おじさん",
+        ).forEach { (archetypeId, labelJa) ->
+            add(bool(
+                key = "spiceArchetype.$archetypeId",
+                category = SettingCategory.CONTENT,
+                nameJa = "スパイス属性「$labelJa」を許可",
+                descriptionJa = "スパイス住人の属性「$labelJa」の出現を許可します",
+                get = { archetypeId in it.enabledSpiceArchetypes },
+                set = { s, v ->
+                    s.copy(
+                        enabledSpiceArchetypes =
+                            if (v) s.enabledSpiceArchetypes + archetypeId
+                            else s.enabledSpiceArchetypes - archetypeId,
+                    )
+                },
+                fieldName = "enabledSpiceArchetypes",
+            ))
+        }
         add(int(
             key = "aiBrowseForYouPercent",
             category = SettingCategory.CONTENT,
@@ -203,6 +246,38 @@ object SettingsRegistry {
             suffixJa = "%",
             get = { it.aiBrowseForYouPercent },
             set = { s, v -> s.withBrowseForYouPercent(v) },
+        ))
+        add(int(
+            key = "aiBrowseFollowingPercent",
+            category = SettingCategory.CONTENT,
+            nameJa = "AIのフォロー中閲覧割合",
+            descriptionJa = "AI住民が「フォロー中」を閲覧する割合。残りは検索へ自動配分",
+            range = 0..80,
+            suffixJa = "%",
+            get = { it.aiBrowseFollowingPercent },
+            set = { s, v ->
+                val following = v.coerceIn(0, (100 - s.aiBrowseForYouPercent).coerceAtLeast(0))
+                s.copy(
+                    aiBrowseFollowingPercent = following,
+                    aiBrowseSearchPercent = 100 - s.aiBrowseForYouPercent - following,
+                )
+            },
+        ))
+        add(int(
+            key = "aiBrowseSearchPercent",
+            category = SettingCategory.CONTENT,
+            nameJa = "AIの検索閲覧割合",
+            descriptionJa = "AI住民が「検索」を閲覧する割合。残りはフォロー中へ自動配分",
+            range = 0..80,
+            suffixJa = "%",
+            get = { it.aiBrowseSearchPercent },
+            set = { s, v ->
+                val search = v.coerceIn(0, (100 - s.aiBrowseForYouPercent).coerceAtLeast(0))
+                s.copy(
+                    aiBrowseSearchPercent = search,
+                    aiBrowseFollowingPercent = 100 - s.aiBrowseForYouPercent - search,
+                )
+            },
         ))
         add(int(
             key = "maxThreadDepth",
@@ -397,6 +472,14 @@ object SettingsRegistry {
             get = { it.debugMode },
             set = { s, v -> s.copy(debugMode = v) },
         ))
+        add(bool(
+            key = "showBookmarkersInEngagement",
+            category = SettingCategory.DISPLAY,
+            nameJa = "ブックマークした人の表示",
+            descriptionJa = "初期値OFF。ONにすると投稿詳細のエンゲージメント一覧にブックマークした人が表示され、AI住民の文脈にも含まれます。OFFの間ブックマークは非公開です",
+            get = { it.showBookmarkersInEngagement },
+            set = { s, v -> s.copy(showBookmarkersInEngagement = v) },
+        ))
 
         add(bool(
             key = "mcpServerEnabled",
@@ -457,7 +540,7 @@ object SettingsRegistry {
             key = "appUpdateAutoCheckEnabled",
             category = SettingCategory.UPDATE,
             nameJa = "アプリ更新を自動確認",
-            descriptionJa = "アプリの起動時（プロセス開始時）に毎回GitHub Releasesの最新版を確認します。バックグラウンドから戻るだけでは確認しません。ダウンロードとインストールは自動では行いません",
+            descriptionJa = "アプリの起動時（プロセス開始時）に毎回GitHub Releasesの最新版を確認します。バックグラウンドから戻るだけでは確認しません。新しいバージョンが見つかるとダイアログで知らせます（同じバージョンは一度だけ）。ダウンロードとインストールは自動では行いません",
             get = { it.appUpdateAutoCheckEnabled },
             set = { s, v -> s.copy(appUpdateAutoCheckEnabled = v) },
         ))
@@ -479,25 +562,25 @@ object SettingsRegistry {
             key = "providers",
             category = SettingCategory.PROVIDERS,
             nameJa = "AI プロバイダー・モデル・予算",
-            descriptionJa = "APIキー登録・個別停止・予算上限・1ストライク保護",
+            descriptionJa = "プロバイダー・モデル・予算（APIキー等の機密を除き設定アシスタントからも参照・変更可）",
         ),
         SettingNavItem(
             key = "modelRouting",
             category = SettingCategory.PROVIDERS,
             nameJa = "用途別モデル割り当て (8ロール)",
-            descriptionJa = "投稿・スパイス・ペルソナ・分析・Vision・自己改善・画像・安全チェック",
+            descriptionJa = "投稿・スパイス・ペルソナ・分析・Vision・自己改善・画像・安全チェック（設定アシスタントからも変更可）",
         ),
         SettingNavItem(
             key = "ecosystem",
             category = SettingCategory.CONTENT,
             nameJa = "スパイス属性の個別ON/OFF",
-            descriptionJa = "6種のスパイス属性を個別に有効/無効化",
+            descriptionJa = "6種のスパイス属性を個別に有効/無効化（設定アシスタントからも変更可）",
         ),
         SettingNavItem(
             key = "mcp",
             category = SettingCategory.MCP,
             nameJa = "MCP エージェント管理",
-            descriptionJa = "エージェントトークン・公開鍵の登録/失効",
+            descriptionJa = "エージェントトークン・公開鍵の登録/失効（トークン・鍵等の機密は設定アシスタントに渡さない）",
         ),
         SettingNavItem(
             key = "apiCostAnalytics",
@@ -509,7 +592,7 @@ object SettingsRegistry {
             key = "algorithm",
             category = SettingCategory.ALGORITHM,
             nameJa = "アルゴリズム解析・バージョン管理",
-            descriptionJa = "学習済み重みの確認・ロールバック・使用統計",
+            descriptionJa = "学習済み重みの確認・変更・ロールバック・使用統計（設定アシスタントからも参照・変更可）",
         ),
         SettingNavItem(
             key = "moderation",
@@ -534,7 +617,8 @@ object SettingsRegistry {
         for (d in descriptors) {
             if (!keys.add(d.key)) problems.add("設定キーが重複しています: ${d.key}")
             when (d.type) {
-                SettingType.ENUM -> if (d.options.isEmpty()) problems.add("列挙型に選択肢がありません: ${d.key}")
+                SettingType.ENUM, SettingType.STRING_LIST ->
+                    if (d.options.isEmpty()) problems.add("列挙型に選択肢がありません: ${d.key}")
                 SettingType.INT -> if (d.intRange == null) problems.add("数値型に範囲がありません: ${d.key}")
                 SettingType.DOUBLE -> if (d.doubleRange == null) problems.add("小数型に範囲がありません: ${d.key}")
                 else -> Unit
@@ -585,6 +669,7 @@ object SettingsRegistry {
         danger: SettingDanger = SettingDanger.NORMAL,
         get: (SolisSettings) -> Boolean,
         set: (SolisSettings, Boolean) -> SolisSettings,
+        fieldName: String = key,
     ) = SettingDescriptor(
         key = key,
         category = category,
@@ -594,6 +679,7 @@ object SettingsRegistry {
         danger = danger,
         read = { SettingValue.Bool(get(it)) },
         apply = { s, v -> set(s, (v as SettingValue.Bool).value) },
+        fieldName = fieldName,
     )
 
     private fun int(
@@ -667,4 +753,87 @@ object SettingsRegistry {
 
     private fun <E : Enum<E>> enumOptions(entries: List<E>, label: (E) -> String): List<SettingOption> =
         entries.map { SettingOption(it.name, label(it)) }
+}
+
+/**
+ * Blacklist-default-allow policy for the settings assistant.
+ *
+ * Every setting and every piece of information shown on the settings /
+ * detail screens is referenceable and changeable from the settings chat
+ * by default. Only the entries registered here are excluded, each with a
+ * reason: secrets (API keys, tokens, private keys, instance IDs) and
+ * content that could get the user's provider account banned if sent to an
+ * external model (safety-flag bodies and violation reasons are aggregate
+ * counts only, never the content itself).
+ *
+ * Adding a new setting therefore needs no assistant-side registration: a
+ * registry descriptor (or an extended descriptor built from the snapshot)
+ * makes it visible automatically. Excluding something requires adding it
+ * here, and the coverage tests fail when a settings/entity field is
+ * neither covered nor blacklisted, so new fields cannot silently leak
+ * into -- or silently vanish from -- the assistant's view.
+ */
+object SettingsBlacklist {
+
+    /** SolisSettings fields excluded from assistant reference/change, with reasons. */
+    val solisSettingsFields: Map<String, String> = mapOf(
+        "acceptedTosVersion" to "法的同意の記録。チャットから変更させない",
+        "confirmedAge18Plus" to "年齢確認の記録。チャットから変更させない",
+        "onboardingCompleted" to "初期設定の完了記録。チャットから変更させない",
+        "lastSimulationEpochMs" to "内部実行状態（設定ではない）",
+        "lastSelfImproveEpochMs" to "内部実行状態（設定ではない）",
+        "appUpdateLastNotifiedVersion" to "更新通知の内部状態（設定ではない）",
+    )
+
+    /** Provider entity fields never shown to the assistant. */
+    val providerFields: Map<String, String> = mapOf(
+        "encryptedApiKey" to "APIキー（機密）",
+        "circuitBrokenReason" to "プロバイダー拒否理由の詳細はBANリスク内容のため渡さない（停止中かどうかだけ）",
+        "budgetPausedUntilEpochMs" to "制限状態サマリーで再開時刻として集計表示する",
+        "budgetWindowStartEpochMs" to "内部予算状態",
+        "createdAt" to "内部記録",
+    )
+
+    /** Model config fields never shown to the assistant. */
+    val modelFields: Map<String, String> = mapOf(
+        "isPreset" to "内部区分（プリセットかどうかは表示名で分かる）",
+    )
+
+    /** Role assignment fields never shown to the assistant. */
+    val roleAssignmentFields: Map<String, String> = mapOf(
+        "updatedAt" to "内部記録",
+    )
+
+    /** MCP token fields never shown to the assistant. */
+    val mcpTokenFields: Map<String, String> = mapOf(
+        "tokenHashSha256" to "トークンハッシュ（機密）",
+        "tokenPrefix" to "トークンの一部（機密）",
+        "boundAccountId" to "内部ID（ハンドルで表示する）",
+        "lastUsedAtEpochMs" to "内部記録",
+        "createdAt" to "内部記録",
+    )
+
+    /** MCP agent-key fields never shown to the assistant. */
+    val mcpAgentKeyFields: Map<String, String> = mapOf(
+        "publicKeyEd25519" to "公開鍵そのものはチャットに渡さない（登録/失効は詳細画面）",
+        "fingerprintSha256" to "鍵フィンガープリントはチャットに渡さない",
+        "boundAccountId" to "内部ID（ハンドルで表示する）",
+        "lastUsedAtEpochMs" to "内部記録",
+        "createdAt" to "内部記録",
+    )
+
+    /** MCP audit-log fields never shown to the assistant. */
+    val mcpAuditFields: Map<String, String> = mapOf(
+        "id" to "内部ID",
+        "agentTokenId" to "内部ID",
+        "clientIp" to "接続元IPは渡さない",
+        "idempotencyKey" to "冪等キーは渡さない",
+        "createdAt" to "内部記録",
+    )
+
+    /** Algorithm weight-version fields never shown to the assistant. */
+    val weightVersionFields: Map<String, String> = mapOf(
+        "metricsSnapshotJson" to "内部メトリクス（要約は履歴理由で表示する）",
+        "createdAt" to "内部記録",
+    )
 }

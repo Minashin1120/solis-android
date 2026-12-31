@@ -2,11 +2,16 @@ package com.solis.sns.data.export
 
 import android.content.Context
 import android.database.sqlite.SQLiteConstraintException
+import com.solis.sns.core.crypto.InMemorySecretCipher
 import com.solis.sns.core.media.MediaStorage
 import com.solis.sns.core.time.FakeClock
 import com.solis.sns.data.local.SolisDatabase
 import com.solis.sns.data.local.entity.AccountEntity
+import com.solis.sns.data.local.entity.LlmModelConfigEntity
 import com.solis.sns.data.local.entity.LlmProviderEntity
+import com.solis.sns.data.local.entity.ModelRoleAssignmentEntity
+import com.solis.sns.data.local.prefs.ActivityPace
+import com.solis.sns.data.local.prefs.AppPreferences
 import com.solis.sns.data.local.entity.McpAgentTokenEntity
 import com.solis.sns.data.local.entity.MentionEntity
 import com.solis.sns.data.local.entity.NotificationEntity
@@ -20,6 +25,7 @@ import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertThrows
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Before
@@ -43,6 +49,8 @@ class DataExportManagerTest {
     private lateinit var mediaStorage: MediaStorage
     private lateinit var clock: FakeClock
     private lateinit var manager: DataExportManager
+    private lateinit var cipher: InMemorySecretCipher
+    private lateinit var preferences: AppPreferences
 
     @Before
     fun setUp() {
@@ -51,7 +59,9 @@ class DataExportManagerTest {
         mediaDir = Files.createTempDirectory("solis_export_media").toFile()
         mediaStorage = MediaStorage(mediaDir)
         clock = FakeClock(1_767_200_000_000L)
-        manager = DataExportManager(db, mediaStorage, clock)
+        cipher = InMemorySecretCipher()
+        preferences = AppPreferences(context, cipher)
+        manager = DataExportManager(db, mediaStorage, clock, cipher, preferences)
     }
 
     @After
@@ -352,5 +362,120 @@ class DataExportManagerTest {
         assertEquals(1.4, restoredProfile.positiveScore, 0.001)
         assertEquals(0.5, restoredProfile.negativeScore, 0.001)
         assertTrue(restoredProfile.eventCountsJson.contains("NOT_INTERESTED"))
+    }
+    @Test
+    fun encryptedExportRestoresSecretsSettingsAndInstanceId() = runTest {
+        val plainApiKey = "sk-test-encrypted-export-key"
+        db.accountDao().insert(
+            AccountEntity(
+                id = "human_enc",
+                handle = "owner_enc",
+                displayName = "Owner Enc",
+                isHumanOwner = true,
+                createdAt = clock.nowMs(),
+            ),
+        )
+        db.accountDao().insert(
+            AccountEntity(
+                id = "ai_enc",
+                handle = "ai_enc",
+                displayName = "AI Enc",
+                isHumanOwner = false,
+                createdAt = clock.nowMs(),
+            ),
+        )
+        db.llmConfigDao().upsertProvider(
+            LlmProviderEntity(
+                id = "prov_enc",
+                providerType = "OPENAI",
+                displayName = "OpenAI",
+                baseUrl = "https://api.openai.com/v1",
+                encryptedApiKey = cipher.encrypt(plainApiKey),
+                tokenLimit = 123_456L,
+                createdAt = clock.nowMs(),
+            ),
+        )
+        db.llmConfigDao().upsertModel(
+            LlmModelConfigEntity(
+                id = "model_enc",
+                providerId = "prov_enc",
+                modelId = "test-model",
+                displayName = "Test Model",
+            ),
+        )
+        db.llmConfigDao().upsertRoleAssignment(
+            ModelRoleAssignmentEntity(
+                role = "POST_GENERATION_GENERAL",
+                selectedModelConfigIdsJson = "[\"model_enc\"]",
+                updatedAt = clock.nowMs(),
+            ),
+        )
+        db.mcpDao().upsertToken(
+            McpAgentTokenEntity(
+                id = "tok_enc",
+                agentName = "ExternalAgent",
+                boundAccountId = "ai_enc",
+                tokenHashSha256 = "hash-of-held-token",
+                tokenPrefix = "solis_mcp_xyz",
+                createdAt = clock.nowMs(),
+            ),
+        )
+        preferences.update {
+            it.copy(activityPace = ActivityPace.HYPER, dailyApiCallLimit = 240)
+        }
+        val instanceId = preferences.getOrCreateDeviceInstanceId()
+
+        val container = ByteArrayOutputStream()
+            .also { manager.exportZip(it, "backup-password".toCharArray()) }
+            .toByteArray()
+        assertTrue(manager.isEncryptedExport(ByteArrayInputStream(container)))
+        assertFalse(
+            "Ciphertext must not contain the API key",
+            String(container, Charsets.ISO_8859_1).contains(plainApiKey),
+        )
+
+        // Wrong password: rejected before anything is applied.
+        assertThrows(WrongExportPasswordException::class.java) {
+            kotlinx.coroutines.runBlocking {
+                manager.importZip(
+                    ByteArrayInputStream(container),
+                    ImportMode.REPLACE_ALL,
+                    "wrong-password".toCharArray(),
+                )
+            }
+        }
+        assertThrows(ExportPasswordRequiredException::class.java) {
+            kotlinx.coroutines.runBlocking {
+                manager.importZip(ByteArrayInputStream(container), ImportMode.REPLACE_ALL)
+            }
+        }
+
+        // Simulate a fresh install (e.g. after a signing-key change).
+        db.resetSocialData(preserveProvidersAndKeys = false)
+        preferences.resetAllPreferences()
+        assertEquals(0, db.llmConfigDao().getAllProviders().size)
+        assertEquals(ActivityPace.NORMAL, preferences.current().activityPace)
+
+        manager.importZip(
+            ByteArrayInputStream(container),
+            ImportMode.REPLACE_ALL,
+            "backup-password".toCharArray(),
+        )
+
+        val restoredProvider = db.llmConfigDao().getProviderById("prov_enc")
+        assertNotNull(restoredProvider)
+        assertEquals(plainApiKey, cipher.decrypt(restoredProvider!!.encryptedApiKey))
+        assertEquals(123_456L, restoredProvider.tokenLimit)
+        assertEquals("test-model", db.llmConfigDao().getModelById("model_enc")?.modelId)
+        assertEquals(
+            "[\"model_enc\"]",
+            db.llmConfigDao().getAllRoleAssignments()
+                .single { it.role == "POST_GENERATION_GENERAL" }
+                .selectedModelConfigIdsJson,
+        )
+        assertEquals("hash-of-held-token", db.mcpDao().getAllTokens().single().tokenHashSha256)
+        assertEquals(ActivityPace.HYPER, preferences.current().activityPace)
+        assertEquals(240, preferences.current().dailyApiCallLimit)
+        assertEquals(instanceId, preferences.getOrCreateDeviceInstanceId())
     }
 }

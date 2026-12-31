@@ -16,7 +16,6 @@ import com.solis.sns.data.local.entity.FollowEntity
 import com.solis.sns.data.local.entity.LikeEntity
 import com.solis.sns.data.local.entity.NotificationEntity
 import com.solis.sns.data.local.entity.PostEntity
-import com.solis.sns.data.local.prefs.ActivityPace
 import com.solis.sns.data.local.prefs.AppPreferences
 import com.solis.sns.data.local.prefs.SearchTopicStrength
 import com.solis.sns.data.local.prefs.SolisSettings
@@ -117,11 +116,8 @@ class SimulationEngine(
         val growthChance = when {
             currentAiCount == 0 -> 1.0 // First cycle welcomes the very first AI resident
             currentAiCount < 5 -> if (manualTrigger) 0.85 else 0.65
-            currentAiCount < settings.maxAiResidents -> when (settings.activityPace) {
-                ActivityPace.RELAXED -> 0.25
-                ActivityPace.NORMAL -> 0.40
-                ActivityPace.LIVELY -> 0.60
-            }
+            currentAiCount < settings.maxAiResidents ->
+                ActivityPacePolicy.spec(settings.activityPace).residentGrowthChance
             else -> 0.0
         }
         if (currentAiCount < settings.maxAiResidents && random.nextDouble() < growthChance) {
@@ -173,12 +169,15 @@ class SimulationEngine(
             nowMs = now,
         )
 
-        // 4) Select 1-3 AI residents to browse & act this cycle
-        val actorsCount = when (settings.activityPace) {
-            ActivityPace.RELAXED -> 1
-            ActivityPace.NORMAL -> minOf(activeAis.size, 2)
-            ActivityPace.LIVELY -> minOf(activeAis.size, 3)
-        }
+        // 4) Select AI residents to browse & act this cycle. The pace sets
+        // the actor count and post probability; the daily API call limit
+        // caps actors so a fast pace cannot outrun the budget.
+        val paceSpec = ActivityPacePolicy.spec(settings.activityPace)
+        val actorsCount = ActivityPacePolicy.effectiveActors(
+            pace = settings.activityPace,
+            activeResidents = activeAis.size,
+            dailyApiCallLimit = settings.dailyApiCallLimit,
+        )
         val actingAis = activeAis.shuffled(random).take(actorsCount)
 
         for (ai in actingAis) {
@@ -201,8 +200,8 @@ class SimulationEngine(
                 notInterestedPosts = notInterestedPosts,
             )
 
-            // Action A: Original post (always if timeline empty, otherwise ~55% probability)
-            if (recentPosts.isEmpty() || random.nextDouble() < 0.55) {
+            // Action A: Original post (always if timeline empty, otherwise pace probability)
+            if (recentPosts.isEmpty() || random.nextDouble() < paceSpec.originalPostProbability) {
                 val searchTopic = if (accountsCreated == 0) pickedSearchEntry?.query else null
                 val newPost = contentGenerator.generateOriginalPost(
                     author = ai,

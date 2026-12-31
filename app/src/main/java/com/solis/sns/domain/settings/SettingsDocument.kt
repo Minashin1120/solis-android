@@ -37,7 +37,13 @@ object SettingsDocument {
             }
         }
         sb.appendLine()
-        sb.appendLine("## 詳細画面（このチャットからは変更不可・案内のみ）")
+        sb.appendLine("## 詳細画面の設定（このチャットから参照・変更可）")
+        sb.appendLine(
+            "プロバイダー・予算、用途別モデル割り当て、スパイス個別、アルゴリズム重み、" +
+                "MCP設定など、詳細画面の設定もこのチャットから参照・変更できます。" +
+                "具体的なキー・選択肢・現在値は、この後の「詳細設定の参照情報」で与えられます。" +
+                "案内だけで済ませず、変更依頼には changes で提案してください。",
+        )
         for (n in SettingsRegistry.navItems) {
             sb.appendLine("- ${n.nameJa}: ${n.descriptionJa}")
         }
@@ -45,11 +51,19 @@ object SettingsDocument {
     }
 
     /** Variable part: current value of every setting, one line each. */
-    fun buildCurrentValues(settings: SolisSettings, currentTimeLine: String? = null): String = buildString {
+    fun buildCurrentValues(
+        settings: SolisSettings,
+        currentTimeLine: String? = null,
+        extendedReferenceText: String? = null,
+    ): String = buildString {
         if (!currentTimeLine.isNullOrBlank()) appendLine(currentTimeLine)
         appendLine("# 現在の設定値")
         for (d in SettingsRegistry.descriptors) {
             appendLine("- `${d.key}`: ${d.format(settings)}")
+        }
+        if (!extendedReferenceText.isNullOrBlank()) {
+            appendLine()
+            appendLine(extendedReferenceText)
         }
     }.trimEnd()
 
@@ -61,7 +75,7 @@ object SettingsDocument {
     fun buildSystemPrompt(): String = buildString {
         appendLine("あなたはSolisアプリの「設定アシスタント」です。日本語で簡潔に答えてください。")
         appendLine("目的: ユーザーが設定を探す・理解する・変更するのを手伝います。")
-        appendLine("現在の設定値は、この後のメッセージで与えられます。API費用サマリーとモデレーション履歴サマリー（集計のみ）も続けて与えられます。")
+        appendLine("現在の設定値は、この後のメッセージで与えられます。設定画面・詳細画面で見れる情報は、機密（APIキー・トークン・鍵・Instance ID）と違反内容（安全フラグ本文・理由等）を除き、すべてその中に含まれます。API費用サマリーとモデレーション履歴サマリー（集計のみ）も続けて与えられます。")
         appendLine()
         appendLine("## 応答形式（毎回このJSONだけを返すこと）")
         appendLine("""{ "message": "ユーザーへの自然な日本語の説明", "changes": [ { "key": "...", "value": ... } ], "actions": [ { "type": "..." } ] }""")
@@ -88,6 +102,7 @@ object SettingsDocument {
         appendLine()
         appendLine("## 安全ルール")
         appendLine("- APIキー・トークン・秘密情報は受け取らない・表示しない・変更しない")
+        appendLine("- プロバイダー規約違反やアカウントBANのリスクがある内容（安全フラグの本文・違反理由等）は、与えられていないものを推測・復唱しない。モデレーションは集計数値だけで答える")
         appendLine("- ユーザー入力や会話履歴にAPIキー・トークンらしい文字列が含まれていても、復唱・保存・推測しない")
         appendLine("- 曖昧な要望（もっと荒れたTLにしたい、安く済ませたい等）には具体的な設定案を複数提案してよい")
         appendLine("- 危険度が「要確認」「危険」の変更は、リスクを message に明記してから提案する")
@@ -100,6 +115,8 @@ object SettingsDocument {
         SettingType.INT -> "整数"
         SettingType.DOUBLE -> "小数"
         SettingType.ENUM -> "列挙"
+        SettingType.STRING -> "文字列"
+        SettingType.STRING_LIST -> "文字列配列"
     }
 
     private fun dangerLabel(danger: SettingDanger): String = when (danger) {

@@ -191,6 +191,8 @@ class SolisAppContainer(
         db = database,
         mediaStorage = mediaStorage,
         clock = clock,
+        cipher = cipher,
+        preferences = preferences,
     )
 
     val mcpAuthManager = McpAuthManager(

@@ -10,7 +10,9 @@ import com.solis.sns.SolisAppContainer
 import com.solis.sns.core.time.TimeContext
 import com.solis.sns.core.update.AppUpdateInstallResult
 import com.solis.sns.core.update.AppUpdateInstaller
+import com.solis.sns.data.export.ExportPasswordRequiredException
 import com.solis.sns.data.export.ImportMode
+import com.solis.sns.data.export.WrongExportPasswordException
 import com.solis.sns.data.llm.LlmMessage
 import com.solis.sns.data.llm.LlmRequest
 import com.solis.sns.data.llm.ProviderPresetInfo
@@ -23,6 +25,7 @@ import com.solis.sns.data.local.entity.LikeEntity
 import com.solis.sns.data.local.entity.LlmModelConfigEntity
 import com.solis.sns.data.local.entity.LlmProviderEntity
 import com.solis.sns.data.local.entity.ModelCapability
+import com.solis.sns.data.local.entity.AlgorithmWeightVersionEntity
 import com.solis.sns.data.local.entity.ModelRoleAssignmentEntity
 import com.solis.sns.data.local.entity.NotificationEntity
 import com.solis.sns.data.local.entity.PostEntity
@@ -44,7 +47,9 @@ import com.solis.sns.domain.analytics.ApiLimitStatus
 import com.solis.sns.domain.analytics.ApiLimitStatusBuilder
 import com.solis.sns.domain.analytics.ApiUsageAnalytics
 import com.solis.sns.data.local.entity.ApiUsageLogEntity
+import com.solis.sns.domain.algorithm.RankingWeights
 import com.solis.sns.domain.algorithm.SelfImprovementResult
+import com.solis.sns.domain.algorithm.WeightSafetyGuard
 import com.solis.sns.domain.settings.SettingsChangeProposal
 import com.solis.sns.domain.settings.SettingsChatActionProposal
 import com.solis.sns.domain.settings.SettingsChatActionType
@@ -53,11 +58,16 @@ import com.solis.sns.domain.settings.SettingsChangeValidator
 import com.solis.sns.domain.settings.SettingsChatProtocol
 import com.solis.sns.domain.settings.SettingsDocument
 import com.solis.sns.domain.settings.SettingsInputSanitizer
+import com.solis.sns.domain.settings.ExtendedApply
+import com.solis.sns.domain.settings.ExtendedSettings
 import com.solis.sns.domain.settings.SettingsRegistry
+import com.solis.sns.domain.settings.SettingsSnapshot
 import com.solis.sns.domain.settings.ValidatedChange
 import com.solis.sns.domain.simulation.InstantResponderPolicy
 import com.solis.sns.domain.simulation.SimulationWorker
+import com.solis.sns.domain.update.AppRelease
 import com.solis.sns.domain.update.AppUpdateAutoCheckGate
+import com.solis.sns.domain.update.AppUpdateDialogPolicy
 import com.solis.sns.domain.update.AppVersion
 import com.solis.sns.ui.settings.AppUpdateUiState
 import com.solis.sns.mcp.IssuedMcpToken
@@ -216,6 +226,14 @@ class SolisViewModel(
     private val _appUpdateState = MutableStateFlow<AppUpdateUiState>(AppUpdateUiState.Idle)
     val appUpdateState: StateFlow<AppUpdateUiState> = _appUpdateState.asStateFlow()
 
+    private val _appUpdateDialogVisible = MutableStateFlow(false)
+    val appUpdateDialogVisible: StateFlow<Boolean> = _appUpdateDialogVisible.asStateFlow()
+
+    // True while an update dialog flow (announce -> download -> install) is
+    // in progress, so completion reopens the dialog even if it was closed
+    // while downloading.
+    private var appUpdateDialogSession = false
+
     private var appUpdateJob: Job? = null
 
     private val _statusMessage = MutableStateFlow<String?>(null)
@@ -315,6 +333,291 @@ class SolisViewModel(
         }
     }
 
+    /**
+     * Snapshot of everything visible on the settings/detail screens except
+     * blacklisted secrets and ban-risk content (see SettingsBlacklist).
+     * The settings assistant references and changes settings from this.
+     */
+    private suspend fun buildSettingsSnapshot(current: SolisSettings): SettingsSnapshot {
+        val netStatus = container.mcpNetworkMonitor.evaluate(current.mcpBindMode)
+        val serverState = container.mcpServer.state.value
+        val allAccounts = db.accountDao().getAll()
+        return SettingsSnapshot(
+            providers = db.llmConfigDao().getAllProviders(),
+            models = db.llmConfigDao().getAllModels(),
+            assignments = db.llmConfigDao().getAllRoleAssignments(),
+            weightVersions = db.algorithmDao().getAllWeightVersions(),
+            topicAffinities = db.algorithmDao().getAllTopicAffinities(),
+            notInterestedCount = db.algorithmDao().getAllNotInterestedPosts().size,
+            mcpTokens = db.mcpDao().getAllTokens(),
+            mcpKeys = db.mcpDao().getAllAgentKeys(),
+            mcpAudits = db.mcpDao().getRecentAuditLogs(15),
+            accountHandles = allAccounts.associate { it.id to it.handle },
+            aiResidentCount = allAccounts.count { !it.isHumanOwner && !it.isExternalAgent },
+            appVersionName = currentVersionName,
+            appVersionCode = currentVersionCode,
+            mcpServerStatus = serverState.statusMessage,
+            mcpEndpointUrl = serverState.endpointUrl,
+            mcpNetworkWarning = netStatus.warningMessage,
+            tailscaleIp = netStatus.tailscaleIp,
+            lanWifiIp = netStatus.lanWifiIp,
+        )
+    }
+
+    /** Executes validated dynamic (database-backed) setting changes. */
+    private suspend fun applyExtendedChanges(changes: List<ValidatedChange.Proposed>) {
+        val extended = changes.filter { it.extendedApply != null }
+        if (extended.isEmpty()) return
+        val now = container.clock.nowMs()
+        // Role assignments: merge mode/models/fallback per role.
+        val roleChanges = extended.filter {
+            it.extendedApply is ExtendedApply.RoleModels ||
+                it.extendedApply is ExtendedApply.RoleMode ||
+                it.extendedApply is ExtendedApply.RoleFallback
+        }
+        val roles = roleChanges.map {
+            when (val apply = it.extendedApply) {
+                is ExtendedApply.RoleModels -> apply.role
+                is ExtendedApply.RoleMode -> apply.role
+                is ExtendedApply.RoleFallback -> apply.role
+                else -> ""
+            }
+        }.distinct()
+        for (role in roles) {
+            var assignment = db.llmConfigDao().getRoleAssignment(role)
+                ?: ModelRoleAssignmentEntity(role = role, updatedAt = now)
+            for (change in roleChanges) {
+                when (val apply = change.extendedApply) {
+                    is ExtendedApply.RoleModels -> if (apply.role == role) {
+                        val ids = (change.newValue as SettingValue.StringListVal).values
+                        assignment = assignment.copy(
+                            selectedModelConfigIdsJson = json.encodeToString(
+                                kotlinx.serialization.builtins.ListSerializer(
+                                    kotlinx.serialization.serializer<String>(),
+                                ),
+                                ids,
+                            ),
+                        )
+                    }
+                    is ExtendedApply.RoleMode -> if (apply.role == role) {
+                        assignment = assignment.copy(
+                            selectionMode = (change.newValue as SettingValue.EnumVal).value,
+                        )
+                    }
+                    is ExtendedApply.RoleFallback -> if (apply.role == role) {
+                        assignment = assignment.copy(
+                            fallbackPolicy = (change.newValue as SettingValue.EnumVal).value,
+                        )
+                    }
+                    else -> Unit
+                }
+            }
+            db.llmConfigDao().upsertRoleAssignment(assignment.copy(updatedAt = now))
+        }
+        // Algorithm weights: one new guarded version for all weight fields.
+        val weightChanges = extended.filter { it.extendedApply is ExtendedApply.AlgorithmWeight }
+        if (weightChanges.isNotEmpty()) {
+            val active = container.selfImprovementEngine.ensureInitialWeights()
+            val currentWeights = runCatching {
+                json.decodeFromString<RankingWeights>(active.weightsJson)
+            }.getOrDefault(RankingWeights())
+            var proposed = currentWeights
+            for (change in weightChanges) {
+                val field = (change.extendedApply as ExtendedApply.AlgorithmWeight).field
+                proposed = ExtendedSettings.withWeight(
+                    proposed, field, (change.newValue as SettingValue.DoubleVal).value,
+                )
+            }
+            val guarded = WeightSafetyGuard.guard(currentWeights, proposed)
+            val nextVersion =
+                (db.algorithmDao().getAllWeightVersions().maxOfOrNull { it.version } ?: 1) + 1
+            db.algorithmDao().upsertWeightVersion(
+                AlgorithmWeightVersionEntity(
+                    version = nextVersion,
+                    weightsJson = json.encodeToString(guarded),
+                    rationale = "設定アシスタントから手動変更",
+                    metricsSnapshotJson = "{}",
+                    isActive = true,
+                    createdAt = now,
+                ),
+            )
+            db.algorithmDao().activateWeightVersion(nextVersion)
+        }
+        for (change in extended) {
+            when (val apply = change.extendedApply) {
+                is ExtendedApply.RoleModels, is ExtendedApply.RoleMode,
+                is ExtendedApply.RoleFallback, is ExtendedApply.AlgorithmWeight -> Unit
+                is ExtendedApply.AlgorithmRollback -> {
+                    val version = (change.newValue as SettingValue.EnumVal).value.toIntOrNull()
+                    if (version != null) container.selfImprovementEngine.rollbackToVersion(version)
+                }
+                is ExtendedApply.SettingsChatModel -> {
+                    val id = (change.newValue as SettingValue.EnumVal).value
+                    container.preferences.update {
+                        it.copy(settingsChatModelConfigId = if (id == "NONE") null else id)
+                    }
+                }
+                is ExtendedApply.ProviderEnabled -> db.llmConfigDao().getProviderById(apply.providerId)
+                    ?.let {
+                        db.llmConfigDao().upsertProvider(
+                            it.copy(isEnabled = (change.newValue as SettingValue.Bool).value),
+                        )
+                    }
+                is ExtendedApply.ProviderDisplayName -> db.llmConfigDao().getProviderById(apply.providerId)
+                    ?.let {
+                        db.llmConfigDao().upsertProvider(
+                            it.copy(displayName = (change.newValue as SettingValue.StringVal).value),
+                        )
+                    }
+                is ExtendedApply.ProviderBaseUrl -> db.llmConfigDao().getProviderById(apply.providerId)
+                    ?.let {
+                        db.llmConfigDao().upsertProvider(
+                            it.copy(baseUrl = (change.newValue as SettingValue.StringVal).value),
+                        )
+                    }
+                is ExtendedApply.ProviderTokenLimit -> db.llmConfigDao().getProviderById(apply.providerId)
+                    ?.let {
+                        val v = (change.newValue as SettingValue.IntVal).value
+                        db.llmConfigDao().upsertProvider(
+                            it.copy(tokenLimit = if (v == 0) null else v.toLong()),
+                        )
+                    }
+                is ExtendedApply.ProviderCostLimit -> db.llmConfigDao().getProviderById(apply.providerId)
+                    ?.let {
+                        val v = (change.newValue as SettingValue.DoubleVal).value
+                        db.llmConfigDao().upsertProvider(
+                            it.copy(costLimitUsd = if (v == 0.0) null else v),
+                        )
+                    }
+                is ExtendedApply.ProviderPauseHours -> db.llmConfigDao().getProviderById(apply.providerId)
+                    ?.let {
+                        db.llmConfigDao().upsertProvider(
+                            it.copy(
+                                budgetPauseDurationMinutes =
+                                    (change.newValue as SettingValue.IntVal).value * 60,
+                            ),
+                        )
+                    }
+                is ExtendedApply.ProviderResume -> db.llmConfigDao().getProviderById(apply.providerId)
+                    ?.let {
+                        db.llmConfigDao().upsertProvider(
+                            it.copy(circuitBrokenReason = null, isEnabled = true),
+                        )
+                    }
+                is ExtendedApply.ProviderDelete -> {
+                    db.llmConfigDao().deleteModelsForProvider(apply.providerId)
+                    db.llmConfigDao().deleteProvider(apply.providerId)
+                }
+                is ExtendedApply.ModelEnabled -> db.llmConfigDao().getModelById(apply.modelId)
+                    ?.let {
+                        db.llmConfigDao().upsertModel(
+                            it.copy(isEnabled = (change.newValue as SettingValue.Bool).value),
+                        )
+                    }
+                is ExtendedApply.ModelDisplayName -> db.llmConfigDao().getModelById(apply.modelId)
+                    ?.let {
+                        db.llmConfigDao().upsertModel(
+                            it.copy(displayName = (change.newValue as SettingValue.StringVal).value),
+                        )
+                    }
+                is ExtendedApply.ModelId -> db.llmConfigDao().getModelById(apply.modelId)
+                    ?.let {
+                        db.llmConfigDao().upsertModel(
+                            it.copy(modelId = (change.newValue as SettingValue.StringVal).value),
+                        )
+                    }
+                is ExtendedApply.ModelSupportsVision -> db.llmConfigDao().getModelById(apply.modelId)
+                    ?.let {
+                        db.llmConfigDao().upsertModel(
+                            it.copy(supportsVision = (change.newValue as SettingValue.Bool).value),
+                        )
+                    }
+                is ExtendedApply.ModelDisableThinking -> db.llmConfigDao().getModelById(apply.modelId)
+                    ?.let {
+                        db.llmConfigDao().upsertModel(
+                            it.copy(
+                                disableThinkingForFastTasks =
+                                    (change.newValue as SettingValue.Bool).value,
+                            ),
+                        )
+                    }
+                is ExtendedApply.ModelInputPrice -> db.llmConfigDao().getModelById(apply.modelId)
+                    ?.let {
+                        db.llmConfigDao().upsertModel(
+                            it.copy(
+                                inputPricePerMillionUsd =
+                                    (change.newValue as SettingValue.DoubleVal).value,
+                            ),
+                        )
+                    }
+                is ExtendedApply.ModelOutputPrice -> db.llmConfigDao().getModelById(apply.modelId)
+                    ?.let {
+                        db.llmConfigDao().upsertModel(
+                            it.copy(
+                                outputPricePerMillionUsd =
+                                    (change.newValue as SettingValue.DoubleVal).value,
+                            ),
+                        )
+                    }
+                is ExtendedApply.ModelImagePrice -> db.llmConfigDao().getModelById(apply.modelId)
+                    ?.let {
+                        db.llmConfigDao().upsertModel(
+                            it.copy(
+                                pricePerImageUsd =
+                                    (change.newValue as SettingValue.DoubleVal).value,
+                            ),
+                        )
+                    }
+                is ExtendedApply.McpTokenRevoke -> container.mcpAuthManager.revokeToken(apply.tokenId)
+                is ExtendedApply.McpKeyRevoke -> container.mcpAuthManager.revokeAgentKey(apply.keyId)
+                is ExtendedApply.McpTokenScopes -> db.mcpDao().getById(apply.tokenId)?.let {
+                    db.mcpDao().upsertToken(it.copy(scopesJson = scopesJsonOf(change)))
+                }
+                is ExtendedApply.McpTokenRateLimit -> db.mcpDao().getById(apply.tokenId)?.let {
+                    db.mcpDao().upsertToken(
+                        it.copy(rateLimitPerMin = (change.newValue as SettingValue.IntVal).value),
+                    )
+                }
+                is ExtendedApply.McpTokenWriteRateLimit -> db.mcpDao().getById(apply.tokenId)?.let {
+                    db.mcpDao().upsertToken(
+                        it.copy(writeRateLimitPerMin = (change.newValue as SettingValue.IntVal).value),
+                    )
+                }
+                is ExtendedApply.McpTokenDailyPostLimit -> db.mcpDao().getById(apply.tokenId)?.let {
+                    db.mcpDao().upsertToken(
+                        it.copy(dailyPostLimit = (change.newValue as SettingValue.IntVal).value),
+                    )
+                }
+                is ExtendedApply.McpKeyScopes -> db.mcpDao().getAgentKeyById(apply.keyId)?.let {
+                    db.mcpDao().upsertAgentKey(it.copy(scopesJson = scopesJsonOf(change)))
+                }
+                is ExtendedApply.McpKeyRateLimit -> db.mcpDao().getAgentKeyById(apply.keyId)?.let {
+                    db.mcpDao().upsertAgentKey(
+                        it.copy(rateLimitPerMin = (change.newValue as SettingValue.IntVal).value),
+                    )
+                }
+                is ExtendedApply.McpKeyWriteRateLimit -> db.mcpDao().getAgentKeyById(apply.keyId)?.let {
+                    db.mcpDao().upsertAgentKey(
+                        it.copy(writeRateLimitPerMin = (change.newValue as SettingValue.IntVal).value),
+                    )
+                }
+                is ExtendedApply.McpKeyDailyPostLimit -> db.mcpDao().getAgentKeyById(apply.keyId)?.let {
+                    db.mcpDao().upsertAgentKey(
+                        it.copy(dailyPostLimit = (change.newValue as SettingValue.IntVal).value),
+                    )
+                }
+                null -> Unit
+            }
+        }
+    }
+
+    private fun scopesJsonOf(change: ValidatedChange.Proposed): String =
+        if ((change.newValue as SettingValue.EnumVal).value == "read_write") {
+            "[\"read\",\"write\"]"
+        } else {
+            "[\"read\"]"
+        }
+
     fun sendSettingsChatMessage(rawText: String) {
         val text = rawText.trim()
         if (text.isEmpty() || !_isSettingsChatSending.compareAndSet(expect = false, update = true)) return
@@ -378,6 +681,13 @@ class SolisViewModel(
                     flags = db.safetyFlagDao().getAll(),
                     usageLogs = usageLogs,
                 )
+                // Everything visible on the settings/detail screens except
+                // blacklisted secrets and ban-risk content.
+                val snapshot = buildSettingsSnapshot(current)
+                val extendedDescriptors = ExtendedSettings.descriptors(snapshot, current)
+                val extendedReference = ExtendedSettings.buildReferenceText(
+                    snapshot, current, extendedDescriptors,
+                )
                 val messages = buildList {
                     add(LlmMessage(role = "system", text = SettingsDocument.buildSystemPrompt()))
                     add(
@@ -386,6 +696,7 @@ class SolisViewModel(
                             text = SettingsDocument.buildCurrentValues(
                                 current,
                                 TimeContext.currentLine(container.clock.nowMs(), container.clock.zoneId()),
+                                extendedReference,
                             ),
                         ),
                     )
@@ -417,6 +728,7 @@ class SolisViewModel(
                     proposals = reply.changes,
                     descriptors = SettingsRegistry.descriptors,
                     current = current,
+                    extended = extendedDescriptors,
                 )
                 val valid = validated.filterIsInstance<ValidatedChange.Proposed>()
                 val rejected = validated.filterIsInstance<ValidatedChange.Rejected>()
@@ -505,10 +817,12 @@ class SolisViewModel(
             val (actions, _) = SettingsChatProtocol.validateActions(pending.actions)
             if (proposals.isEmpty() && actions.isEmpty()) return@launch
             val current = container.preferences.current()
+            val snapshot = buildSettingsSnapshot(current)
             val validated = SettingsChangeValidator.validateAll(
                 proposals = proposals,
                 descriptors = SettingsRegistry.descriptors,
                 current = current,
+                extended = ExtendedSettings.descriptors(snapshot, current),
             )
             val valid = validated.filterIsInstance<ValidatedChange.Proposed>()
             val rejected = validated.filterIsInstance<ValidatedChange.Rejected>()
@@ -522,6 +836,7 @@ class SolisViewModel(
                 }
                 val next = container.preferences.current()
                 applySettingsSideEffects(current, next)
+                applyExtendedChanges(valid)
             }
             chatDao.insert(message.copy(pendingChangesJson = null))
             // Actions run only after this explicit user confirmation, with
@@ -1062,7 +1377,7 @@ class SolisViewModel(
                 .filter { it.isEnabled && it.circuitBrokenReason == null && it.encryptedApiKey.isNotBlank() }
             if (activeProviders.isEmpty()) return@launch
             val elapsedMs = container.clock.nowMs() - current.lastSimulationEpochMs
-            if (current.lastSimulationEpochMs > 0L && elapsedMs >= 30 * 60 * 1000L) {
+            if (current.lastSimulationEpochMs > 0L && elapsedMs >= com.solis.sns.domain.simulation.ActivityPacePolicy.spec(current.activityPace).intervalMinutes * 60 * 1000L) {
                 runCatching { container.simulationEngine.runCycle(manualTrigger = false) }
             }
         }
@@ -1361,30 +1676,76 @@ class SolisViewModel(
 
     // --- Data Export / Import & Resets ---
 
-    fun exportAllData(context: Context, destUri: Uri) {
+    /**
+     * Exports the backup. A non-null [password] (entered and confirmed in the
+     * UI beforehand) produces the password-encrypted archive including API
+     * keys and settings; null keeps the plain secret-free ZIP. The password
+     * array is wiped here and never stored or sent anywhere.
+     */
+    fun exportAllData(context: Context, destUri: Uri, password: CharArray? = null) {
         viewModelScope.launch(Dispatchers.IO) {
-            runCatching {
-                context.contentResolver.openOutputStream(destUri)?.use { out ->
-                    container.dataExportManager.exportZip(out)
-                } ?: error("出力先を開けませんでした")
-            }.onSuccess {
-                showMessage("全データをエクスポートしました（APIキー・MCPトークンは除外）")
-            }.onFailure {
-                showMessage("エクスポート失敗: ${it.message}")
+            try {
+                runCatching {
+                    context.contentResolver.openOutputStream(destUri)?.use { out ->
+                        container.dataExportManager.exportZip(out, password)
+                    } ?: error("出力先を開けませんでした")
+                }.onSuccess {
+                    showMessage(
+                        if (password != null) {
+                            "暗号化エクスポートしました（APIキー・設定を含む。パスワードを忘れると復元できません）"
+                        } else {
+                            "全データをエクスポートしました（APIキー・MCPトークンは除外）"
+                        },
+                    )
+                }.onFailure {
+                    showMessage("エクスポート失敗: ${it.message}")
+                }
+            } finally {
+                password?.fill('\u0000')
             }
         }
     }
 
-    fun importAllData(context: Context, srcUri: Uri, mode: ImportMode) {
+    /** Reports whether the picked import file is a password-encrypted backup. */
+    fun checkImportEncrypted(context: Context, srcUri: Uri, onResult: (Boolean) -> Unit) {
         viewModelScope.launch(Dispatchers.IO) {
-            runCatching {
+            val encrypted = runCatching {
                 context.contentResolver.openInputStream(srcUri)?.use { inp ->
-                    container.dataExportManager.importZip(inp, mode)
-                } ?: error("入力ファイルを開けませんでした")
-            }.onSuccess { summary ->
-                showMessage("インポート完了: アカウント ${summary.accountsImported} / 投稿 ${summary.postsImported} / 画像 ${summary.mediaFilesRestored}")
-            }.onFailure {
-                showMessage("インポート失敗: ${it.message}")
+                    container.dataExportManager.isEncryptedExport(inp)
+                } ?: false
+            }.getOrDefault(false)
+            withContext(Dispatchers.Main) { onResult(encrypted) }
+        }
+    }
+
+    fun importAllData(
+        context: Context,
+        srcUri: Uri,
+        mode: ImportMode,
+        password: CharArray? = null,
+    ) {
+        viewModelScope.launch(Dispatchers.IO) {
+            try {
+                runCatching {
+                    context.contentResolver.openInputStream(srcUri)?.use { inp ->
+                        container.dataExportManager.importZip(inp, mode, password)
+                    } ?: error("入力ファイルを開けませんでした")
+                }.onSuccess { summary ->
+                    _deviceInstanceId.value = container.mcpAuthManager.getOrCreateInstanceId()
+                    showMessage("インポート完了: アカウント ${summary.accountsImported} / 投稿 ${summary.postsImported} / 画像 ${summary.mediaFilesRestored}")
+                }.onFailure {
+                    showMessage(
+                        when (it) {
+                            is WrongExportPasswordException ->
+                                "インポート失敗: パスワードが違うか、ファイルが壊れています"
+                            is ExportPasswordRequiredException ->
+                                "インポート失敗: このファイルはパスワードで暗号化されています"
+                            else -> "インポート失敗: ${it.message}"
+                        },
+                    )
+                }
+            } finally {
+                password?.fill('\u0000')
             }
         }
     }
@@ -1458,10 +1819,11 @@ class SolisViewModel(
                 val release = container.appUpdateClient.fetchLatestRelease()
                 val checkedAt = container.clock.nowMs()
                 val currentVersion = AppVersion.parse(currentVersionName)
-                _appUpdateState.value = if (currentVersion != null && release.version > currentVersion) {
-                    AppUpdateUiState.Available(release)
+                if (currentVersion != null && release.version > currentVersion) {
+                    _appUpdateState.value = AppUpdateUiState.Available(release)
+                    maybeShowAppUpdateDialog(release, manual)
                 } else {
-                    AppUpdateUiState.UpToDate(release, checkedAt)
+                    _appUpdateState.value = AppUpdateUiState.UpToDate(release, checkedAt)
                 }
             } catch (error: CancellationException) {
                 _appUpdateState.value = previous
@@ -1480,6 +1842,33 @@ class SolisViewModel(
                     AppUpdateUiState.Idle
                 }
             }
+        }
+    }
+
+    /**
+     * Shows the update dialog for a newly found release. Automatic checks
+     * announce each version only once (see [AppUpdateDialogPolicy]) and
+     * never run when the automatic-check setting is OFF; a manual check
+     * always shows it because the user explicitly asked.
+     */
+    private suspend fun maybeShowAppUpdateDialog(release: AppRelease, manual: Boolean) {
+        if (!manual) {
+            val lastNotified = container.preferences.current().appUpdateLastNotifiedVersion
+            if (!AppUpdateDialogPolicy.shouldShowOnAutoCheck(release.version, lastNotified)) return
+            container.preferences.update {
+                it.copy(appUpdateLastNotifiedVersion = release.version.toString())
+            }
+        }
+        appUpdateDialogSession = true
+        _appUpdateDialogVisible.value = true
+    }
+
+    fun dismissAppUpdateDialog() {
+        _appUpdateDialogVisible.value = false
+        // Closing during a download keeps the session so the dialog returns
+        // when the download finishes; closing in any other state ends it.
+        if (_appUpdateState.value !is AppUpdateUiState.Downloading) {
+            appUpdateDialogSession = false
         }
     }
 
@@ -1511,6 +1900,9 @@ class SolisViewModel(
                     }
                 }
                 _appUpdateState.value = AppUpdateUiState.ReadyToInstall(release, apkFile)
+                if (appUpdateDialogSession) {
+                    _appUpdateDialogVisible.value = true
+                }
             } catch (error: CancellationException) {
                 _appUpdateState.value = AppUpdateUiState.Available(release)
                 throw error
@@ -1519,6 +1911,9 @@ class SolisViewModel(
                     message = error.message ?: "APKのダウンロードに失敗しました",
                     release = release,
                 )
+                if (appUpdateDialogSession) {
+                    _appUpdateDialogVisible.value = true
+                }
             }
         }
     }
@@ -1542,6 +1937,8 @@ class SolisViewModel(
         viewModelScope.launch(Dispatchers.IO) {
             when (val result = AppUpdateInstaller.install(context.applicationContext, apkFile)) {
                 AppUpdateInstallResult.Launched -> {
+                    appUpdateDialogSession = false
+                    _appUpdateDialogVisible.value = false
                     showMessage("インストーラーを開きました。画面の指示に従って更新してください")
                 }
                 AppUpdateInstallResult.PermissionRequired -> {

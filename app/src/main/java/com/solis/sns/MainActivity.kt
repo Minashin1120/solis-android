@@ -5,12 +5,14 @@ import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.viewModels
+import androidx.core.splashscreen.SplashScreen.Companion.installSplashScreen
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import com.solis.sns.ui.SolisViewModel
 import com.solis.sns.ui.navigation.SolisNavHost
 import com.solis.sns.ui.onboarding.OnboardingScreen
+import com.solis.sns.ui.splash.SplashOverlay
 import com.solis.sns.ui.theme.SolisTheme
 
 class MainActivity : ComponentActivity() {
@@ -20,6 +22,8 @@ class MainActivity : ComponentActivity() {
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
+        // System splash is minimised to its background; SplashOverlay draws the logo.
+        installSplashScreen()
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
         setContent {
@@ -39,6 +43,7 @@ class MainActivity : ComponentActivity() {
                     SolisNavHost(viewModel = viewModel)
                 }
             }
+            SplashOverlay()
         }
     }
 }

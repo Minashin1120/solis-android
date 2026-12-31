@@ -52,7 +52,10 @@ import com.solis.sns.domain.settings.SettingDanger
 import com.solis.sns.domain.settings.SettingsChangeValidator
 import com.solis.sns.domain.settings.SettingsChatActionType
 import com.solis.sns.domain.settings.SettingsChatProtocol
+import com.solis.sns.domain.settings.ExtendedSettingDescriptor
+import com.solis.sns.domain.settings.ExtendedSettings
 import com.solis.sns.domain.settings.SettingsRegistry
+import com.solis.sns.domain.settings.SettingsSnapshot
 import com.solis.sns.domain.settings.ValidatedChange
 import com.solis.sns.ui.SolisViewModel
 import com.solis.sns.ui.solisAnimateItem
@@ -68,6 +71,11 @@ fun SettingsChatScreen(
     val models by viewModel.models.collectAsState()
     val messages by viewModel.settingsChatMessages.collectAsState()
     val isSending by viewModel.isSettingsChatSending.collectAsState()
+    val assignments by viewModel.roleAssignments.collectAsState()
+    val weightVersions by viewModel.weightVersions.collectAsState()
+    val mcpTokens by viewModel.mcpTokens.collectAsState()
+    val mcpAgentKeys by viewModel.mcpAgentKeys.collectAsState()
+    val accounts by viewModel.accounts.collectAsState()
 
     var input by remember { mutableStateOf("") }
     var modelMenuExpanded by remember { mutableStateOf(false) }
@@ -88,6 +96,24 @@ fun SettingsChatScreen(
         }
     }
     val selectedModel = activeModels.firstOrNull { it.id == settings.settingsChatModelConfigId }
+    // Dynamic (database-backed) settings for diff-card validation, built
+    // from the same snapshot shape the ViewModel sends to the assistant.
+    val extendedDescriptors = remember(
+        providers, models, assignments, weightVersions, mcpTokens, mcpAgentKeys, settings,
+    ) {
+        ExtendedSettings.descriptors(
+            SettingsSnapshot(
+                providers = providers,
+                models = models,
+                assignments = assignments,
+                weightVersions = weightVersions,
+                mcpTokens = mcpTokens,
+                mcpKeys = mcpAgentKeys,
+                accountHandles = accounts.associate { it.id to it.handle },
+            ),
+            settings,
+        )
+    }
 
     LaunchedEffect(messages.size) {
         if (messages.isNotEmpty()) {
@@ -175,7 +201,7 @@ fun SettingsChatScreen(
                     contentAlignment = Alignment.Center,
                 ) {
                     Text(
-                        text = "設定の意味を尋ねる、曖昧な要望から設定案をもらう、設定変更を提案・適用する、「自己改善して」と実行させる、API費用を尋ねる、といった操作ができます。APIキーなどの秘密情報は扱いません。",
+                        text = "設定の意味を尋ねる、曖昧な要望から設定案をもらう、設定変更を提案・適用する、「自己改善して」と実行させる、API費用を尋ねる、といった操作ができます。用途別モデル割り当てやプロバイダー予算など詳細画面の設定も変更できます。APIキーなどの秘密情報と違反内容は扱いません。",
                         style = MaterialTheme.typography.bodyMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
@@ -194,12 +220,14 @@ fun SettingsChatScreen(
                             modifier = solisAnimateItem(),
                             message = message,
                             settings = settings,
+                            extendedDescriptors = extendedDescriptors,
                             onApply = { messageId ->
                                 val pending = SettingsChatProtocol.decodeProposals(message.pendingChangesJson)
                                 val validated = SettingsChangeValidator.validateAll(
                                     proposals = pending,
                                     descriptors = SettingsRegistry.descriptors,
                                     current = settings,
+                                    extended = extendedDescriptors,
                                 )
                                 val needsConfirm = validated
                                     .filterIsInstance<ValidatedChange.Proposed>()
@@ -299,6 +327,7 @@ private fun SettingsChatMessageRow(
     modifier: Modifier = Modifier,
     message: SettingsChatMessageEntity,
     settings: com.solis.sns.data.local.prefs.SolisSettings,
+    extendedDescriptors: List<ExtendedSettingDescriptor>,
     onApply: (String) -> Unit,
     onDiscard: (String) -> Unit,
 ) {
@@ -346,6 +375,7 @@ private fun SettingsChatMessageRow(
                     proposals = pending.changes,
                     actions = pending.actions,
                     settings = settings,
+                    extendedDescriptors = extendedDescriptors,
                     onApply = { onApply(message.id) },
                     onDiscard = { onDiscard(message.id) },
                 )
@@ -359,14 +389,16 @@ private fun PendingChangesCard(
     proposals: List<com.solis.sns.domain.settings.SettingsChangeProposal>,
     actions: List<com.solis.sns.domain.settings.SettingsChatActionProposal> = emptyList(),
     settings: com.solis.sns.data.local.prefs.SolisSettings,
+    extendedDescriptors: List<ExtendedSettingDescriptor>,
     onApply: () -> Unit,
     onDiscard: () -> Unit,
 ) {
-    val validated = remember(proposals, settings) {
+    val validated = remember(proposals, settings, extendedDescriptors) {
         SettingsChangeValidator.validateAll(
             proposals = proposals,
             descriptors = SettingsRegistry.descriptors,
             current = settings,
+            extended = extendedDescriptors,
         )
     }
     val hasApplicable = validated.any { it is ValidatedChange.Proposed } || actions.isNotEmpty()

@@ -1,9 +1,11 @@
 package com.solis.sns.data.export
 
 import androidx.room.withTransaction
+import com.solis.sns.core.crypto.SecretCipher
 import com.solis.sns.core.media.MediaStorage
 import com.solis.sns.core.time.Clock
 import com.solis.sns.data.local.SolisDatabase
+import com.solis.sns.data.local.prefs.AppPreferences
 import com.solis.sns.data.local.entity.AccountEntity
 import com.solis.sns.data.local.entity.AlgorithmWeightVersionEntity
 import com.solis.sns.data.local.entity.ApiUsageLogEntity
@@ -25,6 +27,8 @@ import com.solis.sns.data.local.entity.UserTopicAffinityEntity
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
+import java.io.BufferedInputStream
+import java.io.ByteArrayInputStream
 import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.InputStream
@@ -45,6 +49,8 @@ data class ExportManifest(
     val schemaVersion: Int = SolisDatabase.SCHEMA_VERSION,
     val exportedAtEpochMs: Long,
     val includesSecrets: Boolean = false,
+    /** True when this archive was written inside the password-encrypted container. */
+    val encrypted: Boolean = false,
     val mediaFiles: List<String> = emptyList(),
 )
 
@@ -71,6 +77,12 @@ data class SolisExportPayload(
     val searchHistory: List<SearchHistoryEntity>,
     val roleAssignments: List<ModelRoleAssignmentEntity>,
     val apiUsageLogs: List<ApiUsageLogEntity>,
+    /**
+     * Secret-bearing section (API keys, provider/model config, MCP credential
+     * hashes and public keys, Device Instance ID, app settings). Only ever
+     * present inside a password-encrypted export; plain exports leave it null.
+     */
+    val secrets: ExportSecrets? = null,
 )
 
 data class ImportSummary(
@@ -82,13 +94,21 @@ data class ImportSummary(
 
 /**
  * Full portable export & import manager.
- * Strictly excludes secrets: LLM API keys (`llm_providers`), MCP tokens/hashes (`mcp_agent_tokens`),
- * MCP audit/idempotency tables, and `Device Instance ID`.
+ *
+ * Plain exports strictly exclude secrets: LLM API keys (`llm_providers`),
+ * MCP tokens/hashes (`mcp_agent_tokens`), MCP audit/idempotency tables, and
+ * `Device Instance ID`. A password-encrypted export (see
+ * [EncryptedExportCrypto]) additionally carries an [ExportSecrets] section so
+ * a device migration can restore providers, models, role routing, MCP
+ * credentials, and app settings; the secrets exist in plaintext only inside
+ * the encrypted container and in memory during export/import.
  */
 class DataExportManager(
     private val db: SolisDatabase,
     private val mediaStorage: MediaStorage,
     private val clock: Clock,
+    private val cipher: SecretCipher? = null,
+    private val preferences: AppPreferences? = null,
 ) {
     private val json = Json {
         prettyPrint = true
@@ -96,7 +116,7 @@ class DataExportManager(
         encodeDefaults = true
     }
 
-    suspend fun buildPayload(): SolisExportPayload {
+    suspend fun buildPayload(includeSecrets: Boolean = false): SolisExportPayload {
         val mediaFiles = mediaStorage.getMediaDir()
             .listFiles()
             ?.filter { it.isFile }
@@ -107,7 +127,8 @@ class DataExportManager(
         return SolisExportPayload(
             manifest = ExportManifest(
                 exportedAtEpochMs = clock.nowMs(),
-                includesSecrets = false,
+                includesSecrets = includeSecrets,
+                encrypted = includeSecrets,
                 mediaFiles = mediaFiles,
             ),
             accounts = db.accountDao().getAll(),
@@ -128,6 +149,38 @@ class DataExportManager(
             searchHistory = db.searchHistoryDao().getAll(),
             roleAssignments = db.llmConfigDao().getAllRoleAssignments(),
             apiUsageLogs = db.apiUsageDao().getAll(),
+            secrets = if (includeSecrets) buildSecrets() else null,
+        )
+    }
+
+    /**
+     * Collects everything a plain export excludes. API keys are decrypted
+     * with the device KeyStore cipher here and re-encrypted on import; they
+     * must only be serialized into the password-encrypted container.
+     */
+    private suspend fun buildSecrets(): ExportSecrets {
+        val secretCipher = requireNotNull(cipher) { "暗号化エクスポートには暗号化基盤が必要です" }
+        val prefs = requireNotNull(preferences) { "暗号化エクスポートには設定ストアが必要です" }
+        val providers = db.llmConfigDao().getAllProviders().map { provider ->
+            val plainKey = if (provider.encryptedApiKey.isBlank()) {
+                ""
+            } else {
+                runCatching { secretCipher.decrypt(provider.encryptedApiKey) }.getOrElse {
+                    throw IllegalStateException(
+                        "プロバイダー「${provider.displayName}」のAPIキーを復号できないため、" +
+                            "暗号化エクスポートを中止しました",
+                    )
+                }
+            }
+            ExportProvider.fromEntity(provider, plainKey)
+        }
+        return ExportSecrets(
+            providers = providers,
+            models = db.llmConfigDao().getAllModels().map { ExportModel.fromEntity(it) },
+            mcpTokens = db.mcpDao().getAllTokens().map { ExportMcpToken.fromEntity(it) },
+            mcpAgentKeys = db.mcpDao().getAllAgentKeys().map { ExportMcpAgentKey.fromEntity(it) },
+            deviceInstanceId = prefs.getOrCreateDeviceInstanceId(),
+            settings = ExportSettings.fromSettings(prefs.current()),
         )
     }
 
@@ -138,8 +191,24 @@ class DataExportManager(
         outputStream.flush()
     }
 
-    suspend fun exportZip(outputStream: OutputStream) {
-        val payload = buildPayload()
+    /**
+     * Writes the ZIP backup. With a [password], the payload additionally
+     * includes secrets and the whole archive is wrapped in the
+     * password-encrypted container; without one it stays the plain,
+     * secret-free ZIP. The caller owns (and should wipe) the password array.
+     */
+    suspend fun exportZip(outputStream: OutputStream, password: CharArray? = null) {
+        if (password == null) {
+            writeZipArchive(outputStream, buildPayload(includeSecrets = false))
+            return
+        }
+        val plainZip = ByteArrayOutputStream()
+        writeZipArchive(plainZip, buildPayload(includeSecrets = true))
+        outputStream.write(EncryptedExportCrypto.encrypt(plainZip.toByteArray(), password))
+        outputStream.flush()
+    }
+
+    private fun writeZipArchive(outputStream: OutputStream, payload: SolisExportPayload) {
         ZipOutputStream(outputStream).use { zos ->
             writeZipText(zos, "manifest.json", json.encodeToString(payload.manifest))
             writeZipText(zos, "data/payload.json", json.encodeToString(payload))
@@ -161,7 +230,52 @@ class DataExportManager(
         }
     }
 
-    suspend fun importZip(inputStream: InputStream, mode: ImportMode): ImportSummary {
+    /** Peeks at the container magic without consuming the stream. */
+    fun isEncryptedExport(inputStream: InputStream): Boolean {
+        val buffered = if (inputStream is BufferedInputStream) {
+            inputStream
+        } else {
+            BufferedInputStream(inputStream)
+        }
+        buffered.mark(16)
+        val head = ByteArray(16)
+        var read = 0
+        while (read < head.size) {
+            val n = buffered.read(head, read, head.size - read)
+            if (n <= 0) break
+            read += n
+        }
+        buffered.reset()
+        return EncryptedExportCrypto.isEncrypted(head.copyOf(read))
+    }
+
+    /**
+     * Imports a plain ZIP backup, or a password-encrypted container when the
+     * magic matches. Encrypted files require [password]; a wrong password
+     * throws [WrongExportPasswordException] before anything is applied.
+     */
+    suspend fun importZip(
+        inputStream: InputStream,
+        mode: ImportMode,
+        password: CharArray? = null,
+    ): ImportSummary {
+        val buffered = BufferedInputStream(inputStream)
+        if (isEncryptedExport(buffered)) {
+            if (password == null || password.isEmpty()) {
+                throw ExportPasswordRequiredException()
+            }
+            val container = readBoundedBytes(buffered, MAX_CONTAINER_BYTES)
+            val plainZip = EncryptedExportCrypto.decrypt(container, password)
+            return importZipArchive(ByteArrayInputStream(plainZip), mode, fromEncryptedContainer = true)
+        }
+        return importZipArchive(buffered, mode, fromEncryptedContainer = false)
+    }
+
+    private suspend fun importZipArchive(
+        inputStream: InputStream,
+        mode: ImportMode,
+        fromEncryptedContainer: Boolean,
+    ): ImportSummary {
         var manifestJson: String? = null
         var payloadJson: String? = null
         val extractedMedia = mutableMapOf<String, ByteArray>()
@@ -201,7 +315,7 @@ class DataExportManager(
         val payload = json.decodeFromString<SolisExportPayload>(
             requireNotNull(payloadJson) { "Export ZIP is missing data/payload.json" },
         )
-        return applyPayload(payload, extractedMedia, mode)
+        return applyPayload(payload, extractedMedia, mode, fromEncryptedContainer)
     }
 
     suspend fun importJson(inputStream: InputStream, mode: ImportMode): ImportSummary {
@@ -211,14 +325,25 @@ class DataExportManager(
         require(payload.manifest.schemaVersion <= SolisDatabase.SCHEMA_VERSION) {
             "Unsupported schema version: ${payload.manifest.schemaVersion}"
         }
-        return applyPayload(payload, emptyMap(), mode)
+        return applyPayload(payload, emptyMap(), mode, fromEncryptedContainer = false)
     }
 
     private suspend fun applyPayload(
         payload: SolisExportPayload,
         mediaBytesByName: Map<String, ByteArray>,
         mode: ImportMode,
+        fromEncryptedContainer: Boolean,
     ): ImportSummary {
+        val secrets = payload.secrets
+        if (secrets != null) {
+            // Secrets may only arrive inside the password-encrypted container;
+            // a hand-assembled plain archive must not smuggle credentials in.
+            require(fromEncryptedContainer && payload.manifest.encrypted) {
+                "秘密情報を含むバックアップは暗号化ファイルからのみインポートできます"
+            }
+            requireNotNull(cipher) { "秘密情報の復元には暗号化基盤が必要です" }
+            requireNotNull(preferences) { "秘密情報の復元には設定ストアが必要です" }
+        }
         if (mode == ImportMode.REPLACE_ALL) {
             mediaStorage.clearAllMedia()
         }
@@ -239,6 +364,7 @@ class DataExportManager(
 
         var accountsInserted = 0
         var postsInserted = 0
+        var authorIdRemap: Map<String, String> = emptyMap()
 
         db.withTransaction {
             when (mode) {
@@ -306,12 +432,13 @@ class DataExportManager(
                     val existingAccounts = db.accountDao().getAll()
                     val existingIds = existingAccounts.map { it.id }.toMutableSet()
                     val existingHandles = existingAccounts.map { it.handle.lowercase() }.toMutableSet()
-                    val authorIdRemap = mutableMapOf<String, String>()
+                    val mergeRemap = mutableMapOf<String, String>()
+                    authorIdRemap = mergeRemap
 
                     for (incoming in payload.accounts) {
                         if (incoming.isHumanOwner && existingHuman != null) {
                             // Keep existing human owner; remap incoming human's posts/follows/likes to existing owner
-                            authorIdRemap[incoming.id] = existingHuman.id
+                            mergeRemap[incoming.id] = existingHuman.id
                             continue
                         }
                         if (incoming.id in existingIds) {
@@ -394,6 +521,20 @@ class DataExportManager(
                     db.apiUsageDao().insertAllIgnore(payload.apiUsageLogs)
                 }
             }
+
+            if (secrets != null) {
+                restoreSecretsToDb(payload, secrets, mode, authorIdRemap)
+            }
+        }
+
+        if (secrets != null) {
+            val prefs = requireNotNull(preferences)
+            secrets.settings?.let { exported ->
+                prefs.update { exported.toSettings() }
+            }
+            secrets.deviceInstanceId?.takeIf { it.isNotBlank() }?.let { instanceId ->
+                prefs.restoreDeviceInstanceId(instanceId)
+            }
         }
 
         return ImportSummary(
@@ -402,6 +543,55 @@ class DataExportManager(
             postsImported = postsInserted,
             mediaFilesRestored = mediaRestored,
         )
+    }
+
+    /**
+     * Restores provider/model/role/MCP configuration from an encrypted
+     * backup. API keys are re-encrypted with this device's KeyStore cipher.
+     * MCP bearer tokens come back as hashes, so a token an agent already
+     * holds becomes valid again once the Device Instance ID is also restored.
+     */
+    private suspend fun restoreSecretsToDb(
+        payload: SolisExportPayload,
+        secrets: ExportSecrets,
+        mode: ImportMode,
+        authorIdRemap: Map<String, String>,
+    ) {
+        val secretCipher = requireNotNull(cipher)
+        if (mode == ImportMode.REPLACE_ALL) {
+            db.llmConfigDao().deleteAllRoleAssignments()
+            db.llmConfigDao().deleteAllModels()
+            db.llmConfigDao().deleteAllProviders()
+            db.mcpDao().deleteAllTokens()
+            db.mcpDao().deleteAllAgentKeys()
+        }
+        secrets.providers.forEach { provider ->
+            db.llmConfigDao().upsertProvider(
+                provider.toEntity(
+                    encryptedApiKey = if (provider.apiKey.isBlank()) {
+                        ""
+                    } else {
+                        secretCipher.encrypt(provider.apiKey)
+                    },
+                ),
+            )
+        }
+        secrets.models.forEach { db.llmConfigDao().upsertModel(it.toEntity()) }
+        payload.roleAssignments.forEach { db.llmConfigDao().upsertRoleAssignment(it) }
+
+        val knownAccountIds = db.accountDao().getAll().map { it.id }.toSet()
+        secrets.mcpTokens.forEach { token ->
+            val bound = authorIdRemap[token.boundAccountId] ?: token.boundAccountId
+            if (bound in knownAccountIds) {
+                db.mcpDao().upsertToken(token.toEntity(boundAccountId = bound))
+            }
+        }
+        secrets.mcpAgentKeys.forEach { key ->
+            val bound = authorIdRemap[key.boundAccountId] ?: key.boundAccountId
+            if (bound in knownAccountIds) {
+                db.mcpDao().upsertAgentKey(key.toEntity(boundAccountId = bound))
+            }
+        }
     }
 
     private fun remapPostMediaPaths(post: PostEntity, mediaDir: File): PostEntity {
@@ -460,5 +650,6 @@ class DataExportManager(
 
     companion object {
         private const val MAX_SINGLE_ENTRY_BYTES = 32 * 1024 * 1024
+        private const val MAX_CONTAINER_BYTES = 256 * 1024 * 1024
     }
 }

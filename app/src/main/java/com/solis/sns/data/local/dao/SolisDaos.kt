@@ -165,6 +165,13 @@ interface PostDao {
     @Query("SELECT COUNT(*) FROM posts WHERE repostOfPostId = :postId AND authorId = :authorId")
     suspend fun countRepostsByAuthor(postId: String, authorId: String): Int
 
+    /** Visible repost rows of the given posts, newest first (engagement lookup). */
+    @Query(
+        "SELECT * FROM posts WHERE repostOfPostId IN (:postIds) AND isHiddenBySafety = 0 " +
+            "ORDER BY createdAt DESC",
+    )
+    suspend fun getRepostsOfPosts(postIds: List<String>): List<PostEntity>
+
     @Query("DELETE FROM posts WHERE id = :postId")
     suspend fun deleteById(postId: String)
 

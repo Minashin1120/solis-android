@@ -9,7 +9,6 @@ import androidx.work.PeriodicWorkRequestBuilder
 import androidx.work.WorkManager
 import androidx.work.WorkerParameters
 import com.solis.sns.SolisApplication
-import com.solis.sns.data.local.prefs.ActivityPace
 import com.solis.sns.data.local.prefs.SolisSettings
 import java.util.concurrent.TimeUnit
 
@@ -43,11 +42,9 @@ class SimulationWorker(
                 return
             }
 
-            val intervalMinutes = when (settings.activityPace) {
-                ActivityPace.RELAXED -> 60L
-                ActivityPace.NORMAL -> 30L
-                ActivityPace.LIVELY -> 15L
-            }
+            // WorkManager periodic work cannot run more often than every
+            // 15 minutes; faster paces add actors per cycle instead.
+            val intervalMinutes = ActivityPacePolicy.spec(settings.activityPace).intervalMinutes
 
             val constraints = Constraints.Builder()
                 .setRequiredNetworkType(

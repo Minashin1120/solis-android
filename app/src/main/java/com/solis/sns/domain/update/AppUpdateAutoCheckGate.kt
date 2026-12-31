@@ -17,3 +17,16 @@ class AppUpdateAutoCheckGate {
         val processGate = AppUpdateAutoCheckGate()
     }
 }
+
+/**
+ * Decides whether the automatic check may announce a found update with a
+ * dialog. The same version is announced only once: after it has been shown,
+ * later cold starts stay silent (the settings badge/section still show it)
+ * until a newer version appears.
+ */
+object AppUpdateDialogPolicy {
+    fun shouldShowOnAutoCheck(foundVersion: AppVersion, lastNotifiedVersion: String): Boolean {
+        val lastNotified = AppVersion.parse(lastNotifiedVersion) ?: return true
+        return foundVersion > lastNotified
+    }
+}

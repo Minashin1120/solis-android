@@ -1,4 +1,14 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <style name="Theme.Solis" parent="android:Theme.Material.Light.NoActionBar" />
+
+    <!-- Starting theme: Android 12+ always shows a system splash, so it is
+         minimised to the #111111 background with a transparent icon. The logo
+         draw animation itself is the in-app SplashOverlay, shown once. -->
+    <style name="Theme.Solis.Starting" parent="Theme.SplashScreen">
+        <item name="windowSplashScreenBackground">#111111</item>
+        <item name="windowSplashScreenAnimatedIcon">@drawable/splash_icon_transparent</item>
+        <item name="windowSplashScreenAnimationDuration">1</item>
+        <item name="postSplashScreenTheme">@style/Theme.Solis</item>
+    </style>
 </resources>
