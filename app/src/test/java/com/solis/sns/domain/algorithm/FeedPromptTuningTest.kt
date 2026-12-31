@@ -78,7 +78,7 @@ class FeedPromptTuningTest {
         assertNotNull(permanent)
         assertEquals(0L, permanent!!.expiresAtMs)
         assertTrue(permanent.isActive(now + 10L * 365 * 24 * 3_600_000L))
-        assertTrue(permanent.describeJa(now).any { it.contains("期限なし") })
+        assertEquals(listOf("猫多め"), permanent.describeJa(now))
 
         val week = FeedPromptTuning.parseReply(
             """{"summaryJa":"猫多め","durationHours":168,
@@ -88,9 +88,11 @@ class FeedPromptTuningTest {
         )
         assertEquals(now + 168 * 3_600_000L, week!!.expiresAtMs)
         assertTrue(FeedPromptTuning.systemPrompt().contains("1週間"))
-        assertTrue(
-            FeedPromptTuning.userPrompt("永久にして", week, now)
-                .contains("現在の期間: あと約168時間"),
+        // Each prompt rewrites interests from the instruction alone:
+        // past tuning is never fed back or accumulated.
+        assertEquals(
+            "指示: 犬を多めに",
+            FeedPromptTuning.userPrompt("犬を多めに", week, now),
         )
     }
 

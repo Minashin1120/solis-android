@@ -366,7 +366,8 @@ class SolisViewModel(
      * Sends the owner's instruction to the model chosen in settings and
      * holds the interpreted rules as a pending proposal. Nothing changes
      * until [applyPendingFeedTuning]; the model sees only the instruction
-     * and the current tuning summary, never posts or settings.
+     * (each prompt rewrites interests, past tuning is not fed back),
+     * never posts or settings.
      */
     fun submitFeedPrompt(rawText: String) {
         val text = rawText.trim()

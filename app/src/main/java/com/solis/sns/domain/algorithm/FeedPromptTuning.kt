@@ -131,16 +131,13 @@ data class FeedTuningState(
     fun isActive(nowMs: Long): Boolean =
         rules.isNotEmpty() && (expiresAtMs == 0L || nowMs < expiresAtMs)
 
-    fun describeJa(nowMs: Long): List<String> = buildList {
-        if (summaryJa.isNotBlank()) add(summaryJa)
-        rules.forEach { add(it.describeJa()) }
-        if (expiresAtMs > 0L) {
-            val remainHours = ((expiresAtMs - nowMs).coerceAtLeast(0L) / 3_600_000L)
-            add("あと約${remainHours}時間で自動解除")
-        } else if (rules.isNotEmpty()) {
-            add("期限なし（プロンプトで期間変更・解除できます）")
-        }
-    }
+    /**
+     * Confirmation text: only what the owner just entered, summarized.
+     * Tuning rewrites the interest profile; it must not visually pile up
+     * past rules or permanence in the dialog.
+     */
+    fun describeJa(nowMs: Long): List<String> =
+        listOf(summaryJa.ifBlank { sourcePrompt }).filter { it.isNotBlank() }
 }
 
 /** Structured reply the tuning model must return. */
@@ -179,7 +176,8 @@ object FeedPromptTuning {
 
     fun systemPrompt(): String = """
         あなたはSNSのおすすめタイムラインの表示調整を解釈する係です。
-        ユーザーの指示を、投稿の表示ルールに変換してJSONだけを返してください。説明文は不要です。
+        ユーザーの指示は興味の書き換えです。今回の指示だけで表示ルールに変換し、
+        過去の調整を引き継いだり蓄積したりしないでください。JSONだけを返してください。説明文は不要です。
 
         出力JSON:
         {"summaryJa":"調整内容の一言要約","durationHours":null,"clearAll":false,
@@ -196,7 +194,6 @@ object FeedPromptTuning {
         「だけ/のみ」=ONLY、「見せない/消して/除外」=EXCLUDE、「減らして/少なめ」=SUPPRESS。
         期間:「今日だけ」=24、「3日間」=72、「1週間」=168、「1か月」=720のように durationHours へ時間数で入れる。
         期間の指定がなければ null（期限なしで永久に有効）。「ずっと/永久に/期限なし」も null。
-        現在の調整の期間だけを変える指示でも全ルールを返し、durationHours を新しい期間にする（永久化は null）。
         「リセット/元に戻して/解除/やめて」は clearAll=true、rulesは空。
         strength は 0.0〜1.0。曖昧な指示でも最も自然な解釈でルール化し、質問で返さない。
         ルールは最大${MAX_RULES}件。設定変更や投稿生成はしない。表示調整だけ。
@@ -206,22 +203,7 @@ object FeedPromptTuning {
         instruction: String,
         current: FeedTuningState?,
         nowMs: Long = System.currentTimeMillis(),
-    ): String = buildString {
-        if (current != null && current.rules.isNotEmpty()) {
-            appendLine("現在の調整: ${current.summaryJa}")
-            current.rules.forEach { appendLine("- ${it.describeJa()}") }
-            if (current.expiresAtMs > 0L) {
-                val remainHours = ((current.expiresAtMs - nowMs).coerceAtLeast(0L) / 3_600_000L)
-                appendLine("現在の期間: あと約${remainHours}時間で自動解除")
-            } else {
-                appendLine("現在の期間: 期限なし")
-            }
-            appendLine("新しい指示は現在の調整への追加・変更として解釈し、結果の全ルールを返してください。")
-            appendLine()
-        }
-        append("指示: ")
-        append(instruction.take(1000))
-    }
+    ): String = "指示: " + instruction.take(1000)
 
     /** Parses and clamps a model reply; null when nothing usable came back. */
     fun parseReply(text: String, sourcePrompt: String, nowMs: Long): FeedTuningState? {

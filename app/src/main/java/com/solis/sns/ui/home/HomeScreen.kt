@@ -433,11 +433,11 @@ fun HomeScreen(
     pendingFeedTuning?.let { pending ->
         AlertDialog(
             onDismissRequest = { viewModel.discardPendingFeedTuning() },
-            title = { Text("この調整を適用しますか？") },
+            title = { Text("興味を書き換えますか？") },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     if (pending.rules.isEmpty()) {
-                        Text("現在の調整を解除して通常のおすすめに戻します。")
+                        Text("興味の書き換えを解除して通常のおすすめに戻します。")
                     } else {
                         pending.describeJa(System.currentTimeMillis()).forEach { line ->
                             Text("・$line", style = MaterialTheme.typography.bodyMedium)
