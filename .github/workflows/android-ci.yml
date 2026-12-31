@@ -8,14 +8,12 @@ on:
       - "docs/**"
       - "LICENSE"
       - ".gitignore"
-      - ".github/workflows/release.yml"
   pull_request:
     paths-ignore:
       - "**.md"
       - "docs/**"
       - "LICENSE"
       - ".gitignore"
-      - ".github/workflows/release.yml"
   workflow_dispatch:
 
 concurrency:
