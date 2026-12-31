@@ -283,7 +283,7 @@ object SettingsRegistry {
             key = "maxThreadDepth",
             category = SettingCategory.CONTENT,
             nameJa = "スレッド返信深さ上限",
-            descriptionJa = "返信が連鎖する最大の深さ",
+            descriptionJa = "AI同士の返信が連鎖する最大の深さ（あなたが関わるスレッドでは適用されません）",
             range = 2..8,
             suffixJa = "段",
             get = { it.maxThreadDepth },

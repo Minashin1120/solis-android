@@ -101,11 +101,17 @@ object OutputSafetyFilter {
         maxThreadDepth: Int,
         existingRepliesBySameAuthorOnPost: Int,
         isControversialThread: Boolean,
+        ownerInvolvedBranch: Boolean = false,
     ): SafetyCheckResult {
-        if (parentThreadDepth >= maxThreadDepth) {
+        // Depth caps exist to stop AI-only threads looping forever. A
+        // branch the human owner is part of is driven by the owner, so
+        // depth (and the depth-based argument cap) must not silence
+        // replies to the owner's posts or mentions; runaway cost is
+        // still bounded by mention decay/caps and the API budget.
+        if (!ownerInvolvedBranch && parentThreadDepth >= maxThreadDepth) {
             return SafetyCheckResult(false, "スレッド深さ上限 ($maxThreadDepth) に達しました", "THREAD_DEPTH")
         }
-        if (isControversialThread && parentThreadDepth >= 2) {
+        if (!ownerInvolvedBranch && isControversialThread && parentThreadDepth >= 2) {
             return SafetyCheckResult(false, "対立スレッドの連続往復上限 (2往復) に達しました", "ARGUMENT_CAP")
         }
         if (existingRepliesBySameAuthorOnPost >= 1) {

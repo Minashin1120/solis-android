@@ -73,6 +73,26 @@ class MentionTest {
     }
 
     @Test
+    fun `candidates exclude author and blocked and match handle prefix`() {
+        val accounts = listOf(
+            account("me", "me"),
+            account("a1", "alice"),
+            account("a2", "alina"),
+            account("a3", "bob"),
+            account("a4", "alicia").copy(isBlocked = true),
+        )
+        assertEquals(
+            listOf("alice", "alina"),
+            MentionParser.candidates("ali", "me", accounts).map { it.handle },
+        )
+        // Empty query (just typed @) lists everyone except author/blocked.
+        assertEquals(
+            listOf("alice", "alina", "bob"),
+            MentionParser.candidates("", "me", accounts).map { it.handle },
+        )
+    }
+
+    @Test
     fun `reaction probability is high then decays with repeats and mass mentions`() {
         val base = MentionReactionPolicy.reactionProbability(1, 0, 0)
         assertEquals(0.85, base, 1e-9)

@@ -143,6 +143,19 @@ class GenerationContextTest {
     }
 
     @Test
+    fun `thread ancestor chars keep short branches full and truncate long ones`() {
+        // Short branch: ancestors keep full text (posts are ~500 chars max).
+        assertEquals(500, GenerationContext.threadAncestorContentChars(1))
+        assertEquals(500, GenerationContext.threadAncestorContentChars(6))
+        assertEquals(500, GenerationContext.threadAncestorContentChars(13))
+        // Long branch: every post stays, each truncated to share the budget.
+        assertEquals(300, GenerationContext.threadAncestorContentChars(21))
+        assertEquals(120, GenerationContext.threadAncestorContentChars(51))
+        // Floor keeps very long branches legible.
+        assertEquals(60, GenerationContext.threadAncestorContentChars(1_000))
+    }
+
+    @Test
     fun `history block shows reactions to own posts`() {
         val block = GenerationContext.ownHistoryBlock(
             recentByAccount = listOf(ownPost("p1", "今日は眠い")),

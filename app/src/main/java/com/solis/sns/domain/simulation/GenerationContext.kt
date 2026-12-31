@@ -38,7 +38,6 @@ object GenerationContext {
         val ownPosts: Int,
         val ownReposts: Int,
         val trends: Int,
-        val threadPosts: Int,
         val sampledReplies: Int,
         val surroundingContentChars: Int = 70,
         val ownContentChars: Int = 80,
@@ -47,14 +46,29 @@ object GenerationContext {
     /** [dailyApiCallLimit] 0 means unlimited. Default limit (120) -> 20 surrounding posts. */
     fun budgetFor(dailyApiCallLimit: Int): ContextBudget = when {
         dailyApiCallLimit == 0 || dailyApiCallLimit >= 240 ->
-            ContextBudget(surroundingPosts = 24, ownPosts = 8, ownReposts = 4, trends = 8, threadPosts = 6, sampledReplies = 6)
+            ContextBudget(surroundingPosts = 24, ownPosts = 8, ownReposts = 4, trends = 8, sampledReplies = 6)
         dailyApiCallLimit >= 120 ->
-            ContextBudget(surroundingPosts = 20, ownPosts = 8, ownReposts = 4, trends = 6, threadPosts = 6, sampledReplies = 6)
+            ContextBudget(surroundingPosts = 20, ownPosts = 8, ownReposts = 4, trends = 6, sampledReplies = 6)
         dailyApiCallLimit >= 60 ->
-            ContextBudget(surroundingPosts = 16, ownPosts = 6, ownReposts = 3, trends = 5, threadPosts = 5, sampledReplies = 5)
+            ContextBudget(surroundingPosts = 16, ownPosts = 6, ownReposts = 3, trends = 5, sampledReplies = 5)
         else ->
-            ContextBudget(surroundingPosts = 12, ownPosts = 5, ownReposts = 2, trends = 5, threadPosts = 4, sampledReplies = 4)
+            ContextBudget(surroundingPosts = 12, ownPosts = 5, ownReposts = 2, trends = 5, sampledReplies = 4)
     }
+
+    /**
+     * Per-post character limit for ancestors in the reply thread branch.
+     * The whole branch (root to target) is always included — posts are
+     * never dropped for length — so a long branch is kept affordable by
+     * truncating each ancestor instead. The target post itself is passed
+     * in full by the caller. Short branches keep full text (posts are at
+     * most ~500 chars); the floor keeps even very long branches legible.
+     */
+    fun threadAncestorContentChars(chainSize: Int): Int {
+        val ancestors = (chainSize - 1).coerceAtLeast(1)
+        return (THREAD_ANCESTOR_TOTAL_CHARS / ancestors).coerceIn(60, 500)
+    }
+
+    private const val THREAD_ANCESTOR_TOTAL_CHARS = 6_000
 
     /**
      * Compact reaction summary for one post, e.g.

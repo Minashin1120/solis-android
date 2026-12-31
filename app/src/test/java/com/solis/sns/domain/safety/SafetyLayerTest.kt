@@ -121,5 +121,11 @@ class SafetyLayerTest {
         assertFalse(OutputSafetyFilter.canAiReplyToPost(6, 6, 0, false).allowed)
         assertFalse(OutputSafetyFilter.canAiReplyToPost(2, 6, 0, true).allowed)
         assertFalse(OutputSafetyFilter.canAiReplyToPost(1, 6, 1, false).allowed)
+        // A branch the human owner is part of is not stopped by depth
+        // or the argument cap, however deep it gets.
+        assertTrue(OutputSafetyFilter.canAiReplyToPost(9, 4, 0, false, ownerInvolvedBranch = true).allowed)
+        assertTrue(OutputSafetyFilter.canAiReplyToPost(9, 4, 0, true, ownerInvolvedBranch = true).allowed)
+        // Anti-stalking still applies on owner branches.
+        assertFalse(OutputSafetyFilter.canAiReplyToPost(9, 4, 1, false, ownerInvolvedBranch = true).allowed)
     }
 }

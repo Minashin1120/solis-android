@@ -1,8 +1,13 @@
 package com.solis.sns.ui.detail
 
+import android.net.Uri
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.PickVisualMediaRequest
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -10,13 +15,19 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.Image
 import androidx.compose.material3.Button
+import androidx.compose.material3.Card
+import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -35,9 +46,15 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.TextRange
+import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.unit.dp
+import coil.compose.AsyncImage
 import com.solis.sns.data.local.entity.AccountEntity
+import com.solis.sns.domain.mention.MentionParser
 import com.solis.sns.domain.engagement.PostEngagement
 import com.solis.sns.domain.thread.ThreadChain
 import com.solis.sns.ui.SolisViewModel
@@ -108,7 +125,24 @@ fun PostDetailScreen(
         }
     }
 
-    var quickReply by remember { mutableStateOf("") }
+    // Quick-reply composer: same image attachment (max 4, EXIF stripping
+    // and pre-publish safety check happen in publishHumanPost) and the
+    // same @-mention candidates as the full compose screen.
+    var quickReply by remember { mutableStateOf(TextFieldValue("")) }
+    var selectedUris by remember { mutableStateOf<List<Uri>>(emptyList()) }
+    val photoPicker = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.PickMultipleVisualMedia(maxItems = 4),
+    ) { uris ->
+        if (uris.isNotEmpty()) {
+            selectedUris = (selectedUris + uris).distinct().take(4)
+        }
+    }
+    val mentionQuery = remember(quickReply) {
+        MentionParser.activeQuery(quickReply.text, quickReply.selection.end)
+    }
+    val mentionCandidates = remember(mentionQuery, accounts, owner) {
+        mentionQuery?.let { MentionParser.candidates(it.query, owner?.id, accounts) }.orEmpty()
+    }
 
     Scaffold(
         topBar = {
@@ -125,6 +159,82 @@ fun PostDetailScreen(
             if (post != null) {
                 Column {
                     HorizontalDivider()
+                    if (mentionQuery != null && mentionCandidates.isNotEmpty()) {
+                        Card(
+                            colors = CardDefaults.cardColors(
+                                containerColor = MaterialTheme.colorScheme.surfaceVariant,
+                            ),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 12.dp, vertical = 8.dp),
+                        ) {
+                            Column {
+                                mentionCandidates.forEach { candidate ->
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .clickable {
+                                                val replacement = "@${candidate.handle} "
+                                                val newText = quickReply.text.replaceRange(
+                                                    mentionQuery.range.first,
+                                                    mentionQuery.range.last + 1,
+                                                    replacement,
+                                                ).take(500)
+                                                val newCursor =
+                                                    (mentionQuery.range.first + replacement.length)
+                                                        .coerceIn(0, newText.length)
+                                                quickReply = TextFieldValue(newText, TextRange(newCursor))
+                                            }
+                                            .padding(horizontal = 12.dp, vertical = 8.dp),
+                                    ) {
+                                        SolisAvatar(account = candidate, size = 32.dp)
+                                        Spacer(Modifier.width(10.dp))
+                                        Column {
+                                            Text(
+                                                candidate.displayName,
+                                                style = MaterialTheme.typography.bodyMedium,
+                                            )
+                                            Text(
+                                                "@${candidate.handle}",
+                                                style = MaterialTheme.typography.bodySmall,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    if (selectedUris.isNotEmpty()) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 12.dp, vertical = 8.dp),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            selectedUris.forEach { uri ->
+                                Box(modifier = Modifier.size(72.dp)) {
+                                    AsyncImage(
+                                        model = uri,
+                                        contentDescription = "選択画像",
+                                        contentScale = ContentScale.Crop,
+                                        modifier = Modifier
+                                            .fillMaxSize()
+                                            .clip(RoundedCornerShape(10.dp)),
+                                    )
+                                    IconButton(
+                                        onClick = { selectedUris = selectedUris - uri },
+                                        modifier = Modifier
+                                            .align(Alignment.TopEnd)
+                                            .size(28.dp),
+                                    ) {
+                                        Icon(Icons.Filled.Close, contentDescription = "削除")
+                                    }
+                                }
+                            }
+                        }
+                    }
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -132,10 +242,25 @@ fun PostDetailScreen(
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
+                        IconButton(
+                            onClick = {
+                                photoPicker.launch(
+                                    PickVisualMediaRequest(
+                                        ActivityResultContracts.PickVisualMedia.ImageOnly,
+                                    ),
+                                )
+                            },
+                            enabled = selectedUris.size < 4,
+                        ) {
+                            Icon(
+                                Icons.Filled.Image,
+                                contentDescription = "写真を追加 (${selectedUris.size}/4)",
+                            )
+                        }
                         OutlinedTextField(
                             value = quickReply,
-                            onValueChange = { if (it.length <= 500) quickReply = it },
-                            placeholder = { Text("返信をポスト") },
+                            onValueChange = { if (it.text.length <= 500) quickReply = it },
+                            placeholder = { Text("返信をポスト（@でメンション）") },
                             singleLine = true,
                             modifier = Modifier.weight(1f),
                         )
@@ -143,12 +268,15 @@ fun PostDetailScreen(
                             onClick = {
                                 viewModel.publishHumanPost(
                                     context = context,
-                                    content = quickReply,
-                                    photoUris = emptyList(),
+                                    content = quickReply.text,
+                                    photoUris = selectedUris,
                                     replyToPostId = post.id,
-                                ) { quickReply = "" }
+                                ) {
+                                    quickReply = TextFieldValue("")
+                                    selectedUris = emptyList()
+                                }
                             },
-                            enabled = quickReply.isNotBlank(),
+                            enabled = quickReply.text.isNotBlank() || selectedUris.isNotEmpty(),
                         ) {
                             Text("返信")
                         }

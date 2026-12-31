@@ -327,19 +327,24 @@ class AiContentGenerator(
         val existingByAuthor = postDao.countRepliesByAuthorToPost(targetPost.id, author.id)
         val isControversial = (targetAnalysis?.controversy ?: 0.0) >= 0.65
 
+        // The whole branch (root to target) is the thread context: no
+        // post-count cap, so the model always sees the conversation it
+        // is replying into. Long branches are kept affordable by
+        // truncating each ancestor's text, never by dropping posts.
+        val threadPosts = collectParentChain(targetPost)
+        val ownerInvolvedBranch = threadPosts.map { it.authorId }.distinct()
+            .any { accountDao.getById(it)?.isHumanOwner == true }
+
         val replyCapCheck = OutputSafetyFilter.canAiReplyToPost(
             parentThreadDepth = targetPost.threadDepth,
             maxThreadDepth = settings.maxThreadDepth,
             existingRepliesBySameAuthorOnPost = existingByAuthor,
             isControversialThread = isControversial,
+            ownerInvolvedBranch = ownerInvolvedBranch,
         )
         if (!replyCapCheck.allowed) return ReplyGenerationResult(ReplyGenerationOutcome.BLOCKED)
 
         val budget = GenerationContext.budgetFor(settings.dailyApiCallLimit)
-        // Build parent thread context (up to 6 posts) plus a random sample
-        // of the thread's other replies and replies to the resident's own
-        // posts, so the model sees the conversation around the target.
-        val threadPosts = collectParentChain(targetPost, maxDepth = budget.threadPosts)
         val ownRecent = postDao.getByAuthor(author.id, limit = 16)
         val sampledReplies = sampledReplyContext(
             authorId = author.id,
@@ -407,11 +412,15 @@ class AiContentGenerator(
             )
             if (history.isNotEmpty()) appendLine(history)
             appendLine("\nスレッド文脈:")
-            threadPosts.forEach { p ->
+            val ancestorChars = GenerationContext.threadAncestorContentChars(threadPosts.size)
+            threadPosts.forEachIndexed { index, p ->
                 val a = accountDao.getById(p.authorId)
+                // Ancestors may be truncated on long branches; the
+                // target post (last) is always passed in full.
+                val contentLimit = if (index == threadPosts.lastIndex) Int.MAX_VALUE else ancestorChars
                 appendLine(
                     GenerationContext.timelineLine(
-                        p, a?.displayName, Int.MAX_VALUE, clock.nowMs(),
+                        p, a?.displayName, contentLimit, clock.nowMs(),
                         engagementLabel = contextEngagement[p.id],
                     ),
                 )
@@ -905,14 +914,21 @@ class AiContentGenerator(
             repost.id to label
         }
 
-    private suspend fun collectParentChain(post: PostEntity, maxDepth: Int): List<PostEntity> {
+    /**
+     * The full branch from the root post down to [post], root first.
+     * No length cap: every ancestor is included. A safety-hidden
+     * ancestor truncates the chain (its body must never be sent as
+     * generation context), and a visited set guards against reply
+     * cycles in corrupted/imported data.
+     */
+    private suspend fun collectParentChain(post: PostEntity): List<PostEntity> {
         val chain = mutableListOf(post)
+        val visited = mutableSetOf(post.id)
         var current = post
-        while (chain.size < maxDepth && current.replyToPostId != null) {
+        while (current.replyToPostId != null) {
             val parent = postDao.getById(current.replyToPostId!!) ?: break
-            // A safety-hidden ancestor truncates the chain: its body must
-            // never be sent as generation context.
             if (parent.isHiddenBySafety) break
+            if (!visited.add(parent.id)) break
             chain.add(parent)
             current = parent
         }
