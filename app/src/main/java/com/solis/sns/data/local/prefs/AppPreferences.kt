@@ -193,7 +193,12 @@ class AppPreferences(
             prefs[KEY_MCP_PORT] = updated.mcpPort
             prefs[KEY_SETTINGS_CHAT_BUDGET_SEPARATED] = updated.settingsChatBudgetSeparated
             prefs[KEY_SETTINGS_CHAT_DAILY_LIMIT] = updated.settingsChatDailyCallLimit
-            prefs[KEY_SETTINGS_CHAT_MODEL_ID] = updated.settingsChatModelConfigId
+            val settingsChatModelId = updated.settingsChatModelConfigId
+            if (settingsChatModelId == null) {
+                prefs.remove(KEY_SETTINGS_CHAT_MODEL_ID)
+            } else {
+                prefs[KEY_SETTINGS_CHAT_MODEL_ID] = settingsChatModelId
+            }
             prefs[KEY_APP_UPDATE_AUTO_CHECK] = updated.appUpdateAutoCheckEnabled
         }
     }
