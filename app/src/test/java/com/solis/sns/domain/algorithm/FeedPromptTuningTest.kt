@@ -118,7 +118,7 @@ class FeedPromptTuningTest {
 
     @Test
     fun `target share interleaves matching posts at roughly the requested frequency`() {
-        val ranked = (1..50).map { i ->
+        val ranked = (1..200).map { i ->
             if (i % 2 == 0) {
                 scored("c$i", "コーヒー $i", 100.0 - i)
             } else {

@@ -339,7 +339,7 @@ object FeedPromptTuning {
             val shouldPlaceMatching = placedMatching < desiredInHead &&
                 matchQueue.isNotEmpty() &&
                 (otherQueue.isEmpty() ||
-                    placedMatching < slot * sharePercent / 100.0 ||
+                    placedMatching + 1 <= slot * sharePercent / 100.0 ||
                     headSize - result.size <= desiredInHead - placedMatching)
             if (shouldPlaceMatching) {
                 result.add(matchQueue.removeFirst())
