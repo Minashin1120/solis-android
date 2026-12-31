@@ -299,7 +299,7 @@ class ExtendedSettingsTest {
                 "writeRateLimitPerMin", "dailyPostLimit", "isRevoked",
                 "expiresAtEpochMs",
             ),
-            SettingsBlacklist.mcpKeyFields,
+            SettingsBlacklist.mcpAgentKeyFields,
         )
         assertCovered(
             AlgorithmWeightVersionEntity::class.java,
