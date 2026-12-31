@@ -58,7 +58,7 @@ flowchart TD
 - `domain/safety/`: プロバイダー規約ポリシー、不変安全憲法、公開前ローカル安全フィルタ、全著者共通の安全フラグ記録・通知・異議申し立て再審査（`SafetyFlagService`）、ブロック履歴の集計（`SafetyBlockHistory`）、アプリ内利用規約。
 - `domain/algorithm/`: 全投稿LLM分析、固定22カテゴリ分類、人間＆AI向けランキング（in/outネットワーク混合・負シグナル重み付け）・拡散エンジン、行動追跡、信号数下限付き重み自己改善と安全ガード。
 - `domain/simulation/`: 規模連動ペルソナ生成（実在者名回避ガード付き）、文体計画（常体デフォルト・ハッシュタグ抑制）、文脈組み立て、公開前生成テキストガード（拒否文・コピー・テンプレ検出）、画像付き投稿生成、遅延反応・拡散シミュレーション、WorkManagerワーカー。低確率＋人口連動上限で付く固定特性「即レス住民」（`InstantResponderPolicy`、特性と活動時間帯はペルソナ生成時に決めて `personaJson` / `activeHoursJson` に固定）もここで扱い、活動時間帯内のみ最大1人が約10秒前後でオーナー投稿・メンションに反応します（クールダウン付き、予算・安全経路は通常生成と共通）。
-- `domain/mention/`: `@ハンドル` 解析・補完候補・メンション保存と通知、AI住民の優先反応確率ポリシー（連投・大量メンションで減衰）。
+- `domain/mention/`: `@ハンドル` 解析・補完候補・メンション保存と通知、AI住民の優先反応確率ポリシー（連投・大量メンションで減衰）。AI住民の投稿への返信も明示メンションなしで同じ優先反応キュー（`post_mentions.kind = REPLY`）に入り、会話が続きます。生成失敗（予算・プロバイダ制限）時はキューに残して再試行し、24時間で失効します。
 - `domain/settings/`: 全設定の単一レジストリ（キー・カテゴリ・名前・説明・型・範囲・選択肢・危険度・現在値の読み書き）、モデル向け設定ドキュメント生成、設定チャットの構造化応答プロトコル、変更案の型・範囲・選択肢検証。設定画面の検索・表示とモデルへの設定説明はこのレジストリから生成されます。
 - `domain/update/`: セマンティックバージョン比較、GitHub Releases JSON解析、SHA-256チェックサム解析・検証。
 - `domain/thread/`: 投稿詳細画面の祖先チェーン構築（ルート投稿からタップした投稿まで。安全非表示の祖先は開示せずそこで打ち切り）。
@@ -70,7 +70,7 @@ flowchart TD
 ## 2. データベース設計とマイグレーション方針
 
 ### 主要テーブル一覧（計24テーブル、スキーマバージョン7）
-- ソーシャル系: `accounts`, `posts`, `post_analyses`, `follows`, `likes`, `bookmarks`, `notifications`（宛先 `recipientAccountId`、メタ情報 `detail`、安全フラグ参照 `safetyFlagId` 付き）, `post_mentions`（解決済みメンションとAI反応キュー状態。v2→v3マイグレーションで追加）, `search_history`
+- ソーシャル系: `accounts`, `posts`, `post_analyses`, `follows`, `likes`, `bookmarks`, `notifications`（宛先 `recipientAccountId`、メタ情報 `detail`、安全フラグ参照 `safetyFlagId` 付き）, `post_mentions`（解決済みメンション／返信先住民の優先反応キュー状態。`kind` で `MENTION` / `REPLY` を区別。v2→v3マイグレーションで追加、`kind` はv7→v8で追加）, `search_history`
 - モデレーション系: `safety_flags`（全著者共通の安全フラグ記録。対象投稿・著者・理由カテゴリ・判定経路・状態・異議申し立て回数・住民反応キュー状態。v6→v7マイグレーションで追加し、`notifications.detail` / `notifications.safetyFlagId` も同時追加）。フラグ通知・異議申し立て・設定のモデレーション履歴・アルゴリズム解析のブロック件数はこの記録を共通利用します。フラグ記録前の旧ブロックは `api_usage_logs.safetyBlocked` のみで、対象・理由・本文は残っていません
 - アルゴリズム系: `user_interactions`, `user_topic_affinities`（自由トピック／固定カテゴリ／カテゴリ×トピック複合キー、正負証拠分離・信号種別回数付き）, `user_author_affinities`（同形式）, `not_interested_posts`（興味なし記録。露出減点とAI拡散低下に使用。v4→v5で追加）, `algorithm_weight_versions`
 - LLM・予算系: `llm_providers`, `llm_model_configs`, `model_role_assignments`, `api_usage_logs`（用途 `purpose` 別にSNS生成／設定チャット等を記録。v6でキャッシュ読取/書込・推論トークンとプロバイダ種別/名前スナップショットを追加。過去分は復元不可）
@@ -79,7 +79,7 @@ flowchart TD
 
 ### 不変条件とマイグレーション原則
 1. **人間アカウント1名制約**: `accounts` テーブルに SQLite の `BEFORE INSERT` / `BEFORE UPDATE` トリガーを設置し、`isHumanOwner = 1` のレコードが2件以上登録されることをデータベース層で防止します。
-2. **非破壊マイグレーション**: Room の `exportSchema = true` を有効化し、`app/schemas/` へスキーマJSONを出力・管理します。`fallbackToDestructiveMigration()` は一切使用せず、バージョンアップ時は明示的な `Migration(from, to)` を記述します（v1→v2は `mcp_agent_keys` 追加、v2→v3は `post_mentions` 追加と `notifications.recipientAccountId` 追加、v3→v4は `settings_chat_messages` 追加、v4→v5は親和性テーブルへの正負証拠・信号回数カラム追加（既存のネットスコアから振り分け）と `not_interested_posts` 追加、v5→v6は `api_usage_logs` へのキャッシュ/推論トークンとプロバイダ種別・名前スナップショット追加、v6→v7は `safety_flags` 追加と `notifications.detail` / `notifications.safetyFlagId` 追加の明示マイグレーション）。生成スキーマJSONはローカルで生成せず、CIがビルド時に再生成して同一ブランチへ自動コミットします。
+2. **非破壊マイグレーション**: Room の `exportSchema = true` を有効化し、`app/schemas/` へスキーマJSONを出力・管理します。`fallbackToDestructiveMigration()` は一切使用せず、バージョンアップ時は明示的な `Migration(from, to)` を記述します（v1→v2は `mcp_agent_keys` 追加、v2→v3は `post_mentions` 追加と `notifications.recipientAccountId` 追加、v3→v4は `settings_chat_messages` 追加、v4→v5は親和性テーブルへの正負証拠・信号回数カラム追加（既存のネットスコアから振り分け）と `not_interested_posts` 追加、v5→v6は `api_usage_logs` へのキャッシュ/推論トークンとプロバイダ種別・名前スナップショット追加、v6→v7は `safety_flags` 追加と `notifications.detail` / `notifications.safetyFlagId` 追加、v7→v8は `post_mentions.kind` 追加の明示マイグレーション）。生成スキーマJSONはローカルで生成せず、CIがビルド時に再生成して同一ブランチへ自動コミットします。
 3. **AIアカウント完全削除**: 非人間アカウントの削除時は Room トランザクション内で対象アカウントの投稿・分析孤立レコード・フォロー・いいね・通知・メンション・安全フラグ・MCPトークンを整合的に削除します（人間所有者のアカウント・投稿は保護されます）。SNSデータ初期化でも安全フラグ記録は削除されます。
 
 ---

@@ -99,6 +99,7 @@ class MentionTest {
         db.postDao().upsert(post)
         val service = MentionService(
             accountDao = db.accountDao(),
+            postDao = db.postDao(),
             mentionDao = db.mentionDao(),
             engagementDao = db.engagementDao(),
             notificationHelper = null,
@@ -120,6 +121,91 @@ class MentionTest {
     }
 
     @Test
+    fun `reply to a resident queues them even without a mention`() = runTest {
+        val owner = account("owner", "owner", human = true)
+        val ai = account("ai1", "ai_one")
+        val otherAi = account("ai2", "ai_two")
+        listOf(owner, ai, otherAi).forEach { db.accountDao().insert(it) }
+        val parent = PostEntity(
+            id = "parent",
+            authorId = ai.id,
+            content = "今日はいい天気",
+            createdAt = clock.nowMs(),
+        )
+        db.postDao().upsert(parent)
+        val service = MentionService(
+            accountDao = db.accountDao(),
+            postDao = db.postDao(),
+            mentionDao = db.mentionDao(),
+            engagementDao = db.engagementDao(),
+            notificationHelper = null,
+            clock = clock,
+        )
+
+        // Owner reply without @handle: parent author is queued as REPLY,
+        // and is not reported as an explicit mention.
+        val reply = PostEntity(
+            id = "reply1",
+            authorId = owner.id,
+            content = "ほんとだね",
+            replyToPostId = parent.id,
+            rootThreadPostId = parent.id,
+            threadDepth = 1,
+            createdAt = clock.nowMs(),
+        )
+        db.postDao().upsert(reply)
+        assertTrue(service.recordMentions(reply, owner, false).isEmpty())
+        val queued = db.mentionDao().getByPostId(reply.id)
+        assertEquals(1, queued.size)
+        assertEquals(ai.id, queued.single().mentionedAccountId)
+        assertEquals("REPLY", queued.single().kind)
+        assertFalse(queued.single().isReactionProcessed)
+        // No notification row for the queued resident.
+        assertTrue(db.engagementDao().getAllNotifications().isEmpty())
+
+        // Explicit mention of the parent author stays a single MENTION row.
+        val mentionReply = reply.copy(id = "reply2", content = "@ai_one ほんとだね")
+        db.postDao().upsert(mentionReply)
+        assertEquals(
+            listOf("ai_one"),
+            service.recordMentions(mentionReply, owner, false).map { it.handle },
+        )
+        val mentionQueued = db.mentionDao().getByPostId(mentionReply.id)
+        assertEquals(1, mentionQueued.size)
+        assertEquals("MENTION", mentionQueued.single().kind)
+
+        // AI-to-AI reply queues the parent author the same way.
+        val aiReply = reply.copy(id = "reply3", authorId = otherAi.id, content = "だね")
+        db.postDao().upsert(aiReply)
+        service.recordMentions(aiReply, otherAi, false)
+        assertEquals("REPLY", db.mentionDao().getByPostId(aiReply.id).single().kind)
+
+        // Self-reply and replies to the human owner are not queued.
+        val selfReply = reply.copy(id = "reply4", authorId = ai.id, content = "追記")
+        db.postDao().upsert(selfReply)
+        service.recordMentions(selfReply, ai, false)
+        assertTrue(db.mentionDao().getByPostId(selfReply.id).isEmpty())
+
+        val ownerPost = PostEntity(
+            id = "owner_post",
+            authorId = owner.id,
+            content = "やあ",
+            createdAt = clock.nowMs(),
+        )
+        db.postDao().upsert(ownerPost)
+        val toOwner = reply.copy(
+            id = "reply5",
+            authorId = ai.id,
+            content = "やあ",
+            replyToPostId = ownerPost.id,
+            rootThreadPostId = ownerPost.id,
+        )
+        db.postDao().upsert(toOwner)
+        service.recordMentions(toOwner, ai, false)
+        assertTrue(db.mentionDao().getByPostId(toOwner.id).isEmpty())
+    }
+
+    @Test
     fun `cascade delete removes mentions written inside deleted account posts`() = runTest {
         val owner = account("owner", "owner", human = true)
         val aiA = account("ai_a", "ai_a")
@@ -134,6 +220,7 @@ class MentionTest {
         db.postDao().upsert(post)
         val service = MentionService(
             accountDao = db.accountDao(),
+            postDao = db.postDao(),
             mentionDao = db.mentionDao(),
             engagementDao = db.engagementDao(),
             notificationHelper = null,

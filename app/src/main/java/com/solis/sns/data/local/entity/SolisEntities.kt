@@ -521,9 +521,13 @@ data class ApiUsageLogEntity(
 )
 
 /**
- * A resolved `@handle` mention stored at post-save time. Unknown handles are
- * never stored. [isReactionProcessed] tracks the autonomous-AI reply queue so
- * each mention is considered for a reaction exactly once.
+ * A priority-reaction queue row stored at post-save time. [kind] is
+ * `MENTION` for a resolved `@handle` mention (unknown handles are never
+ * stored) or `REPLY` when the post replies to an autonomous AI resident's
+ * post, so the replied-to resident is queued for a reaction even without an
+ * explicit mention. [isReactionProcessed] tracks the queue state; a row
+ * whose generation failed (budget/provider) stays unprocessed for retry
+ * until the queue expiry.
  */
 @Serializable
 @Entity(
@@ -537,6 +541,8 @@ data class ApiUsageLogEntity(
 data class MentionEntity(
     val postId: String,
     val mentionedAccountId: String,
+    @ColumnInfo(defaultValue = "'MENTION'")
+    val kind: String = "MENTION",
     val isReactionProcessed: Boolean = false,
     val reactionPostId: String? = null,
     val reactedAt: Long? = null,

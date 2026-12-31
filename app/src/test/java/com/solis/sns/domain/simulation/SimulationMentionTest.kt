@@ -30,6 +30,7 @@ import kotlinx.coroutines.test.runTest
 import okhttp3.OkHttpClient
 import org.junit.After
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Rule
@@ -76,13 +77,14 @@ class SimulationMentionTest {
 
     private fun mentionService() = MentionService(
         accountDao = db.accountDao(),
+        postDao = db.postDao(),
         mentionDao = db.mentionDao(),
         engagementDao = db.engagementDao(),
         notificationHelper = null,
         clock = clock,
     )
 
-    private fun buildEngine(): SimulationEngine {
+    private fun buildEngine(random: Random = Random(0)): SimulationEngine {
         val http = OkHttpClient()
         val routing = ModelRoleRoutingManager(db.llmConfigDao(), clock)
         val router = LlmRouter(
@@ -146,7 +148,7 @@ class SimulationMentionTest {
             contentGenerator = contentGenerator,
             notificationHelper = null,
             clock = clock,
-            random = Random(0),
+            random = random,
         )
     }
 
@@ -213,5 +215,62 @@ class SimulationMentionTest {
         assertEquals(0, created)
         assertTrue(db.mentionDao().getByPostId(activePost.id).single().isReactionProcessed)
         assertEquals(25, db.mentionDao().getAllUnprocessed().size)
+    }
+
+    @Test
+    fun `reply reaction stays queued when generation fails`() = runTest {
+        val base = clock.nowMs()
+        val owner = AccountEntity(
+            id = "owner",
+            handle = "owner",
+            displayName = "Owner",
+            isHumanOwner = true,
+            createdAt = base,
+        )
+        val ai = AccountEntity(
+            id = "ai1",
+            handle = "ai_one",
+            displayName = "AI One",
+            activeHoursJson = "[${clock.currentHourOfDay()}]",
+            createdAt = base,
+        )
+        listOf(owner, ai).forEach { db.accountDao().insert(it) }
+        val parent = PostEntity(
+            id = "parent",
+            authorId = ai.id,
+            content = "今日はいい天気",
+            createdAt = base,
+        )
+        db.postDao().upsert(parent)
+        val reply = PostEntity(
+            id = "reply1",
+            authorId = owner.id,
+            content = "ほんとだね",
+            replyToPostId = parent.id,
+            rootThreadPostId = parent.id,
+            threadDepth = 1,
+            createdAt = base,
+        )
+        db.postDao().upsert(reply)
+        mentionService().recordMentions(reply, owner, osNotificationsEnabled = false)
+        assertEquals("REPLY", db.mentionDao().getByPostId(reply.id).single().kind)
+        clock.advanceMs(60_000L)
+
+        // No provider is configured, so generation fails; the queue row
+        // must survive for a later retry instead of being consumed.
+        val alwaysReact = object : Random() {
+            override fun nextBits(bitCount: Int): Int = 0
+        }
+        val created = buildEngine(alwaysReact).processPendingMentions(
+            settings = SolisSettings(
+                globalSimulationPaused = false,
+                timeOfDaySyncEnabled = true,
+            ),
+            manualTrigger = false,
+            forceDue = false,
+            limit = 3,
+        )
+        assertEquals(0, created)
+        assertFalse(db.mentionDao().getByPostId(reply.id).single().isReactionProcessed)
     }
 }

@@ -54,7 +54,7 @@ class ApiLimitStatusTest {
                 log("1"),
                 log("2", purpose = "SETTINGS_CHAT"),
                 log("3", success = false),
-                log("4", createdAt = 500L),
+                log("4", createdAt = 500L, dateKey = "2026-12-31"),
                 log("5", dateKey = "2026-12-31"),
             ),
             providers = listOf(provider(pausedUntil = 1_800_000_000_000L)),

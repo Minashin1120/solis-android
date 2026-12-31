@@ -170,6 +170,12 @@ class OpenAiCompatibleProvider(
                     }
                 }
             }
+            if (variant.includePromptCacheBreakpoint) {
+                put(
+                    "prompt_cache_options",
+                    buildJsonObject { put("mode", "explicit") },
+                )
+            }
             put(
                 "messages",
                 buildJsonArray {

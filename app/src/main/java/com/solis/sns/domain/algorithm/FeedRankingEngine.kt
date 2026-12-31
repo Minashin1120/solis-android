@@ -138,10 +138,14 @@ class FeedRankingEngine(
     }
 
     /**
-     * Global timeline: every visible post and reply from all accounts,
-     * newest first, with no ranking. Safety-hidden posts (and posts whose
-     * analysis is BLOCKED) never appear; muted and
-     * blocked authors are excluded as in the other timelines.
+     * Global timeline: every visible post, reply, and repost from all
+     * accounts, newest first (by the repost's own time for reposts), with
+     * no ranking. Reposts surface the original post card labelled with
+     * who reposted it. Safety-hidden posts (and posts whose analysis is
+     * BLOCKED) never appear, including via a repost of them; muted and
+     * blocked authors are excluded as in the other timelines, for both
+     * the reposter and the original author. A repost whose original is
+     * gone (deleted) is dropped rather than showing its copied body.
      */
     fun buildGlobalTimeline(
         posts: List<PostEntity>,
@@ -152,13 +156,20 @@ class FeedRankingEngine(
         return posts
             .filter { post ->
                 if (post.isHiddenBySafety) return@filter false
-                if (post.repostOfPostId?.let { postsById[it]?.isHiddenBySafety } == true) {
-                    return@filter false
-                }
                 val author = accountsById[post.authorId] ?: return@filter false
                 if (author.isMuted || author.isBlocked) return@filter false
                 val analysis = analysesByPostId[post.id]
                 if (analysis?.safetyStatus == SafetyStatus.BLOCKED) return@filter false
+                val originalId = post.repostOfPostId
+                if (originalId != null) {
+                    val original = postsById[originalId] ?: return@filter false
+                    if (original.isHiddenBySafety) return@filter false
+                    val originalAuthor = accountsById[original.authorId] ?: return@filter false
+                    if (originalAuthor.isMuted || originalAuthor.isBlocked) return@filter false
+                    if (analysesByPostId[original.id]?.safetyStatus == SafetyStatus.BLOCKED) {
+                        return@filter false
+                    }
+                }
                 true
             }
             .sortedWith(compareByDescending<PostEntity> { it.createdAt }.thenByDescending { it.id })

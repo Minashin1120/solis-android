@@ -99,6 +99,7 @@ class SolisAppContainer(
 
     val mentionService = MentionService(
         accountDao = database.accountDao(),
+        postDao = database.postDao(),
         mentionDao = database.mentionDao(),
         engagementDao = database.engagementDao(),
         notificationHelper = notificationHelper,

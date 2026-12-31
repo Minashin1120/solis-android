@@ -76,7 +76,7 @@ object ApiUsageAnalytics {
             labelOf: (ApiUsageLogEntity) -> String,
         ): List<ApiUsageBucket> = logs.groupBy(keyOf)
             .map { (key, rows) -> bucket(key, labelOf(rows.first()), rows) }
-            .sortedByDescending { it.costUsd }
+            .sortedWith(compareByDescending<ApiUsageBucket> { it.costUsd }.thenBy { it.label })
 
         val byDayAll = logs.groupBy { it.dateKey }
             .map { (key, rows) -> bucket(key, key, rows) }

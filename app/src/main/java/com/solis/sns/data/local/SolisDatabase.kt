@@ -158,14 +158,14 @@ abstract class SolisDatabase : RoomDatabase() {
     }
 
     companion object {
-        const val SCHEMA_VERSION = 7
+        const val SCHEMA_VERSION = 8
         private const val DB_NAME = "solis.db"
 
         fun create(context: Context): SolisDatabase {
             // NOTE: fallbackToDestructiveMigration() is intentionally NOT used.
             // Future schema changes must provide explicit Migration(from, to) definitions.
             return Room.databaseBuilder(context.applicationContext, SolisDatabase::class.java, DB_NAME)
-                .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7)
+                .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7, MIGRATION_7_8)
                 .addCallback(singleHumanOwnerTriggerCallback())
                 .build()
         }
@@ -372,6 +372,19 @@ abstract class SolisDatabase : RoomDatabase() {
                 )
                 db.execSQL("ALTER TABLE `notifications` ADD COLUMN `detail` TEXT")
                 db.execSQL("ALTER TABLE `notifications` ADD COLUMN `safetyFlagId` TEXT")
+            }
+        }
+
+        /**
+         * v8: `post_mentions.kind` distinguishes explicit `@handle` mentions
+         * (`MENTION`) from replies to an autonomous AI resident's post
+         * (`REPLY`), which share the same priority-reaction queue.
+         */
+        val MIGRATION_7_8 = object : Migration(7, 8) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    "ALTER TABLE `post_mentions` ADD COLUMN `kind` TEXT NOT NULL DEFAULT 'MENTION'",
+                )
             }
         }
 

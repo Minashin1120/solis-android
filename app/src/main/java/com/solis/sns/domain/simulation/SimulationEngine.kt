@@ -316,12 +316,14 @@ class SimulationEngine(
 
 
     /**
-     * Reacts to unprocessed mentions of autonomous AI residents with high
-     * probability after a short delay. Each mention is considered exactly
-     * once; repeat/mass mentions decay the probability (see
-     * [MentionReactionPolicy]). Generation goes through the normal
-     * budget/safety/provider pipeline in [AiContentGenerator.generateReply].
-     * Returns the number of replies created.
+     * Reacts to unprocessed priority-queue rows of autonomous AI residents
+     * (explicit mentions and replies to their posts) with high probability
+     * after a short delay. Repeat/mass mentions decay the probability (see
+     * [MentionReactionPolicy]); the same decay, hourly caps and thread-depth
+     * limits bound AI-to-AI conversation loops. A generation failure
+     * (budget/provider) leaves the row queued for retry until expiry
+     * instead of consuming it. Generation goes through the normal
+     * budget/safety/provider pipeline. Returns replies created.
      */
     suspend fun processPendingMentions(
         settings: SolisSettings,
@@ -388,11 +390,24 @@ class SimulationEngine(
                     sinceMs = now - MentionReactionPolicy.RECENT_WINDOW_MS,
                 ),
             )
-            val reply = if (random.nextDouble() < probability) {
-                contentGenerator.generateReply(target, post, settings, isMentionReaction = true)
+            val result = if (random.nextDouble() < probability) {
+                contentGenerator.generateReplyWithOutcome(
+                    target,
+                    post,
+                    settings,
+                    isMentionReaction = mention.kind != "REPLY",
+                    isReplyReaction = mention.kind == "REPLY",
+                )
             } else {
                 null
             }
+            if (result?.outcome == ReplyGenerationOutcome.FAILED) {
+                // Budget/provider failure: keep the row queued so the
+                // reaction can still happen after the limit lifts (the
+                // 24-hour expiry above eventually drops it).
+                continue
+            }
+            val reply = result?.post
             mentionDao.markReactionProcessed(
                 postId = mention.postId,
                 mentionedAccountId = mention.mentionedAccountId,

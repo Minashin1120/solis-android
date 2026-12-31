@@ -686,7 +686,8 @@ interface MentionDao {
     )
     suspend fun getAllUnprocessed(): List<MentionEntity>
 
-    @Query("SELECT COUNT(*) FROM post_mentions WHERE postId = :postId")
+    /** Explicit `@handle` mentions in the post (reply-queue rows excluded). */
+    @Query("SELECT COUNT(*) FROM post_mentions WHERE postId = :postId AND kind = 'MENTION'")
     suspend fun countForPost(postId: String): Int
 
     /** Mentions of [mentionedAccountId] by [authorId] since [sinceMs], excluding [excludePostId]. */

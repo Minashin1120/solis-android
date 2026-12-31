@@ -52,6 +52,18 @@ private data class AiPostWithOptionalImageJson(
 
 enum class SafetyFlagReactionOutcome { POSTED, DECLINED, FLAGGED, FAILED }
 
+/**
+ * Outcome of a reply generation attempt. [FAILED] (budget/provider/guard
+ * failure) is retryable; [FLAGGED] and [BLOCKED] (hidden target, thread
+ * depth / anti-stalking caps) are final for that queue row.
+ */
+enum class ReplyGenerationOutcome { POSTED, FLAGGED, FAILED, BLOCKED }
+
+data class ReplyGenerationResult(
+    val outcome: ReplyGenerationOutcome,
+    val post: PostEntity? = null,
+)
+
 data class SafetyFlagReactionResult(
     val outcome: SafetyFlagReactionOutcome,
     val postId: String? = null,
@@ -219,9 +231,23 @@ class AiContentGenerator(
         targetPost: PostEntity,
         settings: SolisSettings,
         isMentionReaction: Boolean = false,
-    ): PostEntity? {
-        if (targetPost.isHiddenBySafety) return null
-        val targetAuthor = accountDao.getById(targetPost.authorId) ?: return null
+        isReplyReaction: Boolean = false,
+    ): PostEntity? = generateReplyWithOutcome(
+        author, targetPost, settings, isMentionReaction, isReplyReaction,
+    ).post
+
+    suspend fun generateReplyWithOutcome(
+        author: AccountEntity,
+        targetPost: PostEntity,
+        settings: SolisSettings,
+        isMentionReaction: Boolean = false,
+        isReplyReaction: Boolean = false,
+    ): ReplyGenerationResult {
+        if (targetPost.isHiddenBySafety) {
+            return ReplyGenerationResult(ReplyGenerationOutcome.BLOCKED)
+        }
+        val targetAuthor = accountDao.getById(targetPost.authorId)
+            ?: return ReplyGenerationResult(ReplyGenerationOutcome.BLOCKED)
         val targetAnalysis = postAnalysisDao.getByPostId(targetPost.id)
         val existingByAuthor = postDao.countRepliesByAuthorToPost(targetPost.id, author.id)
         val isControversial = (targetAnalysis?.controversy ?: 0.0) >= 0.65
@@ -232,7 +258,7 @@ class AiContentGenerator(
             existingRepliesBySameAuthorOnPost = existingByAuthor,
             isControversialThread = isControversial,
         )
-        if (!replyCapCheck.allowed) return null
+        if (!replyCapCheck.allowed) return ReplyGenerationResult(ReplyGenerationOutcome.BLOCKED)
 
         // Build parent thread context (up to 4 posts)
         val threadPosts = collectParentChain(targetPost, maxDepth = 4)
@@ -268,6 +294,8 @@ class AiContentGenerator(
             appendLine("出力は日本語のSNS返信本文のみ。相手をAI扱いせず、自然な人間同士の距離感で返信してください。")
             if (isMentionReaction) {
                 appendLine("あなたはこの投稿で @${author.handle} とメンションされています。呼ばれたこと自体にも自然に触れつつ、内容へ直接反応してください。")
+            } else if (isReplyReaction) {
+                appendLine("あなたの投稿に返信が来ています。会話の続きとして、最後の投稿の内容へ直接反応してください。")
             }
             appendLine("返信は最後の投稿の内容そのものへ直接反応すること。話題を自分の趣味（ゲーム・アニメ等）へ強制的に逸らすこと、親投稿の文面をコピーすること、定型の感嘆や決め台詞で始めることは禁止。")
         }
@@ -327,9 +355,10 @@ class AiContentGenerator(
                     author = author,
                     flagged = generation,
                 )
-                return null
+                return ReplyGenerationResult(ReplyGenerationOutcome.FLAGGED)
             }
-            GenerationResult.Failed -> return null
+            GenerationResult.Failed ->
+                return ReplyGenerationResult(ReplyGenerationOutcome.FAILED)
         }
 
         val rootId = targetPost.rootThreadPostId ?: targetPost.id
@@ -348,7 +377,7 @@ class AiContentGenerator(
         mentionService?.recordMentions(reply, author, settings.snsOsNotificationsEnabled)
         postDao.incrementReplyCount(targetPost.id, 1)
         postAnalysisService.analyzePost(reply, settings)
-        return reply
+        return ReplyGenerationResult(ReplyGenerationOutcome.POSTED, reply)
     }
 
     /**

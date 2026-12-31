@@ -216,6 +216,40 @@ class AlgorithmEngineTest {
     }
 
     @Test
+    fun `global timeline includes reposts at repost time and hides unsafe originals`() {
+        val engine = FeedRankingEngine(random = Random(1))
+        val accounts = listOf(
+            account("owner", human = true),
+            account("alice"),
+            account("bob"),
+            account("muted_user", muted = true),
+        ).associateBy { it.id }
+        val posts = listOf(
+            post("root", "alice", createdAt = 100),
+            // Repost of an old post surfaces at the repost's own time.
+            post("repost_root", "bob", repostOf = "root", createdAt = 900),
+            post("hidden_root", "alice", createdAt = 110).copy(isHiddenBySafety = true),
+            post("repost_hidden", "bob", repostOf = "hidden_root", createdAt = 950),
+            post("muted_root", "muted_user", createdAt = 120),
+            post("repost_muted_original", "bob", repostOf = "muted_root", createdAt = 960),
+            post("repost_by_muted", "muted_user", repostOf = "root", createdAt = 970),
+            // Original deleted: the copied body must not surface.
+            post("repost_orphan", "bob", repostOf = "gone", createdAt = 980),
+            post("blocked_root", "alice", createdAt = 130),
+            post("repost_blocked_original", "bob", repostOf = "blocked_root", createdAt = 990),
+        )
+        val analyses = mapOf(
+            "blocked_root" to analysis("blocked_root").copy(safetyStatus = SafetyStatus.BLOCKED),
+        )
+
+        val global = engine.buildGlobalTimeline(posts, analyses, accounts)
+
+        assertEquals(listOf("repost_root", "root"), global.map { it.post.id })
+        assertEquals("bob", global.first().author.id)
+        assertEquals("root", global.first().post.repostOfPostId)
+    }
+
+    @Test
     fun `global timeline includes replies newest first and hides unsafe posts`() {
         val engine = FeedRankingEngine(random = Random(1))
         val accounts = listOf(

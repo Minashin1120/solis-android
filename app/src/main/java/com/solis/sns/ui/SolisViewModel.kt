@@ -742,8 +742,14 @@ class SolisViewModel(
             }
             // Analyze asynchronously in background (never blocks posting)
             runCatching { container.postAnalysisService.analyzePost(post, currentSettings) }
-            // Mentions are priority events: short delay, then high-probability AI reply
-            if (mentioned.any { !it.isHumanOwner && !it.isExternalAgent }) {
+            // Mentions and replies to a resident are priority events:
+            // short delay, then high-probability AI reply.
+            val parentAuthor = parent?.let { db.accountDao().getById(it.authorId) }
+            val replyToResident = parentAuthor != null &&
+                !parentAuthor.isHumanOwner && !parentAuthor.isExternalAgent
+            if (replyToResident ||
+                mentioned.any { !it.isHumanOwner && !it.isExternalAgent }
+            ) {
                 launch {
                     delay(30_000L)
                     runCatching {
