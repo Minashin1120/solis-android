@@ -50,6 +50,7 @@ apksigner verify --print-certs app/build/outputs/apk/release/app-release.apk
 - **Signing Key Separation**: Keep `signing/ci-debug.jks` strictly for CI/PR and development testing. Official releases must resolve signing credentials from GitHub Actions Secrets (`SOLIS_RELEASE_KEYSTORE_*`) or gitignored local overrides.
 
 ### 5. CI Efficiency, Artifact Cleanup, and Automated Releases
+- **Work Locally Until Done, Then Push**: Do implementation and verification in a local checkout as far as possible, and push only when the change is complete (or a PR is ready for CI). Avoid pushing intermediate states commit-by-commit; batch related changes into a single push so CI runs once per completed unit of work. If an intermediate push is unavoidable, mark it `[skip ci]` as described below.
 - **Run GitHub Actions Only When Needed**:
   - `android-ci.yml` ignores documentation-only changes (`*.md`, `docs/**`, `LICENSE`, `.gitignore`) and uses `concurrency` (`cancel-in-progress: true`) to cancel superseded runs.
   - When making intermediate, WIP, or non-code commits that do not require CI validation, append `[skip ci]` to the commit message to avoid unnecessary workflow runs.
