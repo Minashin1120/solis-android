@@ -13,8 +13,8 @@ flowchart TD
     
     subgraph Domain["Domain Layer"]
         SAFE["Safety Layer<br/>ProviderSafetyPolicy / SafetyConstitution / OutputSafetyFilter"]
-        ALGO["Algorithm Layer<br/>PostAnalysisService / FeedRankingEngine / InteractionTracker /<br/>AlgorithmSelfImprovementEngine / WeightSafetyGuard"]
-        SIM["Simulation Layer<br/>PersonaArchetypes / AiAccountGenerator / AiContentGenerator /<br/>AiImageGenerator / SimulationEngine / SimulationWorker"]
+        ALGO["Algorithm Layer<br/>PostAnalysisService / PostCategories / FeedRankingEngine /<br/>InteractionTracker / AlgorithmSelfImprovementEngine / WeightSafetyGuard"]
+        SIM["Simulation Layer<br/>PersonaArchetypes / AiAccountGenerator / AiContentGenerator /<br/>PostStylePlanner / GeneratedTextGuard / PersonaNameGuard /<br/>AiImageGenerator / SimulationEngine / SimulationWorker"]
     end
 
     subgraph Data["Data & Infra Layer"]
@@ -50,28 +50,29 @@ flowchart TD
 - `core/media/`: 人間写真のEXIF除去保存と、AI生成画像の来歴メタデータ／透かし無改変保存を分離。
 - `core/notification/`: SNS通知・セキュリティ（1回即停止サーキットブレーカー）通知・MCP常駐通知。
 - `core/time/`: テスト容易性のための `Clock` 抽象化。
-- `data/local/`: Room SQLite データベース、19テーブルのEntityおよびDAO、DataStore設定管理。
+- `data/local/`: Room SQLite データベース（スキーマバージョン2、20テーブル）のEntityおよびDAO、DataStore設定管理。
 - `data/export/`: 秘密情報を除外したZIP／JSONバックアップおよび全置換／マージ復元。
 - `data/llm/`: 7社＋カスタム互換クライアント、モデレーションAPI、8用途モデルルーティング、事前トークン/コスト予測、並行予約方式予算管理、1回即停止ルーター。
 - `domain/safety/`: プロバイダー規約ポリシー、不変安全憲法、公開前ローカル安全フィルタ、アプリ内利用規約。
-- `domain/algorithm/`: 全投稿LLM分析、人間＆AI向けランキング・拡散エンジン、行動追跡、重み自己改善と安全ガード。
-- `domain/simulation/`: 規模連動ペルソナ生成、文脈組み立て、画像付き投稿生成、遅延反応・拡散シミュレーション、WorkManagerワーカー。
-- `mcp/`: Streamable HTTP JSON-RPC 2.0 サーバー、二重認証、レート制限、冪等キャッシュ、ネットワーク監視。
+- `domain/algorithm/`: 全投稿LLM分析、固定22カテゴリ分類、人間＆AI向けランキング（in/outネットワーク混合・負シグナル重み付け）・拡散エンジン、行動追跡、信号数下限付き重み自己改善と安全ガード。
+- `domain/simulation/`: 規模連動ペルソナ生成（実在者名回避ガード付き）、文体計画（常体デフォルト・ハッシュタグ抑制）、文脈組み立て、公開前生成テキストガード（拒否文・コピー・テンプレ検出）、画像付き投稿生成、遅延反応・拡散シミュレーション、WorkManagerワーカー。
+- `domain/thread/`: 投稿詳細画面の祖先チェーン構築（ルート投稿からタップした投稿まで。安全非表示の祖先は開示せずそこで打ち切り）。
+- `mcp/`: Streamable HTTP JSON-RPC 2.0 サーバー、Bearerトークン認証とtailnet Ed25519署名認証、スコープ制御、レート制限、冪等キャッシュ、ネットワーク監視。
 - `ui/`: Jetpack Compose Material 3 によるモノクロX風ミニマルUIと各種カスタマイズ画面。
 
 ---
 
 ## 2. データベース設計とマイグレーション方針
 
-### 主要テーブル一覧（計19テーブル）
+### 主要テーブル一覧（計20テーブル、スキーマバージョン2）
 - ソーシャル系: `accounts`, `posts`, `post_analyses`, `follows`, `likes`, `bookmarks`, `notifications`, `search_history`
 - アルゴリズム系: `user_interactions`, `user_topic_affinities`, `user_author_affinities`, `algorithm_weight_versions`
 - LLM・予算系: `llm_providers`, `llm_model_configs`, `model_role_assignments`, `api_usage_logs`
-- MCP連携系: `mcp_agent_tokens`, `mcp_audit_logs`, `mcp_idempotency_keys`
+- MCP連携系: `mcp_agent_tokens`, `mcp_agent_keys`（tailnet署名認証用の登録済みEd25519公開鍵・スコープ・失効状態。v1→v2マイグレーションで追加）, `mcp_audit_logs`, `mcp_idempotency_keys`
 
 ### 不変条件とマイグレーション原則
 1. **人間アカウント1名制約**: `accounts` テーブルに SQLite の `BEFORE INSERT` / `BEFORE UPDATE` トリガーを設置し、`isHumanOwner = 1` のレコードが2件以上登録されることをデータベース層で防止します。
-2. **非破壊マイグレーション**: Room の `exportSchema = true` を有効化し、`app/schemas/` へスキーマJSONを出力・管理します。`fallbackToDestructiveMigration()` は一切使用せず、将来のバージョンアップ時は明示的な `Migration(from, to)` を記述します。
+2. **非破壊マイグレーション**: Room の `exportSchema = true` を有効化し、`app/schemas/` へスキーマJSONを出力・管理します。`fallbackToDestructiveMigration()` は一切使用せず、バージョンアップ時は明示的な `Migration(from, to)` を記述します（v1→v2は `mcp_agent_keys` テーブル追加の明示マイグレーション）。生成スキーマJSONはローカルで生成せず、CIがビルド時に再生成して同一ブランチへ自動コミットします。
 3. **AIアカウント完全削除**: 非人間アカウントの削除時は Room トランザクション内で対象アカウントの投稿・分析孤立レコード・フォロー・いいね・通知・MCPトークンを整合的に削除します（人間所有者のアカウント・投稿は保護されます）。
 
 ---
