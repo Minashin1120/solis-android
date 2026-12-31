@@ -10,6 +10,8 @@ import com.solis.sns.data.local.entity.LlmProviderEntity
 import com.solis.sns.data.local.entity.McpAgentTokenEntity
 import com.solis.sns.data.local.entity.MentionEntity
 import com.solis.sns.data.local.entity.NotificationEntity
+import com.solis.sns.data.local.entity.NotInterestedPostEntity
+import com.solis.sns.data.local.entity.UserTopicAffinityEntity
 import com.solis.sns.data.local.entity.PostEntity
 import com.solis.sns.data.local.entity.SettingsChatMessageEntity
 import kotlinx.coroutines.test.runTest
@@ -274,5 +276,47 @@ class DataExportManagerTest {
         val restoredNotification = db.engagementDao().getAllNotifications().single()
         assertEquals("human_rt", restoredNotification.recipientAccountId)
         assertEquals(listOf("履歴テスト"), db.settingsChatDao().getAll().map { it.text })
+    }
+    @Test
+    fun notInterestedMarksAndDetailedProfilesSurviveExportResetAndReplaceImport() = runTest {
+        db.accountDao().insert(
+            AccountEntity(
+                id = "human_ni",
+                handle = "owner_ni",
+                displayName = "Owner NI",
+                isHumanOwner = true,
+                createdAt = clock.nowMs(),
+            ),
+        )
+        db.algorithmDao().upsertTopicAffinity(
+            UserTopicAffinityEntity(
+                topic = "cat:食事|topic:ラーメン",
+                score = 0.9,
+                interactionCount = 7,
+                updatedAt = clock.nowMs(),
+                positiveScore = 1.4,
+                negativeScore = 0.5,
+                eventCountsJson = "{\"LIKE\":5,\"NOT_INTERESTED\":2}",
+                lastPositiveAt = clock.nowMs(),
+                lastNegativeAt = clock.nowMs(),
+            ),
+        )
+        db.algorithmDao().upsertNotInterestedPost(
+            NotInterestedPostEntity(postId = "post_ni", authorId = "ai_ni", createdAt = clock.nowMs()),
+        )
+
+        val zipBytes = ByteArrayOutputStream().also { manager.exportZip(it) }.toByteArray()
+        db.resetSocialData(preserveProvidersAndKeys = true)
+        assertEquals(0, db.algorithmDao().getAllNotInterestedPosts().size)
+        assertEquals(0, db.algorithmDao().getAllTopicAffinities().size)
+
+        manager.importZip(ByteArrayInputStream(zipBytes), ImportMode.REPLACE_ALL)
+
+        val restoredMark = db.algorithmDao().getAllNotInterestedPosts().single()
+        assertEquals("post_ni", restoredMark.postId)
+        val restoredProfile = db.algorithmDao().getAllTopicAffinities().single()
+        assertEquals(1.4, restoredProfile.positiveScore, 0.001)
+        assertEquals(0.5, restoredProfile.negativeScore, 0.001)
+        assertTrue(restoredProfile.eventCountsJson.contains("NOT_INTERESTED"))
     }
 }

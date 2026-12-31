@@ -20,12 +20,31 @@ data class LlmRequest(
     val temperature: Double = 0.7,
     val expectJson: Boolean = false,
     val fastTask: Boolean = false,
+    /**
+     * The leading system message is a large, stable prefix reused across
+     * calls (settings assistant). Providers with explicit cache breakpoints
+     * (OpenAI GPT-5.6+, Anthropic, Claude via OpenRouter) mark the end of
+     * that prefix so only it is cache-written; implicit-cache providers
+     * (DeepSeek, Gemini, most OpenRouter upstreams) need no marker and just
+     * benefit from the stable-first message order. Never set this for
+     * one-off or per-persona prompts: a cache write that is never read back
+     * costs more than no cache.
+     */
+    val cacheStablePrefix: Boolean = false,
+    /**
+     * Reasoning effort hint for reasoning models ("low" keeps short tasks
+     * from spending the whole output budget on reasoning tokens, which count
+     * toward max_completion_tokens). Ignored by non-reasoning providers.
+     */
+    val reasoningEffort: String? = null,
 )
 
 data class LlmUsage(
     val promptTokens: Long = 0L,
     val completionTokens: Long = 0L,
     val exactCostUsd: Double? = null,
+    /** Prompt tokens served from the provider's prompt cache, when reported. */
+    val cachedPromptTokens: Long = 0L,
 ) {
     val totalTokens: Long get() = promptTokens + completionTokens
 }

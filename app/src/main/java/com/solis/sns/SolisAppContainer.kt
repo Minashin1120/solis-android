@@ -156,6 +156,7 @@ class SolisAppContainer(
         engagementDao = database.engagementDao(),
         mentionDao = database.mentionDao(),
         searchHistoryDao = database.searchHistoryDao(),
+        algorithmDao = database.algorithmDao(),
         preferences = preferences,
         feedRankingEngine = feedRankingEngine,
         postAnalysisService = postAnalysisService,

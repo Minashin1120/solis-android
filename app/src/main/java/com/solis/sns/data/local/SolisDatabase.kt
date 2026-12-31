@@ -33,6 +33,7 @@ import com.solis.sns.data.local.entity.McpIdempotencyKeyEntity
 import com.solis.sns.data.local.entity.MentionEntity
 import com.solis.sns.data.local.entity.ModelRoleAssignmentEntity
 import com.solis.sns.data.local.entity.NotificationEntity
+import com.solis.sns.data.local.entity.NotInterestedPostEntity
 import com.solis.sns.data.local.entity.PostAnalysisEntity
 import com.solis.sns.data.local.entity.PostEntity
 import com.solis.sns.data.local.entity.SearchHistoryEntity
@@ -65,6 +66,7 @@ import com.solis.sns.data.local.entity.UserTopicAffinityEntity
         ApiUsageLogEntity::class,
         MentionEntity::class,
         SettingsChatMessageEntity::class,
+        NotInterestedPostEntity::class,
     ],
     version = SolisDatabase.SCHEMA_VERSION,
     exportSchema = true,
@@ -98,6 +100,8 @@ abstract class SolisDatabase : RoomDatabase() {
             engagementDao().deleteLikesForAccount(accountId)
             engagementDao().deleteNotificationsByActor(accountId)
             engagementDao().deleteNotificationsByRecipient(accountId)
+            algorithmDao().deleteNotInterestedPostsByAuthor(accountId)
+            algorithmDao().deleteAuthorAffinity(accountId)
             mcpDao().deleteTokensForAccount(accountId)
             mcpDao().deleteAgentKeysForAccount(accountId)
             accountDao().deleteNonHumanAccount(accountId)
@@ -121,9 +125,11 @@ abstract class SolisDatabase : RoomDatabase() {
             algorithmDao().deleteAllInteractions()
             algorithmDao().deleteAllTopicAffinities()
             algorithmDao().deleteAllAuthorAffinities()
+            algorithmDao().deleteAllNotInterestedPosts()
             algorithmDao().deleteAllWeightVersions()
             searchHistoryDao().deleteAll()
             apiUsageDao().deleteAll()
+            settingsChatDao().deleteAll()
             if (preserveProvidersAndKeys) {
                 // Keep human owner account and LLM configs, remove AI residents
                 val all = accountDao().getAll()
@@ -141,20 +147,19 @@ abstract class SolisDatabase : RoomDatabase() {
                 mcpDao().deleteAllAgentKeys()
                 mcpDao().deleteAllAuditLogs()
                 mcpDao().deleteAllIdempotencyKeys()
-                settingsChatDao().deleteAll()
             }
         }
     }
 
     companion object {
-        const val SCHEMA_VERSION = 4
+        const val SCHEMA_VERSION = 5
         private const val DB_NAME = "solis.db"
 
         fun create(context: Context): SolisDatabase {
             // NOTE: fallbackToDestructiveMigration() is intentionally NOT used.
             // Future schema changes must provide explicit Migration(from, to) definitions.
             return Room.databaseBuilder(context.applicationContext, SolisDatabase::class.java, DB_NAME)
-                .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4)
+                .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5)
                 .addCallback(singleHumanOwnerTriggerCallback())
                 .build()
         }
@@ -247,6 +252,48 @@ abstract class SolisDatabase : RoomDatabase() {
                 db.execSQL(
                     "CREATE INDEX IF NOT EXISTS `index_settings_chat_messages_createdAt` " +
                         "ON `settings_chat_messages` (`createdAt`)",
+                )
+            }
+        }
+
+        /**
+         * v5: detailed interest profiles. Affinity rows gain separated
+         * positive/negative scores, per-event-type counts, and last-signal
+         * timestamps (backfilled from the legacy net score), and
+         * `not_interested_posts` stores explicit not-interested marks that
+         * suppress a post's exposure and diffusion.
+         */
+        val MIGRATION_4_5 = object : Migration(4, 5) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                for (table in listOf("user_topic_affinities", "user_author_affinities")) {
+                    db.execSQL("ALTER TABLE `$table` ADD COLUMN `positiveScore` REAL NOT NULL DEFAULT 0.0")
+                    db.execSQL("ALTER TABLE `$table` ADD COLUMN `negativeScore` REAL NOT NULL DEFAULT 0.0")
+                    db.execSQL("ALTER TABLE `$table` ADD COLUMN `eventCountsJson` TEXT NOT NULL DEFAULT '{}'")
+                    db.execSQL("ALTER TABLE `$table` ADD COLUMN `lastPositiveAt` INTEGER")
+                    db.execSQL("ALTER TABLE `$table` ADD COLUMN `lastNegativeAt` INTEGER")
+                    db.execSQL(
+                        "UPDATE `$table` SET " +
+                            "`positiveScore` = CASE WHEN `score` > 0 THEN `score` ELSE 0.0 END, " +
+                            "`negativeScore` = CASE WHEN `score` < 0 THEN -`score` ELSE 0.0 END",
+                    )
+                }
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `not_interested_posts` (
+                        `postId` TEXT NOT NULL,
+                        `authorId` TEXT NOT NULL,
+                        `createdAt` INTEGER NOT NULL,
+                        PRIMARY KEY(`postId`)
+                    )
+                    """.trimIndent(),
+                )
+                db.execSQL(
+                    "CREATE INDEX IF NOT EXISTS `index_not_interested_posts_authorId` " +
+                        "ON `not_interested_posts` (`authorId`)",
+                )
+                db.execSQL(
+                    "CREATE INDEX IF NOT EXISTS `index_not_interested_posts_createdAt` " +
+                        "ON `not_interested_posts` (`createdAt`)",
                 )
             }
         }

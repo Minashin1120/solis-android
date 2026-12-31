@@ -3,10 +3,12 @@ package com.solis.sns.domain.algorithm
 import com.solis.sns.core.time.Clock
 import com.solis.sns.data.local.dao.AlgorithmDao
 import com.solis.sns.data.local.dao.PostAnalysisDao
+import com.solis.sns.data.local.entity.NotInterestedPostEntity
 import com.solis.sns.data.local.entity.UserAuthorAffinityEntity
 import com.solis.sns.data.local.entity.UserInteractionEntity
 import com.solis.sns.data.local.entity.UserTopicAffinityEntity
 import com.solis.sns.data.local.prefs.SolisSettings
+import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
 import java.util.UUID
 
@@ -15,17 +17,42 @@ object InteractionEventType {
     const val REPLY = "REPLY"
     const val REPOST = "REPOST"
     const val BOOKMARK = "BOOKMARK"
+    const val FOLLOW = "FOLLOW"
     const val DETAIL_OPEN = "DETAIL_OPEN"
     const val DWELL = "DWELL"
     const val SKIP = "SKIP"
+    const val SEARCH = "SEARCH"
+    const val UNLIKE = "UNLIKE"
+    const val UNBOOKMARK = "UNBOOKMARK"
+    const val UNFOLLOW = "UNFOLLOW"
     const val NOT_INTERESTED = "NOT_INTERESTED"
     const val MUTE = "MUTE"
     const val BLOCK = "BLOCK"
 }
 
 /**
- * Captures human owner interaction signals and performs immediate EMA updates on
- * topic and author affinities while queueing events for periodic LLM weight optimization.
+ * Snapshot of the affinity rows one recorded interaction touched, taken
+ * before the update. Lets a not-interested tap be undone exactly (rows
+ * restored, interaction log entry and suppression row removed) instead of
+ * approximating with an opposite signal.
+ */
+data class InteractionSnapshot(
+    val interactionId: String,
+    val postId: String,
+    val authorId: String,
+    val appliedAtMs: Long,
+    val previousAuthorAffinity: UserAuthorAffinityEntity?,
+    val previousTopicAffinities: Map<String, UserTopicAffinityEntity?>,
+)
+
+/**
+ * Captures human owner interaction signals and immediately updates the
+ * detailed interest profile (free topics, fixed categories, category x topic
+ * composites, and authors; positive/negative evidence separated, per-event
+ * counts kept) while queueing events for periodic LLM weight optimization.
+ *
+ * A NOT_INTERESTED signal additionally writes a [NotInterestedPostEntity]
+ * suppression row that ranking and AI-resident diffusion consult.
  */
 class InteractionTracker(
     private val algorithmDao: AlgorithmDao,
@@ -39,17 +66,21 @@ class InteractionTracker(
         eventType: String,
         settings: SolisSettings,
         dwellTimeMs: Long = 0L,
-    ) {
+    ): InteractionSnapshot? {
         if (eventType == InteractionEventType.DWELL && !settings.dwellTimeLearningEnabled) {
-            return
+            return null
         }
-        val reward = computeReward(eventType, dwellTimeMs)
+        val reward = InterestSignals.reward(eventType, dwellTimeMs)
+        // Neutral glances (1.5s..5s dwell) carry no evidence; recording them
+        // would only inflate the self-improvement signal count.
+        if (reward == 0.0) return null
         val activeVersion = algorithmDao.getActiveWeightVersion()?.version ?: 1
         val now = clock.nowMs()
+        val interactionId = UUID.randomUUID().toString()
 
         algorithmDao.insertInteraction(
             UserInteractionEntity(
-                id = UUID.randomUUID().toString(),
+                id = interactionId,
                 postId = postId,
                 authorId = authorId,
                 eventType = eventType,
@@ -61,77 +92,219 @@ class InteractionTracker(
             ),
         )
 
-        // Immediate EMA affinity update for author
-        val curAuthor = algorithmDao.getAuthorAffinity(authorId)
-        val newAuthorScore = emaUpdate(curAuthor?.score ?: 0.0, reward)
-        algorithmDao.upsertAuthorAffinity(
-            UserAuthorAffinityEntity(
-                authorId = authorId,
-                score = newAuthorScore.coerceIn(-2.0, 2.0),
-                interactionCount = (curAuthor?.interactionCount ?: 0) + 1,
-                updatedAt = now,
-            ),
-        )
-
-        // Immediate EMA affinity update for post topics
-        val analysis = postAnalysisDao.getByPostId(postId)
-        val topics = analysis?.topicsJson?.let {
-            runCatching { json.decodeFromString<List<String>>(it) }.getOrDefault(emptyList())
-        }.orEmpty()
-        val categories = topics.mapNotNull { PostCategories.categoryOfTag(it) }
-            .ifEmpty { PostCategories.classify(topics, "") }
-        val affinityKeys = topics.filter { PostCategories.categoryOfTag(it) == null } +
-            categories.map { PostCategories.tag(it) }
-        for (topic in affinityKeys) {
-            val norm = topic.trim().lowercase()
-            if (norm.isEmpty()) continue
-            val cur = algorithmDao.getTopicAffinity(norm)
-            val updated = emaUpdate(cur?.score ?: 0.0, reward)
-            algorithmDao.upsertTopicAffinity(
-                UserTopicAffinityEntity(
-                    topic = norm,
-                    score = updated.coerceIn(-2.0, 2.0),
-                    interactionCount = (cur?.interactionCount ?: 0) + 1,
-                    updatedAt = now,
-                ),
+        if (eventType == InteractionEventType.NOT_INTERESTED && postId.isNotBlank()) {
+            algorithmDao.upsertNotInterestedPost(
+                NotInterestedPostEntity(postId = postId, authorId = authorId, createdAt = now),
             )
+        }
+
+        // Author profile. A single not-interested tap says more about this
+        // post/topic than about the author as a whole, so the author learns
+        // at reduced strength from it; mute/block/follow are author verdicts.
+        var previousAuthor: UserAuthorAffinityEntity? = null
+        if (authorId.isNotBlank()) {
+            previousAuthor = algorithmDao.getAuthorAffinity(authorId)
+            val authorStrength = when (eventType) {
+                InteractionEventType.NOT_INTERESTED -> 0.55
+                InteractionEventType.DWELL -> 0.5
+                else -> 1.0
+            }
+            val updated = PersonalizationProfile.applySignal(
+                profile = previousAuthor?.toProfile() ?: AffinityProfile(),
+                eventType = eventType,
+                reward = reward,
+                nowMs = now,
+                strength = authorStrength,
+            )
+            algorithmDao.upsertAuthorAffinity(updated.toAuthorEntity(authorId))
+        }
+
+        // Topic / category / composite profiles from the post analysis.
+        val previousTopics = mutableMapOf<String, UserTopicAffinityEntity?>()
+        if (postId.isNotBlank()) {
+            val analysis = postAnalysisDao.getByPostId(postId)
+            val topics = analysis?.topicsJson?.let {
+                runCatching { json.decodeFromString<List<String>>(it) }.getOrDefault(emptyList())
+            }.orEmpty()
+            val categories = topics.mapNotNull { PostCategories.categoryOfTag(it) }
+                .ifEmpty { PostCategories.classify(topics, "") }
+            val dwellScale = if (eventType == InteractionEventType.DWELL) 0.6 else 1.0
+            for (weighted in PersonalizationProfile.affinityKeysFor(topics, categories)) {
+                val previous = algorithmDao.getTopicAffinity(weighted.key)
+                previousTopics[weighted.key] = previous
+                val updated = PersonalizationProfile.applySignal(
+                    profile = previous?.toProfile() ?: AffinityProfile(),
+                    eventType = eventType,
+                    reward = reward,
+                    nowMs = now,
+                    strength = weighted.strength * dwellScale,
+                )
+                algorithmDao.upsertTopicAffinity(updated.toTopicEntity(weighted.key))
+            }
+        }
+
+        return InteractionSnapshot(
+            interactionId = interactionId,
+            postId = postId,
+            authorId = authorId,
+            appliedAtMs = now,
+            previousAuthorAffinity = previousAuthor,
+            previousTopicAffinities = previousTopics,
+        )
+    }
+
+    /**
+     * Undoes a not-interested recording: removes the suppression row and the
+     * interaction log entry, and restores each affinity row to its snapshot.
+     * Rows that were touched again after the snapshot (newer updatedAt) are
+     * left alone so undo never clobbers fresher learning.
+     */
+    suspend fun undoNotInterested(snapshot: InteractionSnapshot) {
+        if (snapshot.postId.isNotBlank()) {
+            algorithmDao.deleteNotInterestedPost(snapshot.postId)
+        }
+        algorithmDao.deleteInteraction(snapshot.interactionId)
+        if (snapshot.authorId.isNotBlank()) {
+            val current = algorithmDao.getAuthorAffinity(snapshot.authorId)
+            if (current != null && current.updatedAt == snapshot.appliedAtMs) {
+                val previous = snapshot.previousAuthorAffinity
+                if (previous == null) {
+                    algorithmDao.deleteAuthorAffinity(snapshot.authorId)
+                } else {
+                    algorithmDao.upsertAuthorAffinity(previous)
+                }
+            }
+        }
+        for ((key, previous) in snapshot.previousTopicAffinities) {
+            val current = algorithmDao.getTopicAffinity(key) ?: continue
+            if (current.updatedAt != snapshot.appliedAtMs) continue
+            if (previous == null) {
+                algorithmDao.deleteTopicAffinity(key)
+            } else {
+                algorithmDao.upsertTopicAffinity(previous)
+            }
         }
     }
 
     suspend fun boostSearchTopicSoftly(keyword: String) {
         val norm = keyword.trim().lowercase()
         if (norm.isEmpty()) return
-        val cur = algorithmDao.getTopicAffinity(norm)
-        val updated = emaUpdate(cur?.score ?: 0.0, 0.35)
-        algorithmDao.upsertTopicAffinity(
-            UserTopicAffinityEntity(
-                topic = norm,
-                score = updated.coerceIn(-2.0, 2.0),
-                interactionCount = (cur?.interactionCount ?: 0) + 1,
-                updatedAt = clock.nowMs(),
-            ),
+        val now = clock.nowMs()
+        val previous = algorithmDao.getTopicAffinity(norm)
+        val updated = PersonalizationProfile.applySignal(
+            profile = previous?.toProfile() ?: AffinityProfile(),
+            eventType = InteractionEventType.SEARCH,
+            reward = InterestSignals.reward(InteractionEventType.SEARCH),
+            nowMs = now,
+            strength = 1.0,
         )
+        algorithmDao.upsertTopicAffinity(updated.toTopicEntity(norm))
     }
 
-    private fun computeReward(eventType: String, dwellTimeMs: Long): Double = when (eventType) {
-        InteractionEventType.LIKE -> 1.0
-        InteractionEventType.REPLY -> 1.5
-        InteractionEventType.REPOST -> 1.4
-        InteractionEventType.BOOKMARK -> 1.3
-        InteractionEventType.DETAIL_OPEN -> 0.45
-        InteractionEventType.DWELL -> when {
-            dwellTimeMs >= 15_000L -> 0.75
-            dwellTimeMs >= 5_000L -> 0.35
-            dwellTimeMs >= 1_500L -> 0.0
-            else -> -0.25 // glanced and scrolled past: weak negative signal
-        }
-        InteractionEventType.SKIP -> -0.15
-        InteractionEventType.NOT_INTERESTED -> -1.2
-        InteractionEventType.MUTE -> -1.6
-        InteractionEventType.BLOCK -> -2.0
-        else -> 0.0
-    }
+    private fun UserTopicAffinityEntity.toProfile(): AffinityProfile = AffinityProfile(
+        // Rows written before separated scores existed (or imported from an
+        // old backup) only have the net score; split it back out.
+        positiveScore = if (positiveScore == 0.0 && negativeScore == 0.0) {
+            score.coerceAtLeast(0.0)
+        } else {
+            positiveScore
+        },
+        negativeScore = if (positiveScore == 0.0 && negativeScore == 0.0) {
+            (-score).coerceAtLeast(0.0)
+        } else {
+            negativeScore
+        },
+        interactionCount = interactionCount,
+        eventCounts = decodeEventCounts(eventCountsJson),
+        lastPositiveAt = lastPositiveAt,
+        lastNegativeAt = lastNegativeAt,
+        updatedAt = updatedAt,
+    )
 
-    private fun emaUpdate(current: Double, signal: Double, alpha: Double = 0.25): Double =
-        (1.0 - alpha) * current + alpha * signal
+    private fun UserAuthorAffinityEntity.toProfile(): AffinityProfile = AffinityProfile(
+        positiveScore = if (positiveScore == 0.0 && negativeScore == 0.0) {
+            score.coerceAtLeast(0.0)
+        } else {
+            positiveScore
+        },
+        negativeScore = if (positiveScore == 0.0 && negativeScore == 0.0) {
+            (-score).coerceAtLeast(0.0)
+        } else {
+            negativeScore
+        },
+        interactionCount = interactionCount,
+        eventCounts = decodeEventCounts(eventCountsJson),
+        lastPositiveAt = lastPositiveAt,
+        lastNegativeAt = lastNegativeAt,
+        updatedAt = updatedAt,
+    )
+
+    private fun AffinityProfile.toTopicEntity(topic: String): UserTopicAffinityEntity =
+        UserTopicAffinityEntity(
+            topic = topic,
+            score = netScore,
+            interactionCount = interactionCount,
+            updatedAt = updatedAt,
+            positiveScore = positiveScore,
+            negativeScore = negativeScore,
+            eventCountsJson = json.encodeToString(eventCounts),
+            lastPositiveAt = lastPositiveAt,
+            lastNegativeAt = lastNegativeAt,
+        )
+
+    private fun AffinityProfile.toAuthorEntity(authorId: String): UserAuthorAffinityEntity =
+        UserAuthorAffinityEntity(
+            authorId = authorId,
+            score = netScore,
+            interactionCount = interactionCount,
+            updatedAt = updatedAt,
+            positiveScore = positiveScore,
+            negativeScore = negativeScore,
+            eventCountsJson = json.encodeToString(eventCounts),
+            lastPositiveAt = lastPositiveAt,
+            lastNegativeAt = lastNegativeAt,
+        )
+
+    private fun decodeEventCounts(raw: String): Map<String, Int> =
+        runCatching { json.decodeFromString<Map<String, Int>>(raw) }.getOrDefault(emptyMap())
 }
+
+/** Effective (decayed, confidence-shrunk) ranking score for a stored topic profile. */
+fun UserTopicAffinityEntity.effectiveScore(nowMs: Long): Double =
+    PersonalizationProfile.effectiveScore(
+        AffinityProfile(
+            positiveScore = if (positiveScore == 0.0 && negativeScore == 0.0) {
+                score.coerceAtLeast(0.0)
+            } else {
+                positiveScore
+            },
+            negativeScore = if (positiveScore == 0.0 && negativeScore == 0.0) {
+                (-score).coerceAtLeast(0.0)
+            } else {
+                negativeScore
+            },
+            interactionCount = interactionCount,
+            updatedAt = updatedAt,
+        ),
+        nowMs,
+    )
+
+/** Effective (decayed, confidence-shrunk) ranking score for a stored author profile. */
+fun UserAuthorAffinityEntity.effectiveScore(nowMs: Long): Double =
+    PersonalizationProfile.effectiveScore(
+        AffinityProfile(
+            positiveScore = if (positiveScore == 0.0 && negativeScore == 0.0) {
+                score.coerceAtLeast(0.0)
+            } else {
+                positiveScore
+            },
+            negativeScore = if (positiveScore == 0.0 && negativeScore == 0.0) {
+                (-score).coerceAtLeast(0.0)
+            } else {
+                negativeScore
+            },
+            interactionCount = interactionCount,
+            updatedAt = updatedAt,
+        ),
+        nowMs,
+    )

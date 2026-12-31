@@ -1,5 +1,6 @@
 package com.solis.sns.data.local.entity
 
+import androidx.room.ColumnInfo
 import androidx.room.Entity
 import androidx.room.Index
 import androidx.room.PrimaryKey
@@ -124,6 +125,19 @@ data class UserInteractionEntity(
     val createdAt: Long,
 )
 
+/**
+ * Learned interest profile for one affinity key. The key is a free-text topic,
+ * a fixed category (`cat:<category>`), or a category x topic composite
+ * (`cat:<category>|topic:<topic>`) so learning can be both broad and specific.
+ *
+ * Positive and negative evidence are stored separately ([positiveScore] /
+ * [negativeScore], both magnitudes in `0.0..2.0`) instead of being cancelled
+ * into a single number: a topic the owner both loves and sometimes rejects
+ * keeps both facts. [score] is the derived net value kept for display and
+ * backward compatibility; ranking recomputes the effective score with time
+ * decay from the separated fields. [eventCountsJson] records how many signals
+ * of each interaction type (LIKE, REPLY, NOT_INTERESTED, ...) built the row.
+ */
 @Serializable
 @Entity(tableName = "user_topic_affinities")
 data class UserTopicAffinityEntity(
@@ -131,8 +145,14 @@ data class UserTopicAffinityEntity(
     val score: Double = 0.0,
     val interactionCount: Int = 0,
     val updatedAt: Long,
+    @ColumnInfo(defaultValue = "0.0") val positiveScore: Double = 0.0,
+    @ColumnInfo(defaultValue = "0.0") val negativeScore: Double = 0.0,
+    @ColumnInfo(defaultValue = "'{}'") val eventCountsJson: String = "{}",
+    val lastPositiveAt: Long? = null,
+    val lastNegativeAt: Long? = null,
 )
 
+/** Author-level counterpart of [UserTopicAffinityEntity]; same separated profile. */
 @Serializable
 @Entity(tableName = "user_author_affinities")
 data class UserAuthorAffinityEntity(
@@ -140,6 +160,34 @@ data class UserAuthorAffinityEntity(
     val score: Double = 0.0,
     val interactionCount: Int = 0,
     val updatedAt: Long,
+    @ColumnInfo(defaultValue = "0.0") val positiveScore: Double = 0.0,
+    @ColumnInfo(defaultValue = "0.0") val negativeScore: Double = 0.0,
+    @ColumnInfo(defaultValue = "'{}'") val eventCountsJson: String = "{}",
+    val lastPositiveAt: Long? = null,
+    val lastNegativeAt: Long? = null,
+)
+
+/**
+ * A post the owner explicitly marked "not interested" from the For You feed.
+ * The row drives a strong but decaying exposure penalty in the owner's
+ * ranking and lowers the post's priority as an AI-resident reaction/repost
+ * target (reduced diffusion). It is not a hard exclusion: the penalty decays
+ * toward a small floor, so exploration can still surface the post rarely.
+ * Undoing from the snackbar deletes the row and restores the affinity
+ * snapshot taken when it was recorded.
+ */
+@Serializable
+@Entity(
+    tableName = "not_interested_posts",
+    indices = [
+        Index(value = ["authorId"]),
+        Index(value = ["createdAt"]),
+    ],
+)
+data class NotInterestedPostEntity(
+    @PrimaryKey val postId: String,
+    val authorId: String,
+    val createdAt: Long,
 )
 
 @Serializable

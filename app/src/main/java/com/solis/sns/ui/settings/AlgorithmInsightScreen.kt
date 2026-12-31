@@ -31,6 +31,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
+import com.solis.sns.domain.algorithm.PersonalizationProfile
 import com.solis.sns.domain.algorithm.RankingWeights
 import com.solis.sns.ui.SolisViewModel
 import kotlinx.serialization.json.Json
@@ -45,6 +46,7 @@ fun AlgorithmInsightScreen(
 ) {
     val versions by viewModel.weightVersions.collectAsState()
     val topics by viewModel.topicAffinities.collectAsState()
+    val notInterested by viewModel.notInterestedPosts.collectAsState()
     val usageLogs by viewModel.apiUsageLogs.collectAsState()
 
     val activeVersion = remember(versions) { versions.firstOrNull { it.isActive } }
@@ -104,13 +106,27 @@ fun AlgorithmInsightScreen(
             }
 
             if (topics.isNotEmpty()) {
-                Text("学習済みトピック親和性 (Top 10)", style = MaterialTheme.typography.titleSmall)
-                topics.take(10).forEach { t ->
-                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                        Text("#${t.topic}", style = MaterialTheme.typography.bodyMedium)
-                        Text("${"%.2f".format(t.score)} (${t.interactionCount}回)", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                Text("学習済み興味プロファイル (Top 15)", style = MaterialTheme.typography.titleSmall)
+                Text(
+                    "正の証拠と負の証拠は分けて記録されます。「カテゴリ × トピック」は複合キーです。興味なし記録: ${notInterested.size}件",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                topics.sortedByDescending { it.positiveScore + it.negativeScore }
+                    .take(15).forEach { t ->
+                        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                            Text(
+                                PersonalizationProfile.displayLabel(t.topic),
+                                style = MaterialTheme.typography.bodyMedium,
+                                modifier = Modifier.weight(1f),
+                            )
+                            Text(
+                                "+${"%.2f".format(t.positiveScore)} / -${"%.2f".format(t.negativeScore)} (${t.interactionCount}回)",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
                     }
-                }
                 HorizontalDivider()
             }
 

@@ -50,34 +50,84 @@ class OpenAiCompatibleProvider(
             throw LlmCallException.ProviderError(validation.errorMessage ?: "不正なエンドポイントURL")
         }
 
-        val maxAttempts = if (provider.providerType == ProviderType.DEEPSEEK && request.expectJson) 2 else 1
-        var lastResponse: LlmResponse? = null
-        for (attempt in 1..maxAttempts) {
-            val response = executeOnce(provider, apiKey, model, request)
-            // DeepSeek JSON mode can occasionally return blank U+0020 whitespace; retry once cleanly
-            if (response.text.isNotBlank() || attempt == maxAttempts) {
+        var variant = OpenAiRequestCompat.initialVariant(
+            providerType = provider.providerType,
+            modelId = model.modelId,
+            expectJson = request.expectJson,
+            cacheStablePrefix = request.cacheStablePrefix,
+        )
+        val maxBlankRetries = if (provider.providerType == ProviderType.DEEPSEEK && request.expectJson) 1 else 0
+        var blankRetries = 0
+        var compatRetries = 0
+        while (true) {
+            try {
+                val response = executeOnce(provider, apiKey, model, request, variant)
+                // DeepSeek JSON mode can occasionally return blank U+0020 whitespace; retry once cleanly
+                if (response.text.isBlank() && blankRetries < maxBlankRetries) {
+                    blankRetries++
+                    continue
+                }
                 return@withContext response
+            } catch (e: UnsupportedParameterException) {
+                // HTTP 400 naming an unsupported parameter: adjust the request
+                // shape (token parameter, temperature, ...) and retry instead
+                // of failing. A rejected request generates nothing, so the
+                // retry is the first billable attempt.
+                val adjusted = OpenAiRequestCompat.adjustmentForError(e.errorBody, variant)
+                if (adjusted == null || compatRetries >= MAX_COMPAT_RETRIES) {
+                    throw LlmCallException.ProviderError(
+                        "${provider.displayName} HTTP 400: ${e.errorBody}",
+                        400,
+                    )
+                }
+                variant = adjusted
+                compatRetries++
             }
-            lastResponse = response
         }
-        lastResponse ?: throw LlmCallException.ProviderError("空のレスポンスが返却されました")
     }
+
+    private class UnsupportedParameterException(val errorBody: String) : Exception()
 
     private fun executeOnce(
         provider: LlmProviderEntity,
         apiKey: String,
         model: LlmModelConfigEntity,
         request: LlmRequest,
+        variant: OpenAiRequestCompat.Variant,
     ): LlmResponse {
         val base = provider.baseUrl.trimEnd('/')
         val url = if (base.endsWith("/chat/completions")) base else "$base/chat/completions"
 
         val bodyJson = buildJsonObject {
             put("model", model.modelId)
-            put("max_tokens", request.maxTokens)
-            put("temperature", request.temperature)
-            if (request.expectJson) {
+            // OpenAI reasoning models reject max_tokens; see OpenAiRequestCompat.
+            put(variant.tokenParam, request.maxTokens)
+            if (variant.includeTemperature) {
+                put("temperature", request.temperature)
+            }
+            if (variant.includeResponseFormat) {
                 put("response_format", buildJsonObject { put("type", "json_object") })
+            }
+            // Reasoning models spend output budget on reasoning tokens; keep
+            // short/fast tasks at low effort so visible output still fits.
+            val effort = request.reasoningEffort
+                ?: if (request.fastTask && model.disableThinkingForFastTasks) "low" else null
+            if (effort != null && variant.includeReasoningEffort &&
+                OpenAiRequestCompat.isReasoningModel(model.modelId)
+            ) {
+                put("reasoning_effort", effort)
+            }
+            if (variant.includePromptCacheBreakpoint) {
+                // Explicit-only caching: only the stable system prefix (marked
+                // with a breakpoint below) is cache-written; the dynamic tail
+                // does not incur a cache-write charge.
+                put(
+                    "prompt_cache_options",
+                    buildJsonObject {
+                        put("mode", "explicit")
+                        put("ttl", "30m")
+                    },
+                )
             }
             // DeepSeek & Z.AI GLM support `thinking: { "type": "disabled" }` for fast short-form/JSON tasks
             if (request.fastTask && model.disableThinkingForFastTasks &&
@@ -88,11 +138,52 @@ class OpenAiCompatibleProvider(
             put(
                 "messages",
                 buildJsonArray {
-                    request.messages.forEach { msg ->
+                    request.messages.forEachIndexed { index, msg ->
                         add(
                             buildJsonObject {
                                 put("role", msg.role)
-                                if (msg.images.isEmpty()) {
+                                val isStableSystemPrefix = index == 0 && msg.role == "system" &&
+                                    request.cacheStablePrefix && msg.images.isEmpty()
+                                if (isStableSystemPrefix && variant.includePromptCacheBreakpoint) {
+                                    // OpenAI GPT-5.6+: explicit breakpoint at the
+                                    // end of the stable prefix.
+                                    put(
+                                        "content",
+                                        buildJsonArray {
+                                            add(
+                                                buildJsonObject {
+                                                    put("type", "text")
+                                                    put("text", msg.text)
+                                                    put(
+                                                        "prompt_cache_breakpoint",
+                                                        buildJsonObject { put("mode", "explicit") },
+                                                    )
+                                                },
+                                            )
+                                        },
+                                    )
+                                } else if (isStableSystemPrefix &&
+                                    provider.providerType == ProviderType.OPENROUTER &&
+                                    OpenAiRequestCompat.isClaudeModel(model.modelId)
+                                ) {
+                                    // Claude via OpenRouter caches only with
+                                    // explicit cache_control breakpoints.
+                                    put(
+                                        "content",
+                                        buildJsonArray {
+                                            add(
+                                                buildJsonObject {
+                                                    put("type", "text")
+                                                    put("text", msg.text)
+                                                    put(
+                                                        "cache_control",
+                                                        buildJsonObject { put("type", "ephemeral") },
+                                                    )
+                                                },
+                                            )
+                                        },
+                                    )
+                                } else if (msg.images.isEmpty()) {
                                     put("content", msg.text)
                                 } else {
                                     put(
@@ -151,6 +242,11 @@ class OpenAiCompatibleProvider(
                 if (lower.contains("content_policy") || lower.contains("safety") || lower.contains("moderation") || lower.contains("inappropriate")) {
                     throw LlmCallException.SafetyRefusal("${provider.displayName} 安全/ポリシー拒否 (${resp.code}): $raw", resp.code)
                 }
+                if (resp.code == 400 &&
+                    OpenAiRequestCompat.adjustmentForError(raw, variant) != null
+                ) {
+                    throw UnsupportedParameterException(raw)
+                }
                 throw LlmCallException.ProviderError("${provider.displayName} HTTP ${resp.code}: $raw", resp.code)
             }
 
@@ -172,17 +268,28 @@ class OpenAiCompatibleProvider(
             val usageObj = root["usage"] as? JsonObject
             val promptTokens = usageObj?.get("prompt_tokens")?.jsonPrimitive?.longOrNull ?: 0L
             val completionTokens = usageObj?.get("completion_tokens")?.jsonPrimitive?.longOrNull ?: 0L
+            // OpenAI/OpenRouter report cache reads under prompt_tokens_details;
+            // DeepSeek reports prompt_cache_hit_tokens.
+            val cachedTokens = (usageObj?.get("prompt_tokens_details") as? JsonObject)
+                ?.get("cached_tokens")?.jsonPrimitive?.longOrNull
+                ?: usageObj?.get("prompt_cache_hit_tokens")?.jsonPrimitive?.longOrNull
+                ?: 0L
 
             return LlmResponse(
                 text = content,
                 modelId = root["model"]?.jsonPrimitive?.contentOrNull ?: model.modelId,
-                usage = LlmUsage(promptTokens = promptTokens, completionTokens = completionTokens),
+                usage = LlmUsage(
+                    promptTokens = promptTokens,
+                    completionTokens = completionTokens,
+                    cachedPromptTokens = cachedTokens,
+                ),
                 finishReason = finishReason,
             )
         }
     }
 
     companion object {
+        private const val MAX_COMPAT_RETRIES = 3
         private val JSON_MEDIA_TYPE = "application/json; charset=utf-8".toMediaType()
     }
 }

@@ -13,6 +13,7 @@ import com.solis.sns.data.local.entity.LikeEntity
 import com.solis.sns.data.local.entity.MentionEntity
 import com.solis.sns.data.local.entity.ModelRoleAssignmentEntity
 import com.solis.sns.data.local.entity.NotificationEntity
+import com.solis.sns.data.local.entity.NotInterestedPostEntity
 import com.solis.sns.data.local.entity.PostAnalysisEntity
 import com.solis.sns.data.local.entity.PostEntity
 import com.solis.sns.data.local.entity.SearchHistoryEntity
@@ -61,6 +62,8 @@ data class SolisExportPayload(
     val bookmarks: List<BookmarkEntity>,
     val notifications: List<NotificationEntity>,
     val mentions: List<MentionEntity> = emptyList(),
+    /** Explicit not-interested marks; absent in older backups. */
+    val notInterestedPosts: List<NotInterestedPostEntity> = emptyList(),
     val settingsChatMessages: List<SettingsChatMessageEntity> = emptyList(),
     val searchHistory: List<SearchHistoryEntity>,
     val roleAssignments: List<ModelRoleAssignmentEntity>,
@@ -116,6 +119,7 @@ class DataExportManager(
             bookmarks = db.engagementDao().getAllBookmarks(),
             notifications = db.engagementDao().getAllNotifications(),
             mentions = db.mentionDao().getAll(),
+            notInterestedPosts = db.algorithmDao().getAllNotInterestedPosts(),
             settingsChatMessages = db.settingsChatDao().getAll(),
             searchHistory = db.searchHistoryDao().getAll(),
             roleAssignments = db.llmConfigDao().getAllRoleAssignments(),
@@ -246,6 +250,7 @@ class DataExportManager(
                     db.algorithmDao().deleteAllTopicAffinities()
                     db.algorithmDao().deleteAllAuthorAffinities()
                     db.algorithmDao().deleteAllWeightVersions()
+                    db.algorithmDao().deleteAllNotInterestedPosts()
                     db.searchHistoryDao().deleteAll()
                     db.apiUsageDao().deleteAll()
                     db.accountDao().deleteAll()
@@ -283,6 +288,7 @@ class DataExportManager(
                     db.engagementDao().insertBookmarks(payload.bookmarks)
                     db.engagementDao().insertNotifications(payload.notifications)
                     db.mentionDao().insertAllIgnore(payload.mentions)
+                    db.algorithmDao().insertNotInterestedPosts(payload.notInterestedPosts)
                     db.settingsChatDao().insertAll(payload.settingsChatMessages)
                     db.searchHistoryDao().insertAllIgnore(payload.searchHistory)
                     db.apiUsageDao().insertAllIgnore(payload.apiUsageLogs)
@@ -357,6 +363,11 @@ class DataExportManager(
                     db.mentionDao().insertAllIgnore(
                         payload.mentions.map { m ->
                             m.copy(mentionedAccountId = authorIdRemap[m.mentionedAccountId] ?: m.mentionedAccountId)
+                        },
+                    )
+                    db.algorithmDao().insertNotInterestedPosts(
+                        payload.notInterestedPosts.map { n ->
+                            n.copy(authorId = authorIdRemap[n.authorId] ?: n.authorId)
                         },
                     )
                     db.settingsChatDao().insertAll(payload.settingsChatMessages)

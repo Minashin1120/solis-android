@@ -36,7 +36,9 @@ private data class AiPostWithOptionalImageJson(
 
 /**
  * Generates original AI posts and replies with structured context assembly:
- * - Own persona + last 5 own posts (consistency & deduplication)
+ * - Own persona + last own posts (consistency & deduplication). Reposts the
+ *   resident made are passed separately, labelled with the original author,
+ *   never as the resident's own words (see [GenerationContext]).
  * - Up to 8 surrounding timeline posts (browsed via FeedRankingEngine) + top 5 trends + optional 0-1 deferred search keyword
  * - For replies: parent thread (up to 4 posts) + target images (up to settings.maxVisionImagesPerPost) + relationship context
  * Strict pre-publish pipeline:
@@ -64,7 +66,26 @@ class AiContentGenerator(
         deferredSearchKeyword: String?,
         settings: SolisSettings,
     ): PostEntity? {
-        val ownRecent = postDao.getByAuthor(author.id, limit = 5)
+        // Fetch extra rows so reposts do not crowd out the resident's own
+        // posts; the two are separated before entering the prompt.
+        val ownRecent = postDao.getByAuthor(author.id, limit = 12)
+        val repostAuthorLabels = originalAuthorLabels(ownRecent)
+        val surroundingAuthorLabels = surroundingPosts.associate { post ->
+            post.id to accountDao.getById(post.authorId)?.displayName
+        }
+        // Topics already repeated across the immediate context are avoided
+        // in new original posts so one subject cannot echo forever.
+        val contextSamples = (ownRecent + surroundingPosts.take(8)).mapNotNull { post ->
+            postAnalysisDao.getByPostId(post.id)?.let { analysis ->
+                TopicDiversity.TopicSample(
+                    topics = runCatching {
+                        json.decodeFromString<List<String>>(analysis.topicsJson)
+                    }.getOrDefault(emptyList()),
+                    createdAtMs = post.createdAt,
+                )
+            }
+        }
+        val avoidTopics = TopicDiversity.saturatedTopics(contextSamples)
         val wantsImage = settings.aiImagePostEnabled &&
             random.nextInt(100) < settings.aiImagePostProbabilityPercent
 
@@ -88,16 +109,25 @@ class AiContentGenerator(
         }
 
         val userPrompt = buildString {
-            if (ownRecent.isNotEmpty()) {
-                appendLine("あなたの直近の投稿（内容が重複しないようにしてください）:")
-                ownRecent.forEach { appendLine("- ${it.content.take(100)}") }
-            }
+            val history = GenerationContext.ownHistoryBlock(
+                recentByAccount = ownRecent,
+                ownLimit = 5,
+                repostLimit = 3,
+                contentLimit = 100,
+                originalAuthorLabel = { repostAuthorLabels[it.id] },
+            )
+            if (history.isNotEmpty()) appendLine(history)
             if (surroundingPosts.isNotEmpty()) {
-                appendLine("\nタイムラインの最近の雰囲気（最大8件）:")
-                surroundingPosts.take(8).forEach { appendLine("- ${it.content.take(90)}") }
+                appendLine("\nタイムラインの最近の雰囲気（最大8件。すべて他人の投稿です）:")
+                surroundingPosts.take(8).forEach { post ->
+                    appendLine(GenerationContext.timelineLine(post, surroundingAuthorLabels[post.id], 90))
+                }
             }
             if (topTrends.isNotEmpty()) {
-                appendLine("\n現在のトレンド: ${topTrends.take(5).joinToString(", ")}")
+                appendLine("\n現在のトレンド（参考。無理に触れる必要はありません）: ${topTrends.take(5).joinToString(", ")}")
+            }
+            if (avoidTopics.isNotEmpty()) {
+                appendLine("\n直近で繰り返されている話題（今回は避けて、別の話題にしてください）: ${avoidTopics.joinToString(", ")}")
             }
             if (!deferredSearchKeyword.isNullOrBlank()) {
                 appendLine("\n最近ちょっと気になっているキーワード（無理のない範囲で触れてもよい）: $deferredSearchKeyword")
@@ -115,6 +145,7 @@ class AiContentGenerator(
             settings = settings,
             recentTexts = ownRecent.map { it.content } + surroundingPosts.take(8).map { it.content },
             allowHashtag = stylePlan.allowHashtag,
+            avoidTopics = avoidTopics,
         ) ?: return null
 
         var imageUri: String? = null
@@ -165,7 +196,8 @@ class AiContentGenerator(
 
         // Build parent thread context (up to 4 posts)
         val threadPosts = collectParentChain(targetPost, maxDepth = 4)
-        val ownRecent = postDao.getByAuthor(author.id, limit = 5)
+        val ownRecent = postDao.getByAuthor(author.id, limit = 12)
+        val repostAuthorLabels = originalAuthorLabels(ownRecent)
         val isFollowingTarget = engagementDao.isFollowing(author.id, targetAuthor.id)
         val isFollowedByTarget = engagementDao.isFollowing(targetAuthor.id, author.id)
         val relationLabel = when {
@@ -205,14 +237,18 @@ class AiContentGenerator(
             if ((!targetAuthor.isHumanOwner || settings.aiReadsHumanBio) && targetAuthor.bio.isNotBlank()) {
                 appendLine("相手の自己紹介: ${targetAuthor.bio.take(120)}")
             }
-            if (ownRecent.isNotEmpty()) {
-                appendLine("あなたの直近投稿:")
-                ownRecent.take(3).forEach { appendLine("- ${it.content.take(80)}") }
-            }
+            val history = GenerationContext.ownHistoryBlock(
+                recentByAccount = ownRecent,
+                ownLimit = 3,
+                repostLimit = 2,
+                contentLimit = 80,
+                originalAuthorLabel = { repostAuthorLabels[it.id] },
+            )
+            if (history.isNotEmpty()) appendLine(history)
             appendLine("\nスレッド文脈:")
             threadPosts.forEach { p ->
                 val a = accountDao.getById(p.authorId)
-                appendLine("- ${a?.displayName ?: "ユーザー"}: ${p.content}")
+                appendLine(GenerationContext.timelineLine(p, a?.displayName, Int.MAX_VALUE))
             }
             if (targetImages.isEmpty() && !targetAnalysis?.imageCaption.isNullOrBlank()) {
                 appendLine("対象投稿の添付画像説明: ${targetAnalysis?.imageCaption}")
@@ -267,6 +303,7 @@ class AiContentGenerator(
         recentTexts: List<String> = emptyList(),
         parentText: String? = null,
         allowHashtag: Boolean = false,
+        avoidTopics: List<String> = emptyList(),
     ): Triple<String, String?, String>? {
         var extraNote = ""
         repeat(3) { attempt ->
@@ -314,7 +351,22 @@ class AiContentGenerator(
                 parentText = parentText,
                 allowHashtag = allowHashtag,
             )
-            if (!qualityCheck.accepted) {
+            val saturatedHit = avoidTopics.firstOrNull { candidateContent.contains(it) }
+            if (qualityCheck.accepted && saturatedHit != null) {
+                apiUsageDao.insert(
+                    ApiUsageLogEntity(
+                        id = UUID.randomUUID().toString(),
+                        dateKey = clock.todayDateKey(),
+                        providerId = routed.provider.id,
+                        modelId = routed.model.modelId,
+                        purpose = "PRE_PUBLISH_TOPIC_SATURATION_BLOCK",
+                        success = false,
+                        safetyBlocked = false,
+                        createdAt = clock.nowMs(),
+                    ),
+                )
+                extraNote = "\n※前回の案は直近で繰り返されている話題（$saturatedHit）だったため破棄されました。その話題には触れず、まったく別の話題で書き直してください。"
+            } else if (!qualityCheck.accepted) {
                 apiUsageDao.insert(
                     ApiUsageLogEntity(
                         id = UUID.randomUUID().toString(),
@@ -360,6 +412,18 @@ class AiContentGenerator(
         }
         return null
     }
+
+    /**
+     * Resolves the original author label for each repost row in [recent], so
+     * reposted text is attributed to its author instead of the reposter.
+     */
+    private suspend fun originalAuthorLabels(recent: List<PostEntity>): Map<String, String?> =
+        recent.filter { it.repostOfPostId != null }.associate { repost ->
+            val original = repost.repostOfPostId?.let { postDao.getById(it) }
+            val label = original?.let { accountDao.getById(it.authorId) }
+                ?.let { "${it.displayName} (@${it.handle})" }
+            repost.id to label
+        }
 
     private suspend fun collectParentChain(post: PostEntity, maxDepth: Int): List<PostEntity> {
         val chain = mutableListOf(post)

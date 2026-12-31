@@ -30,6 +30,7 @@ import com.solis.sns.data.local.entity.SettingsChatMessageEntity
 import com.solis.sns.data.local.prefs.McpBindMode
 import com.solis.sns.data.local.prefs.SolisSettings
 import com.solis.sns.domain.algorithm.InteractionEventType
+import com.solis.sns.domain.algorithm.InteractionSnapshot
 import com.solis.sns.domain.algorithm.ScoredPost
 import com.solis.sns.domain.safety.OutputSafetyFilter
 import com.solis.sns.domain.safety.ProviderSafetyPolicy
@@ -125,6 +126,26 @@ class SolisViewModel(
 
     val authorAffinities = db.algorithmDao().observeAuthorAffinities()
         .stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
+
+    val notInterestedPosts = db.algorithmDao().observeNotInterestedPosts()
+        .stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
+
+    /**
+     * Posts hidden from the For You feed for this session after a
+     * not-interested tap. Session-scoped only: the persisted suppression
+     * penalty (decaying, never a hard exclusion) governs later launches.
+     */
+    private val _hiddenNotInterestedPostIds = MutableStateFlow<Set<String>>(emptySet())
+    val hiddenNotInterestedPostIds: StateFlow<Set<String>> =
+        _hiddenNotInterestedPostIds.asStateFlow()
+
+    private val notInterestedSnapshots = mutableMapOf<String, InteractionSnapshot>()
+
+    // Per-session guards so scrolling past / reopening the same post does
+    // not farm repeated dwell or detail-open signals.
+    private val detailOpenRecordedPostIds = mutableSetOf<String>()
+    private val longDwellRecordedPostIds = mutableSetOf<String>()
+    private val shortDwellRecordedPostIds = mutableSetOf<String>()
 
     val apiUsageLogs = db.apiUsageDao().observeRecent()
         .stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
@@ -298,8 +319,15 @@ class SolisViewModel(
                     ),
                 )
                 val history = chatDao.getLatest(30)
+                // Message order is cache-shaped: the large fixed system
+                // prompt (instructions + settings reference) comes first and
+                // never changes between turns, then the variable current
+                // values, then the append-only conversation history. Provider
+                // prefix caches can therefore reuse the fixed part; see
+                // SettingsDocument.
                 val messages = buildList {
-                    add(LlmMessage(role = "system", text = SettingsDocument.buildSystemPrompt(current)))
+                    add(LlmMessage(role = "system", text = SettingsDocument.buildSystemPrompt()))
+                    add(LlmMessage(role = "user", text = SettingsDocument.buildCurrentValues(current)))
                     history.forEach { m ->
                         val role = if (m.role == "user") "user" else "assistant"
                         add(LlmMessage(role = role, text = SettingsInputSanitizer.redact(m.text)))
@@ -307,9 +335,13 @@ class SolisViewModel(
                 }
                 val request = LlmRequest(
                     messages = messages,
-                    maxTokens = 1024,
+                    // Reasoning models count reasoning tokens toward this
+                    // budget, so leave headroom beyond the visible JSON reply.
+                    maxTokens = 3072,
                     temperature = 0.3,
                     expectJson = true,
+                    cacheStablePrefix = true,
+                    reasoningEffort = "low",
                 )
                 val result = container.llmRouter.completeForSettingsChat(
                     modelConfigId = modelConfigId,
@@ -574,7 +606,15 @@ class SolisViewModel(
             val already = db.engagementDao().isLiked(owner.id, post.id)
             if (already) {
                 val removed = db.engagementDao().deleteLike(owner.id, post.id)
-                if (removed > 0) db.postDao().incrementLikeCount(post.id, -1)
+                if (removed > 0) {
+                    db.postDao().incrementLikeCount(post.id, -1)
+                    container.interactionTracker.record(
+                        postId = post.id,
+                        authorId = post.authorId,
+                        eventType = InteractionEventType.UNLIKE,
+                        settings = container.preferences.current(),
+                    )
+                }
             } else {
                 db.engagementDao().insertLike(LikeEntity(owner.id, post.id, container.clock.nowMs()))
                 db.postDao().incrementLikeCount(post.id, 1)
@@ -593,6 +633,12 @@ class SolisViewModel(
             val existing = db.engagementDao().getAllBookmarks().any { it.postId == post.id }
             if (existing) {
                 db.engagementDao().deleteBookmark(post.id)
+                container.interactionTracker.record(
+                    postId = post.id,
+                    authorId = post.authorId,
+                    eventType = InteractionEventType.UNBOOKMARK,
+                    settings = container.preferences.current(),
+                )
             } else {
                 db.engagementDao().upsertBookmark(BookmarkEntity(post.id, container.clock.nowMs()))
                 container.interactionTracker.record(
@@ -638,12 +684,18 @@ class SolisViewModel(
             if (owner.id == targetAccountId) return@launch
             if (db.engagementDao().isFollowing(owner.id, targetAccountId)) {
                 db.engagementDao().deleteFollow(owner.id, targetAccountId)
+                container.interactionTracker.record(
+                    postId = "",
+                    authorId = targetAccountId,
+                    eventType = InteractionEventType.UNFOLLOW,
+                    settings = container.preferences.current(),
+                )
             } else {
                 db.engagementDao().insertFollow(FollowEntity(owner.id, targetAccountId, container.clock.nowMs()))
                 container.interactionTracker.record(
                     postId = "",
                     authorId = targetAccountId,
-                    eventType = InteractionEventType.LIKE,
+                    eventType = InteractionEventType.FOLLOW,
                     settings = container.preferences.current(),
                 )
             }
@@ -693,7 +745,18 @@ class SolisViewModel(
 
     fun recordDwellTime(post: PostEntity, dwellMs: Long) {
         val cur = settings.value
-        if (!cur.dwellTimeLearningEnabled || dwellMs < 4000L) return
+        if (!cur.dwellTimeLearningEnabled) return
+        if (post.authorId == ownerAccount.value?.id) return
+        // Under 600ms the card was barely composed; 600ms..1.5s is the
+        // "glanced and scrolled past" weak negative, recorded once per post
+        // per session. Longer dwell is positive evidence, also once per
+        // session, and is not blocked by an earlier short pass.
+        val isShortPass = dwellMs < 1_500L
+        if (isShortPass) {
+            if (dwellMs < 600L || !shortDwellRecordedPostIds.add(post.id)) return
+        } else if (!longDwellRecordedPostIds.add(post.id)) {
+            return
+        }
         viewModelScope.launch(Dispatchers.IO) {
             container.interactionTracker.record(
                 postId = post.id,
@@ -702,6 +765,54 @@ class SolisViewModel(
                 settings = cur,
                 dwellTimeMs = dwellMs,
             )
+        }
+    }
+
+    /** Detail-open is a mild positive signal, once per post per session. */
+    fun recordDetailOpen(post: PostEntity) {
+        if (post.authorId == ownerAccount.value?.id) return
+        if (!detailOpenRecordedPostIds.add(post.id)) return
+        viewModelScope.launch(Dispatchers.IO) {
+            container.interactionTracker.record(
+                postId = post.id,
+                authorId = post.authorId,
+                eventType = InteractionEventType.DETAIL_OPEN,
+                settings = container.preferences.current(),
+            )
+        }
+    }
+
+    /**
+     * Records an explicit not-interested verdict: strong negative profile
+     * update plus a decaying exposure/diffusion suppression row. The post is
+     * hidden from For You for the rest of the session; [undoNotInterested]
+     * restores the exact pre-tap profile from the snapshot.
+     */
+    fun markNotInterested(post: PostEntity) {
+        if (post.authorId == ownerAccount.value?.id) return
+        _hiddenNotInterestedPostIds.value = _hiddenNotInterestedPostIds.value + post.id
+        viewModelScope.launch(Dispatchers.IO) {
+            val snapshot = container.interactionTracker.record(
+                postId = post.id,
+                authorId = post.authorId,
+                eventType = InteractionEventType.NOT_INTERESTED,
+                settings = container.preferences.current(),
+            )
+            if (snapshot != null) {
+                synchronized(notInterestedSnapshots) {
+                    notInterestedSnapshots[post.id] = snapshot
+                }
+            }
+        }
+    }
+
+    fun undoNotInterested(postId: String) {
+        _hiddenNotInterestedPostIds.value = _hiddenNotInterestedPostIds.value - postId
+        val snapshot = synchronized(notInterestedSnapshots) {
+            notInterestedSnapshots.remove(postId)
+        } ?: return
+        viewModelScope.launch(Dispatchers.IO) {
+            container.interactionTracker.undoNotInterested(snapshot)
         }
     }
 
@@ -1067,11 +1178,22 @@ class SolisViewModel(
         }
     }
 
+    /** Drops in-memory feed/session state so no topic residue survives a reset. */
+    private fun clearSessionFeedState() {
+        homeFeedCache = emptyMap()
+        _hiddenNotInterestedPostIds.value = emptySet()
+        synchronized(notInterestedSnapshots) { notInterestedSnapshots.clear() }
+        detailOpenRecordedPostIds.clear()
+        longDwellRecordedPostIds.clear()
+        shortDwellRecordedPostIds.clear()
+    }
+
     fun resetSocialDataKeepKeys() {
         viewModelScope.launch(Dispatchers.IO) {
             db.resetSocialData(preserveProvidersAndKeys = true)
             container.mediaStorage.clearAllMedia()
             container.selfImprovementEngine.ensureInitialWeights()
+            clearSessionFeedState()
             showMessage("SNSデータを初期化しました（APIキー・モデル設定は保持）")
         }
     }
@@ -1083,6 +1205,7 @@ class SolisViewModel(
             db.resetSocialData(preserveProvidersAndKeys = false)
             container.mediaStorage.clearAllMedia()
             container.preferences.resetAllPreferences()
+            clearSessionFeedState()
             _deviceInstanceId.value = container.mcpAuthManager.getOrCreateInstanceId()
             showMessage("全データを完全初期化しました")
         }

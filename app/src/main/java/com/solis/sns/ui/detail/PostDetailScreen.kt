@@ -74,6 +74,10 @@ fun PostDetailScreen(
             listState.scrollToItem(targetIndex)
         }
     }
+    // Opening the detail view is a mild positive interest signal.
+    LaunchedEffect(post?.id) {
+        post?.let { viewModel.recordDetailOpen(it) }
+    }
     val replies = remember(posts, postId) {
         posts.filter { it.replyToPostId == postId && !it.isHiddenBySafety }.sortedBy { it.createdAt }
     }

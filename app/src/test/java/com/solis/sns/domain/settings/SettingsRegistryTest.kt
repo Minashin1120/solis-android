@@ -100,9 +100,18 @@ class SettingsRegistryTest {
         assertTrue(doc.contains("77人"))
         assertTrue(doc.contains("321回"))
         assertTrue(doc.contains("ダーク"))
-        val prompt = SettingsDocument.buildSystemPrompt(settings)
+        val prompt = SettingsDocument.buildSystemPrompt()
         assertTrue(prompt.contains("APIキー"))
         assertTrue(prompt.contains("\"changes\""))
+        // Cache-shaped split: the fixed system prompt must not embed current
+        // values (a single changed setting would invalidate the prefix
+        // cache); values travel in their own later message.
+        assertTrue(!prompt.contains("77人"))
+        assertTrue(!prompt.contains("321回"))
+        val values = SettingsDocument.buildCurrentValues(settings)
+        assertTrue(values.contains("77人"))
+        assertTrue(values.contains("321回"))
+        assertEquals(prompt, SettingsDocument.buildSystemPrompt())
     }
 
     @Test

@@ -47,6 +47,34 @@ Solis は主要7プロバイダー＋カスタムOpenAI互換エンドポイン�
 
 ---
 
+## 3.5 リクエスト互換（`OpenAiRequestCompat`）とプロンプトキャッシュ
+
+各社の公式ドキュメントで確認した仕様に基づき、同じLLMクライアントを使う全経路（SNS生成・分析・自己改善・設定アシスタント）で以下を適用します。
+
+### パラメータ互換
+- **OpenAI**: `max_tokens` は非推奨で、o系・推論モデルは HTTP 400（`Unsupported parameter: 'max_tokens' ... Use 'max_completion_tokens' instead`）で拒否します。常時 `max_completion_tokens` を使います（上限には推論トークンも含まれます）。推論モデル（o系・GPT-5以降）は `temperature` 等のサンプリング指定も拒否しうるため送りません。短いタスクでは `reasoning_effort: "low"` で推論トークンが可視出力を食い潰さないようにします。
+- **DeepSeek / Z.AI GLM**: 公式パラメータは `max_tokens`、`temperature` も受理されます（DeepSeekは思考モードで無効）。Z.AI の `response_format` は GLM-5.3/5.4 系のみ対応です。
+- **OpenRouter**: `max_tokens` と `max_completion_tokens` の両方が公式に定義され意味は同じです。パラメータは上流へ転送されるため、OpenAI推論モデル宛てでは `temperature` を省略します。
+- **未知モデル・カスタム互換**: HTTP 400 が未対応パラメータ名を含む場合は、そのパラメータを差し替え／除去して自動で再送します（拒否されたリクエストは生成を行わないため、再送が最初の課金対象です）。サーキットブレーカーは作動しません。
+
+### プロンプトキャッシュ（固定プレフィックスのみ）
+設定アシスタントのように大きな固定文脈を繰り返し送る経路だけが対象です。メッセージ順は「固定システムプロンプト（指示＋設定リファレンス、現在値なし）→ 現在値 → 追記のみの会話履歴」で、固定部分がプレフィックスキャッシュに乗ります。単発・ペルソナ別プロンプトにはキャッシュ指定を付けません（読まれないキャッシュ書き込みは通常料金より高くなります）。
+
+| プロバイダー | 方式 | 要点（公式確認） |
+|---|---|---|
+| OpenAI | 明示ブレークポイント（GPT-5.6以降） | 最小キャッシュ可能長1,024トークン。書き込み1.25倍（30分TTL）、読み取り約0.1倍。`prompt_cache_options: {mode: "explicit"}` ＋システム末尾の `prompt_cache_breakpoint` で固定部分だけを書き込み、可変部分の書き込み課金を避けます。それ以前のモデルは暗黙キャッシュのみのため指定しません |
+| Anthropic | 明示 `cache_control`（opt-in） | 最小長はモデル依存（512〜4,096トークン）。5分TTL書き込み1.25倍、読み取り0.1倍。固定システム部分にのみ付与します |
+| OpenRouter | 上流依存 | OpenAI/DeepSeek/Gemini系は暗黙キャッシュ＋スティッキールーティング。Claude系は明示 `cache_control` が必要なため、Claudeモデル宛てのみ付与します |
+| DeepSeek | 暗黙（デフォルト有効） | プレフィックス一致で自動ヒット。指定不要 |
+| Gemini | 暗黙（自動） | Gemini 4は最小4,096トークン、読み取り最大95%割引。指定不要（明示キャッシュは旧モデルのみ） |
+| xAI Grok | Responses API | `max_output_tokens` を使用。キャッシュ指定は行いません |
+
+キャッシュ読み取りトークン数は各社のusage応答（OpenAI/OpenRouter `prompt_tokens_details.cached_tokens`、DeepSeek `prompt_cache_hit_tokens`、Anthropic `cache_read_input_tokens`、Gemini `cachedContentTokenCount`）から記録します。
+
+確認した公式ドキュメント: OpenAI Chat Completions APIリファレンス／推論ガイド／プロンプトキャッシュガイド（platform.openai.com）、Anthropic プロンプトキャッシュ（platform.claude.com）、Gemini コンテキストキャッシュ（ai.google.dev）、DeepSeek KVキャッシュ・Chat Completion API（api-docs.deepseek.com）、Z.AI Chat Completion API（docs.z.ai）、OpenRouter パラメータ・プロンプトキャッシュ（openrouter.ai/docs）、xAI APIリファレンス（docs.x.ai）。
+
+---
+
 ## 4. 4層セーフティ設計 & 1回即停止サーキットブレーカー
 
 1. **第1層 (`ProviderSafetyPolicy`)**: Z.AI `/coding/` URL拒否、外部非HTTPS拒否、DeepSeek/Z.AI/Anthropic/OpenRouter上流モデルに応じたアーキタイプ自動ルーティング。

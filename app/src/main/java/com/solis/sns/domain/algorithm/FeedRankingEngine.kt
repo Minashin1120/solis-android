@@ -37,7 +37,20 @@ class FeedRankingEngine(
     companion object {
         const val IN_NETWORK_BOOST = 0.35
         const val NEGATIVE_AUTHOR_MULTIPLIER = 1.6
-        const val CATEGORY_AFFINITY_SHARE = 0.7
+
+        /** Negative topic/category/composite evidence counts extra, like authors. */
+        const val NEGATIVE_TOPIC_MULTIPLIER = 1.35
+
+        // Personalization composition: the specific category x topic
+        // composite outweighs the free topic, which outweighs the broad
+        // category. Exploration noise, diversity reranking, and the
+        // in/out-of-network mix remain as anti-filter-bubble counterweights.
+        const val TOPIC_AFFINITY_SHARE = 0.6
+        const val CATEGORY_AFFINITY_SHARE = 0.4
+        const val COMPOSITE_AFFINITY_SHARE = 0.8
+
+        /** Extra exploration noise for posts with no learned affinity data yet. */
+        const val COLD_EXPLORATION_MULTIPLIER = 1.5
     }
 
 
@@ -50,6 +63,8 @@ class FeedRankingEngine(
         authorAffinities: Map<String, Double>,
         seenPostIds: Set<String> = emptySet(),
         followingIds: Set<String> = emptySet(),
+        /** postId -> marked-at epoch ms for explicit not-interested marks. */
+        notInterestedPosts: Map<String, Long> = emptyMap(),
         nowMs: Long,
     ): List<ScoredPost> {
         val visible = posts.filter { post ->
@@ -79,7 +94,11 @@ class FeedRankingEngine(
             // In-network boost: followed authors get a RealGraph-style lift,
             // but out-of-network candidates stay in the mix for discovery.
             val inNetworkBoost = if (post.authorId in followingIds) IN_NETWORK_BOOST else 0.0
-            ScoredPost(post, analysis, author, baseScore + inNetworkBoost, topics)
+            // Explicit not-interested: strong decaying penalty, never a hard
+            // exclusion, so exploration can still surface the post rarely.
+            val notInterestedPenalty = notInterestedPosts[post.id]
+                ?.let { NotInterestedSuppression.penalty(it, nowMs) } ?: 0.0
+            ScoredPost(post, analysis, author, baseScore + inNetworkBoost + notInterestedPenalty, topics)
         }.sortedByDescending { it.score }
 
         return applyDiversityRerank(mixInAndOutOfNetwork(rawScored, followingIds))
@@ -171,6 +190,8 @@ class FeedRankingEngine(
         weights: RankingWeights,
         nowMs: Long,
         limit: Int = 12,
+        /** Owner's not-interested marks (postId -> marked-at ms); lowers diffusion. */
+        notInterestedPosts: Map<String, Long> = emptyMap(),
     ): List<ScoredPost> {
         val aiInterests = parseTopics(viewerAi.interestTopicsJson).map { it.lowercase() }.toSet()
         val postsById = posts.associateBy { it.id }
@@ -197,6 +218,7 @@ class FeedRankingEngine(
                         ScoredPost(target, analysis, author, entry.createdAt.toDouble(), parseTopics(analysis?.topicsJson))
                     }
                     .distinctBy { it.post.id }
+                    .sortedBy { if (it.post.id in notInterestedPosts) 1 else 0 }
                     .take(limit)
             }
 
@@ -213,7 +235,9 @@ class FeedRankingEngine(
                                 topics.any { it.lowercase().contains(queryTopic) }
                             )
                         if (!matches && queryTopic != null) return@mapNotNull null
-                        ScoredPost(post, analysis, author, engagementScore(post) + 1.0, topics)
+                        val suppression = notInterestedPosts[post.id]
+                            ?.let { NotInterestedSuppression.penalty(it, nowMs) } ?: 0.0
+                        ScoredPost(post, analysis, author, engagementScore(post) + 1.0 + suppression, topics)
                     }
                     .sortedByDescending { it.score }
                     .take(limit)
@@ -246,6 +270,12 @@ class FeedRankingEngine(
                         val eng = engagementScore(post)
                         if (eng >= 3.0) {
                             score += ln(1.0 + eng) * 0.65
+                        }
+                        // A post the owner marked not-interested also spreads
+                        // less: it sinks in AI For You feeds, so fewer
+                        // residents react to or repost it.
+                        notInterestedPosts[post.id]?.let { markedAt ->
+                            score += NotInterestedSuppression.penalty(markedAt, nowMs)
                         }
                         ScoredPost(post, analysis, author, score, topics)
                     }
@@ -285,20 +315,31 @@ class FeedRankingEngine(
         val freeTopics = topics.filter { PostCategories.categoryOfTag(it) == null }
         val categories = topics.mapNotNull { PostCategories.categoryOfTag(it) }
             .ifEmpty { PostCategories.classify(freeTopics, post.content) }
-        val topicScore = if (freeTopics.isEmpty()) {
-            0.0
-        } else {
-            freeTopics.map { t -> topicAffinities[t.lowercase()] ?: topicAffinities[t] ?: 0.0 }.average()
-        }
+        fun affinityOf(key: String): Double? = topicAffinities[key] ?: topicAffinities[key.lowercase()]
+        val topicValues = freeTopics.mapNotNull { affinityOf(it) }
+        val topicScore = if (topicValues.isEmpty()) 0.0 else topicValues.average()
         // Fixed-category affinity generalizes beyond exact free-text tags.
-        val categoryScore = categories
-            .map { c -> topicAffinities[PostCategories.tag(c)] ?: 0.0 }
-            .average()
+        val categoryValues = categories.mapNotNull { affinityOf(PostCategories.tag(it)) }
+        val categoryScore = if (categoryValues.isEmpty()) 0.0 else categoryValues.average()
+        // Category x topic composites are the most specific learned signal:
+        // they distinguish, say, liking tech gadgets from liking tech drama.
+        val compositeValues = categories.flatMap { category ->
+            freeTopics.mapNotNull { topic ->
+                affinityOf(PersonalizationProfile.categoryTopicKey(category, topic))
+            }
+        }
+        val compositeScore = if (compositeValues.isEmpty()) 0.0 else compositeValues.average()
+        val hasAffinityData = topicValues.isNotEmpty() || categoryValues.isNotEmpty() ||
+            compositeValues.isNotEmpty() || authorAffinity != 0.0
 
         val social = ln(1.0 + engagementScore(post).coerceAtLeast(0.0))
         val ageHours = ((nowMs - post.createdAt).coerceAtLeast(0L)).toDouble() / 3_600_000.0
         val freshness = exp(-weights.freshnessDecayLambdaPerHour * ageHours)
-        val explore = random.nextDouble() * weights.explorationRate
+        // Exploration stays (weight floor is guarded in WeightSafetyGuard)
+        // and is boosted for posts the profile knows nothing about yet, so
+        // stronger personalization does not become a filter bubble.
+        val explore = random.nextDouble() * weights.explorationRate *
+            if (hasAffinityData) 1.0 else COLD_EXPLORATION_MULTIPLIER
         val seenPenalty = if (isSeen) 0.55 else 0.0
 
         // Negative author affinity (not-interested / mute / block / short
@@ -309,9 +350,14 @@ class FeedRankingEngine(
         } else {
             weights.authorAffinity * authorAffinity
         }
+        fun negativeAdjusted(value: Double): Double =
+            if (value < 0) value * NEGATIVE_TOPIC_MULTIPLIER else value
         return featScore +
-            weights.topicAffinity * topicScore +
-            weights.topicAffinity * CATEGORY_AFFINITY_SHARE * categoryScore +
+            weights.topicAffinity * (
+                TOPIC_AFFINITY_SHARE * negativeAdjusted(topicScore) +
+                    CATEGORY_AFFINITY_SHARE * negativeAdjusted(categoryScore) +
+                    COMPOSITE_AFFINITY_SHARE * negativeAdjusted(compositeScore)
+                ) +
             authorTerm +
             weights.socialEngagement * social +
             weights.freshness * freshness +

@@ -27,6 +27,10 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.SnackbarDuration
+import androidx.compose.material3.SnackbarHost
+import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.SnackbarResult
 import androidx.compose.material3.Tab
 import androidx.compose.material3.TabRow
 import androidx.compose.material3.Text
@@ -39,6 +43,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -47,6 +52,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import com.solis.sns.domain.algorithm.RankingWeights
+import com.solis.sns.domain.algorithm.effectiveScore
 import com.solis.sns.domain.algorithm.ScoredPost
 import com.solis.sns.ui.SolisTabIndicator
 import com.solis.sns.ui.solisAnimateItem
@@ -54,6 +60,7 @@ import com.solis.sns.ui.SolisViewModel
 import com.solis.sns.ui.components.PostCard
 import com.solis.sns.ui.settings.AppUpdateUiState
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
@@ -81,6 +88,10 @@ fun HomeScreen(
     val weightVersions by viewModel.weightVersions.collectAsState()
     val topicAffinities by viewModel.topicAffinities.collectAsState()
     val authorAffinities by viewModel.authorAffinities.collectAsState()
+    val notInterestedPosts by viewModel.notInterestedPosts.collectAsState()
+    val hiddenNotInterestedIds by viewModel.hiddenNotInterestedPostIds.collectAsState()
+    val snackbarHostState = remember { SnackbarHostState() }
+    val coroutineScope = rememberCoroutineScope()
     val isRunningCycle by viewModel.isRunningCycle.collectAsState()
     val appUpdateState by viewModel.appUpdateState.collectAsState()
 
@@ -118,9 +129,15 @@ fun HomeScreen(
     // the pop transition runs is what made the timeline stutter. The
     // previous list stays on screen until the new one is ready.
     var feedCache by remember { mutableStateOf(viewModel.homeFeedCache) }
-    val feedItems = feedCache[selectedTab].orEmpty()
+    // Not-interested taps hide the post immediately for this session; the
+    // persisted decaying penalty governs ranking after that.
+    val feedItems = feedCache[selectedTab].orEmpty().filter { scored ->
+        selectedTab != 0 ||
+            (scored.post.id !in hiddenNotInterestedIds &&
+                scored.post.repostOfPostId !in hiddenNotInterestedIds)
+    }
     val feedLoaded = feedCache.containsKey(selectedTab)
-    LaunchedEffect(posts, analysesByPostId, accountsById, activeWeights, topicAffinities, authorAffinities, followingIds, owner, selectedTab) {
+    LaunchedEffect(posts, analysesByPostId, accountsById, activeWeights, topicAffinities, authorAffinities, notInterestedPosts, followingIds, owner, selectedTab) {
         delay(80)
         val tab = selectedTab
         val result = withContext(Dispatchers.Default) {
@@ -131,9 +148,14 @@ fun HomeScreen(
                     analysesByPostId = analysesByPostId,
                     accountsById = accountsById,
                     weights = activeWeights,
-                    topicAffinities = topicAffinities.associate { it.topic.lowercase() to it.score },
-                    authorAffinities = authorAffinities.associate { it.authorId to it.score },
+                    topicAffinities = topicAffinities.associate {
+                        it.topic.lowercase() to it.effectiveScore(System.currentTimeMillis())
+                    },
+                    authorAffinities = authorAffinities.associate {
+                        it.authorId to it.effectiveScore(System.currentTimeMillis())
+                    },
                     followingIds = followingIds,
+                    notInterestedPosts = notInterestedPosts.associate { it.postId to it.createdAt },
                     nowMs = System.currentTimeMillis(),
                 )
                 1 -> engine.buildFollowingTimeline(
@@ -155,6 +177,7 @@ fun HomeScreen(
     }
 
     Scaffold(
+        snackbarHost = { SnackbarHost(snackbarHostState) },
         topBar = {
             Column {
                 TopAppBar(
@@ -284,6 +307,23 @@ fun HomeScreen(
                         onReplyClick = { onReplyClick(originalPost.id) },
                         onRepostClick = { viewModel.repostAsHuman(originalPost) },
                         onBookmarkClick = { viewModel.toggleBookmark(originalPost) },
+                        onNotInterestedClick = if (selectedTab == 0 && displayAuthor.id != owner?.id) {
+                            {
+                                viewModel.markNotInterested(originalPost)
+                                coroutineScope.launch {
+                                    val result = snackbarHostState.showSnackbar(
+                                        message = "興味なしとして記録しました",
+                                        actionLabel = "取り消す",
+                                        duration = SnackbarDuration.Short,
+                                    )
+                                    if (result == SnackbarResult.ActionPerformed) {
+                                        viewModel.undoNotInterested(originalPost.id)
+                                    }
+                                }
+                            }
+                        } else {
+                            null
+                        },
                         mentionAccounts = accounts,
                         onMentionClick = onProfileClick,
                         modifier = solisAnimateItem(),

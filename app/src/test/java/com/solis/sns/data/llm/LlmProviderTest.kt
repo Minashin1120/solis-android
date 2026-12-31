@@ -364,4 +364,171 @@ class LlmProviderTest {
         assertEquals("Solis", req.getHeader("X-Title"))
         assertTrue(req.getHeader("HTTP-Referer")?.isNotBlank() == true)
     }
+    @Test
+    fun openAiReasoningModelUsesMaxCompletionTokensAndExplicitCacheBreakpoint() = runTest {
+        server.enqueue(
+            MockResponse().setBody(
+                """
+                {
+                  "model": "gpt-6-luna",
+                  "choices": [{ "message": { "content": "{\"message\":\"ok\",\"changes\":[]}" }, "finish_reason": "stop" }],
+                  "usage": {
+                    "prompt_tokens": 5000,
+                    "completion_tokens": 40,
+                    "prompt_tokens_details": { "cached_tokens": 4200 }
+                  }
+                }
+                """.trimIndent(),
+            ),
+        )
+        val provider = LlmProviderEntity(
+            id = "p_openai",
+            providerType = ProviderType.OPENAI,
+            displayName = "OpenAI",
+            baseUrl = baseUrl(),
+            encryptedApiKey = "",
+            createdAt = 1L,
+        )
+        val model = LlmModelConfigEntity(
+            id = "m_luna",
+            providerId = "p_openai",
+            modelId = "gpt-6-luna",
+            displayName = "GPT-6 Luna",
+        )
+        val resp = OpenAiCompatibleProvider(httpClient).complete(
+            provider,
+            "sk-test",
+            model,
+            LlmRequest(
+                messages = listOf(
+                    LlmMessage("system", "固定のシステムプロンプト JSON"),
+                    LlmMessage("user", "現在の設定値"),
+                    LlmMessage("user", "設定を変えて"),
+                ),
+                maxTokens = 3072,
+                temperature = 0.3,
+                expectJson = true,
+                cacheStablePrefix = true,
+                reasoningEffort = "low",
+            ),
+        )
+        val body = server.takeRequest().body.readUtf8()
+        // Reasoning models reject max_tokens and sampling parameters.
+        assertTrue(body.contains("\"max_completion_tokens\":3072"))
+        assertFalse(body.contains("\"max_tokens\""))
+        assertFalse(body.contains("\"temperature\""))
+        assertTrue(body.contains("\"reasoning_effort\":\"low\""))
+        // Explicit-only prompt caching over the stable system prefix.
+        assertTrue(body.contains("\"prompt_cache_options\""))
+        assertTrue(body.contains("\"prompt_cache_breakpoint\""))
+        assertEquals(4200L, resp.usage.cachedPromptTokens)
+    }
+
+    @Test
+    fun unsupportedParameter400IsRetriedWithAdjustedRequestShape() = runTest {
+        server.enqueue(
+            MockResponse().setResponseCode(400).setBody(
+                """{"error":{"message":"Unsupported parameter: 'max_tokens' is not supported with this model. Use 'max_completion_tokens' instead.","param":"max_tokens","code":"unsupported_parameter"}}""",
+            ),
+        )
+        server.enqueue(
+            MockResponse().setResponseCode(400).setBody(
+                """{"error":{"message":"Unsupported parameter: 'temperature' is not supported with this model.","param":"temperature","code":"unsupported_parameter"}}""",
+            ),
+        )
+        server.enqueue(
+            MockResponse().setBody(
+                """
+                {
+                  "choices": [{ "message": { "content": "ok" }, "finish_reason": "stop" }],
+                  "usage": { "prompt_tokens": 10, "completion_tokens": 2 }
+                }
+                """.trimIndent(),
+            ),
+        )
+        val provider = LlmProviderEntity(
+            id = "p_custom",
+            providerType = ProviderType.OPENAI_COMPATIBLE,
+            displayName = "Custom",
+            baseUrl = baseUrl(),
+            encryptedApiKey = "",
+            createdAt = 1L,
+        )
+        val model = LlmModelConfigEntity(
+            id = "m_custom",
+            providerId = "p_custom",
+            modelId = "some-reasoning-model",
+            displayName = "Custom Model",
+        )
+        val resp = OpenAiCompatibleProvider(httpClient).complete(
+            provider,
+            "key",
+            model,
+            LlmRequest(listOf(LlmMessage("user", "hi")), temperature = 0.3),
+        )
+        assertEquals("ok", resp.text)
+        assertEquals(3, server.requestCount)
+        server.takeRequest()
+        server.takeRequest()
+        val thirdBody = server.takeRequest().body.readUtf8()
+        assertTrue(thirdBody.contains("\"max_completion_tokens\""))
+        assertFalse(thirdBody.contains("\"temperature\""))
+    }
+    @Test
+    fun anthropicMarksStableSystemPrefixWithCacheControlOnlyWhenRequested() = runTest {
+        repeat(2) {
+            server.enqueue(
+                MockResponse().setBody(
+                    """
+                    {
+                      "model": "claude-sonnet-5-6",
+                      "stop_reason": "end_turn",
+                      "content": [{ "type": "text", "text": "{\"message\":\"ok\",\"changes\":[]}" }],
+                      "usage": { "input_tokens": 100, "output_tokens": 10, "cache_read_input_tokens": 4000 }
+                    }
+                    """.trimIndent(),
+                ),
+            )
+        }
+        val provider = LlmProviderEntity(
+            id = "p_ant_cache",
+            providerType = ProviderType.ANTHROPIC,
+            displayName = "Anthropic",
+            baseUrl = baseUrl(),
+            encryptedApiKey = "",
+            createdAt = 1L,
+        )
+        val model = LlmModelConfigEntity(
+            id = "m_ant_cache",
+            providerId = "p_ant_cache",
+            modelId = "claude-sonnet-5-6",
+            displayName = "Claude Sonnet 5.6",
+        )
+        val client = AnthropicProvider(httpClient)
+        val resp = client.complete(
+            provider,
+            "sk-ant",
+            model,
+            LlmRequest(
+                messages = listOf(
+                    LlmMessage("system", "固定のシステムプロンプト"),
+                    LlmMessage("user", "現在の設定値"),
+                ),
+                expectJson = true,
+                cacheStablePrefix = true,
+            ),
+        )
+        val cachedBody = server.takeRequest().body.readUtf8()
+        assertTrue(cachedBody.contains("\"cache_control\":{\"type\":\"ephemeral\"}"))
+        assertEquals(4000L, resp.usage.cachedPromptTokens)
+
+        client.complete(
+            provider,
+            "sk-ant",
+            model,
+            LlmRequest(listOf(LlmMessage("system", "通常の投稿生成"), LlmMessage("user", "投稿して"))),
+        )
+        val plainBody = server.takeRequest().body.readUtf8()
+        assertFalse(plainBody.contains("cache_control"))
+    }
 }

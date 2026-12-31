@@ -51,7 +51,30 @@ class AnthropicProvider(
             put("max_tokens", request.maxTokens)
             put("temperature", request.temperature.coerceIn(0.0, 1.0))
             if (systemText.isNotBlank()) {
-                put("system", systemText)
+                if (request.cacheStablePrefix) {
+                    // Anthropic caching is opt-in via cache_control. Only the
+                    // stable system prefix is marked (5-minute ephemeral TTL):
+                    // the write premium (1.25x) is repaid by 0.1x reads when
+                    // the conversation continues within the TTL, while dynamic
+                    // history/values after it are never cache-written.
+                    put(
+                        "system",
+                        buildJsonArray {
+                            add(
+                                buildJsonObject {
+                                    put("type", "text")
+                                    put("text", systemText)
+                                    put(
+                                        "cache_control",
+                                        buildJsonObject { put("type", "ephemeral") },
+                                    )
+                                },
+                            )
+                        },
+                    )
+                } else {
+                    put("system", systemText)
+                }
             }
             put(
                 "messages",
@@ -141,11 +164,16 @@ class AnthropicProvider(
             val usageObj = root["usage"]?.jsonObject
             val inputTokens = usageObj?.get("input_tokens")?.jsonPrimitive?.longOrNull ?: 0L
             val outputTokens = usageObj?.get("output_tokens")?.jsonPrimitive?.longOrNull ?: 0L
+            val cachedTokens = usageObj?.get("cache_read_input_tokens")?.jsonPrimitive?.longOrNull ?: 0L
 
             LlmResponse(
                 text = text,
                 modelId = root["model"]?.jsonPrimitive?.contentOrNull ?: model.modelId,
-                usage = LlmUsage(promptTokens = inputTokens, completionTokens = outputTokens),
+                usage = LlmUsage(
+                    promptTokens = inputTokens,
+                    completionTokens = outputTokens,
+                    cachedPromptTokens = cachedTokens,
+                ),
                 finishReason = stopReason,
             )
         }

@@ -21,6 +21,7 @@ import com.solis.sns.data.local.entity.McpIdempotencyKeyEntity
 import com.solis.sns.data.local.entity.MentionEntity
 import com.solis.sns.data.local.entity.ModelRoleAssignmentEntity
 import com.solis.sns.data.local.entity.NotificationEntity
+import com.solis.sns.data.local.entity.NotInterestedPostEntity
 import com.solis.sns.data.local.entity.PostAnalysisEntity
 import com.solis.sns.data.local.entity.PostEntity
 import com.solis.sns.data.local.entity.SearchHistoryEntity
@@ -356,6 +357,36 @@ interface AlgorithmDao {
 
     @Query("UPDATE algorithm_weight_versions SET isActive = CASE WHEN version = :version THEN 1 ELSE 0 END")
     suspend fun activateWeightVersion(version: Int)
+
+    @Query("DELETE FROM user_interactions WHERE id = :id")
+    suspend fun deleteInteraction(id: String)
+
+    @Query("DELETE FROM user_topic_affinities WHERE topic = :topic")
+    suspend fun deleteTopicAffinity(topic: String)
+
+    @Query("DELETE FROM user_author_affinities WHERE authorId = :authorId")
+    suspend fun deleteAuthorAffinity(authorId: String)
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertNotInterestedPost(entity: NotInterestedPostEntity)
+
+    @Insert(onConflict = OnConflictStrategy.IGNORE)
+    suspend fun insertNotInterestedPosts(items: List<NotInterestedPostEntity>)
+
+    @Query("SELECT * FROM not_interested_posts ORDER BY createdAt DESC")
+    suspend fun getAllNotInterestedPosts(): List<NotInterestedPostEntity>
+
+    @Query("SELECT * FROM not_interested_posts ORDER BY createdAt DESC")
+    fun observeNotInterestedPosts(): Flow<List<NotInterestedPostEntity>>
+
+    @Query("DELETE FROM not_interested_posts WHERE postId = :postId")
+    suspend fun deleteNotInterestedPost(postId: String)
+
+    @Query("DELETE FROM not_interested_posts WHERE authorId = :authorId")
+    suspend fun deleteNotInterestedPostsByAuthor(authorId: String)
+
+    @Query("DELETE FROM not_interested_posts")
+    suspend fun deleteAllNotInterestedPosts()
 
     @Query("DELETE FROM user_interactions")
     suspend fun deleteAllInteractions()

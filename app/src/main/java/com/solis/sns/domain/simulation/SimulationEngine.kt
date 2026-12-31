@@ -3,6 +3,7 @@ package com.solis.sns.domain.simulation
 import com.solis.sns.core.notification.SolisNotificationHelper
 import com.solis.sns.core.time.Clock
 import com.solis.sns.data.local.dao.AccountDao
+import com.solis.sns.data.local.dao.AlgorithmDao
 import com.solis.sns.data.local.dao.EngagementDao
 import com.solis.sns.data.local.dao.MentionDao
 import com.solis.sns.data.local.dao.PostAnalysisDao
@@ -20,6 +21,7 @@ import com.solis.sns.data.local.prefs.SearchTopicStrength
 import com.solis.sns.data.local.prefs.SolisSettings
 import com.solis.sns.domain.algorithm.AlgorithmSelfImprovementEngine
 import com.solis.sns.domain.algorithm.FeedRankingEngine
+import com.solis.sns.domain.algorithm.NotInterestedSuppression
 import com.solis.sns.domain.algorithm.PostAnalysisService
 import com.solis.sns.domain.mention.MentionParser
 import com.solis.sns.domain.mention.MentionReactionPolicy
@@ -53,6 +55,8 @@ class SimulationEngine(
     private val engagementDao: EngagementDao,
     private val mentionDao: MentionDao,
     private val searchHistoryDao: SearchHistoryDao,
+    /** Owner interest profile access for not-interested diffusion suppression. */
+    private val algorithmDao: AlgorithmDao? = null,
     private val preferences: AppPreferences,
     private val feedRankingEngine: FeedRankingEngine,
     private val postAnalysisService: PostAnalysisService,
@@ -132,9 +136,26 @@ class SimulationEngine(
         }
 
         val recentPosts = postDao.getRecentVisible(limit = 150)
+        // Posts the owner marked not-interested spread less: they sink in AI
+        // browse feeds and draw fewer reactions/reposts (decaying, not zero).
+        val notInterestedPosts = algorithmDao?.getAllNotInterestedPosts()
+            ?.associate { it.postId to it.createdAt } ?: emptyMap()
         val analysesByPostId = postAnalysisDao.getAll().associateBy { it.postId }
         val weights = selfImprovementEngine.getActiveWeights()
-        val topTrends = computeTopTrends(analysesByPostId.values.toList())
+        // Trends come from recent posts only, age-decayed, with saturated
+        // topics excluded; counting every analysis ever made turns one
+        // frequent topic into a permanent generation prompt.
+        val topTrends = TopicDiversity.topTrends(
+            samples = recentPosts.mapNotNull { post ->
+                analysesByPostId[post.id]?.let { analysis ->
+                    TopicDiversity.TopicSample(
+                        topics = feedRankingEngine.parseTopics(analysis.topicsJson),
+                        createdAtMs = post.createdAt,
+                    )
+                }
+            },
+            nowMs = now,
+        )
 
         // 4) Select 1-3 AI residents to browse & act this cycle
         val actorsCount = when (settings.activityPace) {
@@ -161,6 +182,7 @@ class SimulationEngine(
                 weights = weights,
                 nowMs = now,
                 limit = 10,
+                notInterestedPosts = notInterestedPosts,
             )
 
             // Action A: Original post (always if timeline empty, otherwise ~55% probability)
@@ -198,8 +220,10 @@ class SimulationEngine(
                 }
 
                 if (delayedEnoughForHuman && passedHumanZeroGate && targetPost.analysisStatus != AnalysisStatus.SKIPPED_SAFETY) {
+                    val diffusion = notInterestedPosts[targetPost.id]
+                        ?.let { NotInterestedSuppression.diffusionMultiplier(it, now) } ?: 1.0
                     // Like
-                    if (!engagementDao.isLiked(ai.id, targetPost.id) && random.nextDouble() < 0.55) {
+                    if (!engagementDao.isLiked(ai.id, targetPost.id) && random.nextDouble() < 0.55 * diffusion) {
                         engagementDao.insertLike(LikeEntity(ai.id, targetPost.id, now))
                         postDao.incrementLikeCount(targetPost.id, 1)
                         likesCreated++
@@ -212,7 +236,7 @@ class SimulationEngine(
                     val canRepost = targetPost.repostCount < settings.viralMaxRepostsPerPost &&
                         postDao.countRepostsByAuthor(targetPost.id, ai.id) == 0
                     val viralBoost = if (feedRankingEngine.engagementScore(targetPost) >= 3.0) 0.20 else 0.0
-                    if (canRepost && random.nextDouble() < (0.22 + viralBoost)) {
+                    if (canRepost && random.nextDouble() < (0.22 + viralBoost) * diffusion) {
                         val rp = PostEntity(
                             id = "repost_${UUID.randomUUID()}",
                             authorId = ai.id,
@@ -231,7 +255,7 @@ class SimulationEngine(
 
                     // Reply (bounded by viralMaxRepliesPerPost + thread depth + anti-stalking)
                     val canReply = targetPost.replyCount < settings.viralMaxRepliesPerPost
-                    if (canReply && random.nextDouble() < (0.35 + viralBoost)) {
+                    if (canReply && random.nextDouble() < (0.35 + viralBoost) * diffusion) {
                         val reply = contentGenerator.generateReply(ai, targetPost, settings)
                         if (reply != null) {
                             repliesCreated++
@@ -242,7 +266,7 @@ class SimulationEngine(
                     }
 
                     // Follow if interested
-                    if (targetAuthor.id != ai.id && !engagementDao.isFollowing(ai.id, targetAuthor.id) && random.nextDouble() < 0.25) {
+                    if (targetAuthor.id != ai.id && !engagementDao.isFollowing(ai.id, targetAuthor.id) && random.nextDouble() < 0.25 * diffusion) {
                         engagementDao.insertFollow(FollowEntity(ai.id, targetAuthor.id, now))
                         followsCreated++
                         if (targetAuthor.isHumanOwner) {
@@ -410,13 +434,4 @@ class SimulationEngine(
         return hour in hours
     }
 
-    private fun computeTopTrends(analyses: List<com.solis.sns.data.local.entity.PostAnalysisEntity>): List<String> =
-        analyses
-            .flatMap { feedRankingEngine.parseTopics(it.topicsJson) }
-            .groupingBy { it }
-            .eachCount()
-            .entries
-            .sortedByDescending { it.value }
-            .take(5)
-            .map { it.key }
 }

@@ -167,11 +167,17 @@ class GeminiProvider(
             val usageObj = root["usageMetadata"]?.jsonObject
             val promptTokens = usageObj?.get("promptTokenCount")?.jsonPrimitive?.longOrNull ?: 0L
             val completionTokens = usageObj?.get("candidatesTokenCount")?.jsonPrimitive?.longOrNull ?: 0L
+            // Implicit context caching is automatic; just record cache reads.
+            val cachedTokens = usageObj?.get("cachedContentTokenCount")?.jsonPrimitive?.longOrNull ?: 0L
 
             LlmResponse(
                 text = text,
                 modelId = model.modelId,
-                usage = LlmUsage(promptTokens = promptTokens, completionTokens = completionTokens),
+                usage = LlmUsage(
+                    promptTokens = promptTokens,
+                    completionTokens = completionTokens,
+                    cachedPromptTokens = cachedTokens,
+                ),
                 finishReason = finishReason,
             )
         }

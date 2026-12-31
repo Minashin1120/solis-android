@@ -27,6 +27,7 @@ import androidx.compose.material.icons.outlined.BookmarkBorder
 import androidx.compose.material.icons.outlined.ChatBubbleOutline
 import androidx.compose.material.icons.outlined.FavoriteBorder
 import androidx.compose.material.icons.outlined.Repeat
+import androidx.compose.material.icons.outlined.ThumbDown
 import androidx.compose.material3.AssistChip
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
@@ -168,6 +169,8 @@ fun PostCard(
     onReplyClick: () -> Unit,
     onRepostClick: () -> Unit,
     onBookmarkClick: () -> Unit,
+    /** When non-null, shows the not-interested (thumb-down) action. For You feed only. */
+    onNotInterestedClick: (() -> Unit)? = null,
     mentionAccounts: List<AccountEntity> = emptyList(),
     onMentionClick: (String) -> Unit = {},
     modifier: Modifier = Modifier,
@@ -321,6 +324,16 @@ fun PostCard(
                             tint = if (isBookmarked) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
                             modifier = Modifier.size(18.dp),
                         )
+                    }
+                    if (onNotInterestedClick != null) {
+                        IconButton(onClick = onNotInterestedClick, modifier = Modifier.size(32.dp)) {
+                            Icon(
+                                imageVector = Icons.Outlined.ThumbDown,
+                                contentDescription = "興味なし",
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.size(18.dp),
+                            )
+                        }
                     }
                 }
             }

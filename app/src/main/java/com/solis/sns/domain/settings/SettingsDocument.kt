@@ -6,10 +6,19 @@ import com.solis.sns.data.local.prefs.SolisSettings
  * Builds the model-facing settings document and system prompt purely from
  * [SettingsRegistry], so the labels/descriptions the model sees are always
  * identical to what the settings screen shows.
+ *
+ * The document is split for prompt caching: [buildReference] and
+ * [buildSystemPrompt] are completely stable across turns and users (no
+ * current values, no timestamps), while [buildCurrentValues] carries the
+ * variable part. The settings chat sends them in that order — fixed system
+ * prompt first, current values and conversation history after — so provider
+ * prefix caches (implicit or explicit-breakpoint) can reuse the large fixed
+ * part instead of being invalidated by a single changed setting.
  */
 object SettingsDocument {
 
-    fun build(settings: SolisSettings): String {
+    /** Stable settings reference: keys, descriptions, types, ranges. No values. */
+    fun buildReference(): String {
         val sb = StringBuilder()
         sb.appendLine("# Solis 設定リファレンス")
         for ((category, items) in SettingsRegistry.descriptors.groupBy { it.category }) {
@@ -25,7 +34,6 @@ object SettingsDocument {
                 d.intRange?.let { sb.appendLine("  - 範囲: ${it.first}〜${it.last}") }
                 d.doubleRange?.let { sb.appendLine("  - 範囲: ${it.start}〜${it.endInclusive}") }
                 sb.appendLine("  - 危険度: ${dangerLabel(d.danger)}")
-                sb.appendLine("  - 現在値: ${d.format(settings)}")
             }
         }
         sb.appendLine()
@@ -36,9 +44,23 @@ object SettingsDocument {
         return sb.toString()
     }
 
-    fun buildSystemPrompt(settings: SolisSettings): String = buildString {
+    /** Variable part: current value of every setting, one line each. */
+    fun buildCurrentValues(settings: SolisSettings): String = buildString {
+        appendLine("# 現在の設定値")
+        for (d in SettingsRegistry.descriptors) {
+            appendLine("- `${d.key}`: ${d.format(settings)}")
+        }
+    }.trimEnd()
+
+    /** Full document with values inline; kept for display/debug use. */
+    fun build(settings: SolisSettings): String =
+        buildReference() + "\n" + buildCurrentValues(settings) + "\n"
+
+    /** Stable system prompt: instructions + reference, no current values. */
+    fun buildSystemPrompt(): String = buildString {
         appendLine("あなたはSolisアプリの「設定アシスタント」です。日本語で簡潔に答えてください。")
         appendLine("目的: ユーザーが設定を探す・理解する・変更するのを手伝います。")
+        appendLine("現在の設定値は、この後のメッセージで与えられます。")
         appendLine()
         appendLine("## 応答形式（毎回このJSONだけを返すこと）")
         appendLine("""{ "message": "ユーザーへの自然な日本語の説明", "changes": [ { "key": "...", "value": ... } ] }""")
@@ -53,7 +75,7 @@ object SettingsDocument {
         appendLine("- 曖昧な要望（もっと荒れたTLにしたい、安く済ませたい等）には具体的な設定案を複数提案してよい")
         appendLine("- 危険度が「要確認」「危険」の変更は、リスクを message に明記してから提案する")
         appendLine()
-        appendLine(build(settings))
+        append(buildReference())
     }
 
     private fun typeLabel(type: SettingType): String = when (type) {

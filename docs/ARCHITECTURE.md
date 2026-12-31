@@ -69,16 +69,16 @@ flowchart TD
 
 ## 2. データベース設計とマイグレーション方針
 
-### 主要テーブル一覧（計22テーブル、スキーマバージョン4）
+### 主要テーブル一覧（計23テーブル、スキーマバージョン5）
 - ソーシャル系: `accounts`, `posts`, `post_analyses`, `follows`, `likes`, `bookmarks`, `notifications`（宛先 `recipientAccountId` 付き）, `post_mentions`（解決済みメンションとAI反応キュー状態。v2→v3マイグレーションで追加）, `search_history`
-- アルゴリズム系: `user_interactions`, `user_topic_affinities`, `user_author_affinities`, `algorithm_weight_versions`
+- アルゴリズム系: `user_interactions`, `user_topic_affinities`（自由トピック／固定カテゴリ／カテゴリ×トピック複合キー、正負証拠分離・信号種別回数付き）, `user_author_affinities`（同形式）, `not_interested_posts`（興味なし記録。露出減点とAI拡散低下に使用。v4→v5で追加）, `algorithm_weight_versions`
 - LLM・予算系: `llm_providers`, `llm_model_configs`, `model_role_assignments`, `api_usage_logs`（用途 `purpose` 別にSNS生成／設定チャット等を記録）
 - 設定アシスタント系: `settings_chat_messages`（設定チャットの会話履歴と未適用の変更案JSON。v3→v4マイグレーションで追加）
 - MCP連携系: `mcp_agent_tokens`, `mcp_agent_keys`（tailnet署名認証用の登録済みEd25519公開鍵・スコープ・失効状態。v1→v2マイグレーションで追加）, `mcp_audit_logs`, `mcp_idempotency_keys`
 
 ### 不変条件とマイグレーション原則
 1. **人間アカウント1名制約**: `accounts` テーブルに SQLite の `BEFORE INSERT` / `BEFORE UPDATE` トリガーを設置し、`isHumanOwner = 1` のレコードが2件以上登録されることをデータベース層で防止します。
-2. **非破壊マイグレーション**: Room の `exportSchema = true` を有効化し、`app/schemas/` へスキーマJSONを出力・管理します。`fallbackToDestructiveMigration()` は一切使用せず、バージョンアップ時は明示的な `Migration(from, to)` を記述します（v1→v2は `mcp_agent_keys` 追加、v2→v3は `post_mentions` 追加と `notifications.recipientAccountId` 追加、v3→v4は `settings_chat_messages` 追加の明示マイグレーション）。生成スキーマJSONはローカルで生成せず、CIがビルド時に再生成して同一ブランチへ自動コミットします。
+2. **非破壊マイグレーション**: Room の `exportSchema = true` を有効化し、`app/schemas/` へスキーマJSONを出力・管理します。`fallbackToDestructiveMigration()` は一切使用せず、バージョンアップ時は明示的な `Migration(from, to)` を記述します（v1→v2は `mcp_agent_keys` 追加、v2→v3は `post_mentions` 追加と `notifications.recipientAccountId` 追加、v3→v4は `settings_chat_messages` 追加、v4→v5は親和性テーブルへの正負証拠・信号回数カラム追加（既存のネットスコアから振り分け）と `not_interested_posts` 追加の明示マイグレーション）。生成スキーマJSONはローカルで生成せず、CIがビルド時に再生成して同一ブランチへ自動コミットします。
 3. **AIアカウント完全削除**: 非人間アカウントの削除時は Room トランザクション内で対象アカウントの投稿・分析孤立レコード・フォロー・いいね・通知・メンション・MCPトークンを整合的に削除します（人間所有者のアカウント・投稿は保護されます）。
 
 ---
@@ -88,6 +88,7 @@ flowchart TD
 - **単一の真実（`SettingsRegistry`）**: 各設定はキー・カテゴリ・日本語名・説明・型（真偽値／整数／小数／列挙）・範囲・選択肢・危険度（通常／要確認／危険）・現在値の読み取りと適用方法を登録します。設定画面のカテゴリ表示・検索結果と、モデルへ渡す設定ドキュメント（`SettingsDocument`）は同じレジストリから生成されるため、名称や説明が画面とプロンプトでずれません。プロバイダーAPIキー管理やMCPトークン管理など単一キーで表せない設定は、詳細画面への導線項目として別途登録します。
 - **設定チャットの分離**: 設定アシスタントは通常のSNS投稿生成とは別のシステムプロンプト・会話履歴・用途タグ（`SETTINGS_CHAT`）を使用します。登録済みの有効なテキストモデルをユーザーが自由に選択でき、選択は `SolisSettings.settingsChatModelConfigId` に保持されます。LLM呼び出しは既存のルーター・予算ガード・1ストライク保護を通ります。
 - **構造化された変更手順**: モデルは `{"message": ..., "changes": [{"key": ..., "value": ...}]}` のJSONで応答します。アプリ側はレジストリと `SettingsChangeValidator` でキーの存在・型・範囲・選択肢を検証し、不正な項目は理由付きで表示します。有効な変更案は現在値→新しい値の差分カードとして表示され、ユーザーが「適用」を押すまで反映されません。危険度が「要確認」「危険」の項目は適用前に明示確認ダイアログを必須とします。APIキー・トークンなどの秘密情報はレジストリに含めず、モデルへ渡さず、変更もできません。
+- **プロンプトキャッシュ形状**: システムプロンプト（指示＋設定リファレンス）は現在値を含まない完全固定とし、現在値は後続メッセージ、会話履歴は追記のみで送ります。固定プレフィックスがプロバイダのプレフィックスキャッシュに乗り、設定を1つ変えただけで全体が無効化されません（詳細は `docs/PROVIDERS_AND_SAFETY.md` のリクエスト互換・プロンプトキャッシュ節）。
 - **予算の分離**: 設定では既定で全体共通の日次API上限（SNS生成と同じ枠）を使用します。`settingsChatBudgetSeparated` を有効にすると設定チャット専用の日次上限（1以上の有限値・初期値30、0以下は拒否）で独立して判定され、共通枠の残量とは別に停止します。逆にSNS生成側の全体枠は設定チャット用途の使用ログを除外して数えます。使用量は `api_usage_logs.purpose` で用途別に記録されます。
 
 ## 2.6 アプリ内更新（GitHub Releases）
