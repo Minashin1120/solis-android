@@ -157,6 +157,7 @@ fun PostCard(
     post: PostEntity,
     author: AccountEntity,
     repostedBy: AccountEntity? = null,
+    replyToLabel: String? = null,
     analysis: PostAnalysisEntity? = null,
     isLiked: Boolean,
     isBookmarked: Boolean,
@@ -182,6 +183,25 @@ fun PostCard(
             .clickable { onPostClick() }
             .padding(horizontal = 16.dp, vertical = 12.dp),
     ) {
+        if (replyToLabel != null) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                modifier = Modifier.padding(start = 36.dp, bottom = 4.dp),
+            ) {
+                Icon(
+                    imageVector = Icons.Outlined.ChatBubbleOutline,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.size(14.dp),
+                )
+                Spacer(Modifier.width(6.dp))
+                Text(
+                    text = replyToLabel,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+        }
         if (repostedBy != null) {
             Row(
                 verticalAlignment = Alignment.CenterVertically,

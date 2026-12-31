@@ -4,6 +4,7 @@ import com.solis.sns.core.time.FakeClock
 import com.solis.sns.data.local.entity.AccountEntity
 import com.solis.sns.data.local.entity.PostAnalysisEntity
 import com.solis.sns.data.local.entity.PostEntity
+import com.solis.sns.data.local.entity.SafetyStatus
 import com.solis.sns.domain.safety.ProviderSafetyPolicy
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
@@ -212,5 +213,32 @@ class AlgorithmEngineTest {
         assertTrue((counts[AiBrowseMode.SEARCH] ?: 0) in 50..150)
         // Keep unused FakeClock referenced cleanly
         assertEquals(1000L, FakeClock(1000L).nowMs())
+    }
+
+    @Test
+    fun `global timeline includes replies newest first and hides unsafe posts`() {
+        val engine = FeedRankingEngine(random = Random(1))
+        val accounts = listOf(
+            account("owner", human = true),
+            account("alice"),
+            account("muted_user", muted = true),
+            account("blocked_user", blocked = true),
+        ).associateBy { it.id }
+        val posts = listOf(
+            post("root", "alice", createdAt = 100),
+            post("reply", "owner", createdAt = 300).copy(replyToPostId = "root"),
+            post("newer", "alice", createdAt = 200),
+            post("hidden", "alice", createdAt = 400).copy(isHiddenBySafety = true),
+            post("blocked_analysis", "alice", createdAt = 500),
+            post("muted_post", "muted_user", createdAt = 600),
+            post("blocked_post", "blocked_user", createdAt = 700),
+        )
+        val analyses = mapOf(
+            "blocked_analysis" to analysis("blocked_analysis").copy(safetyStatus = SafetyStatus.BLOCKED),
+        )
+
+        val global = engine.buildGlobalTimeline(posts, analyses, accounts)
+
+        assertEquals(listOf("reply", "newer", "root"), global.map { it.post.id })
     }
 }

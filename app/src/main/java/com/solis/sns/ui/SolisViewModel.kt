@@ -30,6 +30,7 @@ import com.solis.sns.data.local.entity.SettingsChatMessageEntity
 import com.solis.sns.data.local.prefs.McpBindMode
 import com.solis.sns.data.local.prefs.SolisSettings
 import com.solis.sns.domain.algorithm.InteractionEventType
+import com.solis.sns.domain.algorithm.ScoredPost
 import com.solis.sns.domain.safety.OutputSafetyFilter
 import com.solis.sns.domain.safety.ProviderSafetyPolicy
 import com.solis.sns.domain.settings.SettingDanger
@@ -141,6 +142,11 @@ class SolisViewModel(
         .stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
 
     val mcpServerState = container.mcpServer.state
+
+    // Last computed home feed per tab, kept here so returning from
+    // compose/reply shows the previous list immediately instead of a
+    // loading state while the feed is recomputed.
+    var homeFeedCache: Map<Int, List<ScoredPost>> = emptyMap()
 
     private val _isRunningCycle = MutableStateFlow(false)
     val isRunningCycle: StateFlow<Boolean> = _isRunningCycle.asStateFlow()

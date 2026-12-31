@@ -27,6 +27,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import com.solis.sns.ui.SolisViewModel
+import com.solis.sns.ui.solisAnimateItem
 import com.solis.sns.ui.components.SolisAvatar
 import com.solis.sns.ui.components.formatRelativeTimeJa
 
@@ -89,7 +90,7 @@ fun NotificationsScreen(
                         else -> "がリアクションしました"
                     }
                     Row(
-                        modifier = Modifier
+                        modifier = solisAnimateItem()
                             .fillMaxWidth()
                             .clickable {
                                 if (!notif.targetPostId.isNullOrBlank()) {

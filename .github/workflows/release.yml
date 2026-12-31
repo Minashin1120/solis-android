@@ -4,11 +4,13 @@ on:
   push:
     tags:
       - "v*"
-    branches:
-      - "main"
-      - "master"
-    paths:
-      - "app/build.gradle.kts"
+  # Automatic release: when Android CI succeeds for a push to main,
+  # bump the patch version and publish a release. Documentation-only
+  # pushes never start Android CI (paths-ignore), so they never release.
+  workflow_run:
+    workflows: ["Android CI"]
+    types: [completed]
+    branches: [main]
   workflow_dispatch:
     inputs:
       tag:
@@ -25,37 +27,99 @@ permissions:
 
 jobs:
   release:
+    # workflow_run also fires for pull-request CI; only a successful CI
+    # run for a push to main may trigger an automatic release.
+    if: >-
+      github.event_name != 'workflow_run' ||
+      (github.event.workflow_run.conclusion == 'success' &&
+       github.event.workflow_run.event == 'push' &&
+       github.event.workflow_run.head_branch == 'main')
     runs-on: ubuntu-latest
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.workflow_run.head_sha || github.ref }}
+          fetch-depth: 0
 
       - name: Resolve release tag and check if release is needed
         id: meta
         shell: bash
         run: |
+          echo "bump=false" >> "$GITHUB_OUTPUT"
           if [ "${{ github.event_name }}" = "workflow_dispatch" ] && [ -n "${{ inputs.tag }}" ]; then
             TAG_NAME="${{ inputs.tag }}"
           elif [[ "${{ github.ref }}" == refs/tags/* ]]; then
             TAG_NAME="${GITHUB_REF_NAME}"
           else
+            # Automatic release after a successful Android CI run on main.
+            # If main moved past the CI head only through bot commits
+            # (Room schema regeneration, a previous automatic version
+            # bump), fast-forward to it. If a newer human commit landed,
+            # its own CI run will trigger the release, so skip here.
+            git fetch origin main
+            if [ "$(git rev-parse HEAD)" != "$(git rev-parse origin/main)" ]; then
+              if git merge-base --is-ancestor HEAD origin/main && \
+                 [ -z "$(git log --format='%an %s' HEAD..origin/main | grep -v 'github-actions\[bot\]' | grep -v '\[skip ci\]')" ]; then
+                git reset --hard origin/main
+              else
+                echo "main has moved past this CI run; a newer run will release. Skipping."
+                echo "should_release=false" >> "$GITHUB_OUTPUT"
+                exit 0
+              fi
+            fi
+            # Never release bot commits (schema regeneration, automatic
+            # version bumps). Their pushes use GITHUB_TOKEN and do not
+            # start CI, so this is a second line of defence.
+            AUTHOR=$(git log -1 --format='%an')
+            SUBJECT=$(git log -1 --format='%s')
+            if [ "$AUTHOR" = "github-actions[bot]" ] || [[ "$SUBJECT" == *"[skip ci]"* ]]; then
+              echo "HEAD is a bot/skip-ci commit; skipping automatic release."
+              echo "should_release=false" >> "$GITHUB_OUTPUT"
+              exit 0
+            fi
             VERSION_NAME=$(grep -m1 'versionName = "' app/build.gradle.kts | sed -E 's/.*versionName = "([^"]+)".*/\1/')
             if [ -z "$VERSION_NAME" ]; then
               echo "Could not determine versionName from app/build.gradle.kts"
               exit 1
             fi
-            TAG_NAME="v${VERSION_NAME}"
-          fi
-          echo "tag_name=${TAG_NAME}" >> "$GITHUB_OUTPUT"
-
-          if [ "${{ github.event_name }}" = "push" ] && [[ "${{ github.ref }}" == refs/heads/* ]]; then
-            if git ls-remote --exit-code --tags origin "refs/tags/${TAG_NAME}" >/dev/null 2>&1; then
-              echo "Tag ${TAG_NAME} already exists; skipping automatic release."
-              echo "should_release=false" >> "$GITHUB_OUTPUT"
-              exit 0
+            if git ls-remote --exit-code --tags origin "refs/tags/v${VERSION_NAME}" >/dev/null 2>&1; then
+              # Current version is already released: bump patch + code.
+              IFS=. read -r MAJOR MINOR PATCH <<< "$VERSION_NAME"
+              TAG_NAME="v${MAJOR}.${MINOR}.$((PATCH + 1))"
+              echo "bump=true" >> "$GITHUB_OUTPUT"
+              echo "version_name=${MAJOR}.${MINOR}.$((PATCH + 1))" >> "$GITHUB_OUTPUT"
+            else
+              # A manual version bump is waiting: release it as-is.
+              TAG_NAME="v${VERSION_NAME}"
             fi
           fi
+          echo "tag_name=${TAG_NAME}" >> "$GITHUB_OUTPUT"
+          echo "RELEASE_TARGET=$(git rev-parse HEAD)" >> "$GITHUB_ENV"
           echo "should_release=true" >> "$GITHUB_OUTPUT"
+
+      - name: Bump patch version and push
+        if: steps.meta.outputs.should_release == 'true' && steps.meta.outputs.bump == 'true'
+        shell: bash
+        run: |
+          VERSION_NAME="${{ steps.meta.outputs.version_name }}"
+          VERSION_CODE=$(grep -m1 'versionCode = ' app/build.gradle.kts | sed -E 's/.*versionCode = ([0-9]+).*/\1/')
+          sed -i -E "s/versionCode = [0-9]+/versionCode = $((VERSION_CODE + 1))/" app/build.gradle.kts
+          sed -i -E "s/versionName = \"[^\"]+\"/versionName = \"${VERSION_NAME}\"/" app/build.gradle.kts
+          grep -m1 'versionCode' app/build.gradle.kts
+          grep -m1 'versionName = "' app/build.gradle.kts
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add app/build.gradle.kts
+          git commit -m "chore: release v${VERSION_NAME} [skip ci]"
+          # GITHUB_TOKEN pushes do not trigger workflows, and the commit
+          # also carries [skip ci], so this cannot loop into another CI
+          # run or release.
+          if ! git push origin HEAD:main; then
+            git pull --rebase origin main
+            git push origin HEAD:main
+          fi
+          echo "RELEASE_TARGET=$(git rev-parse HEAD)" >> "$GITHUB_ENV"
 
       - name: Set up JDK 21
         if: steps.meta.outputs.should_release == 'true'
@@ -117,7 +181,7 @@ jobs:
         with:
           tag_name: ${{ steps.meta.outputs.tag_name }}
           name: Solis ${{ steps.meta.outputs.tag_name }}
-          target_commitish: ${{ github.sha }}
+          target_commitish: ${{ env.RELEASE_TARGET }}
           generate_release_notes: true
           body: |
             Solis Android APK release.

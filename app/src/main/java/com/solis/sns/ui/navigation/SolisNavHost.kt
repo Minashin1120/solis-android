@@ -1,6 +1,14 @@
 package com.solis.sns.ui.navigation
 
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Home
@@ -22,12 +30,14 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.unit.dp
 import androidx.navigation.NavType
 import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
 import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
 import androidx.navigation.navArgument
+import com.solis.sns.ui.SolisMotion
 import com.solis.sns.ui.SolisViewModel
 import com.solis.sns.ui.compose.ComposePostScreen
 import com.solis.sns.ui.detail.PostDetailScreen
@@ -86,9 +96,19 @@ fun SolisNavHost(
     val showBottomBar = currentRoute in setOf(Routes.HOME, Routes.EXPLORE, Routes.NOTIFICATIONS, Routes.MY_PROFILE)
 
     Scaffold(
+        // Each destination has its own Scaffold/TopAppBar that applies the
+        // status-bar inset. Applying system-bar insets here as well would
+        // double the top padding and leave a blank strip above every title.
+        contentWindowInsets = WindowInsets(0.dp),
         snackbarHost = { SnackbarHost(snackbarHostState) },
         bottomBar = {
-            if (showBottomBar) {
+            AnimatedVisibility(
+                visible = showBottomBar,
+                enter = fadeIn(tween(150, easing = FastOutSlowInEasing)) +
+                    slideInVertically(tween(180, easing = FastOutSlowInEasing)) { it / 2 },
+                exit = fadeOut(tween(110, easing = FastOutSlowInEasing)) +
+                    slideOutVertically(tween(140, easing = FastOutSlowInEasing)) { it / 2 },
+            ) {
                 NavigationBar {
                     NavigationBarItem(
                         selected = currentRoute == Routes.HOME,
@@ -127,7 +147,36 @@ fun SolisNavHost(
         },
     ) { innerPadding ->
         Box(modifier = Modifier.padding(innerPadding)) {
-            NavHost(navController = navController, startDestination = Routes.HOME) {
+            val topLevelRoutes = setOf(
+                Routes.HOME,
+                Routes.EXPLORE,
+                Routes.NOTIFICATIONS,
+                Routes.MY_PROFILE,
+            )
+            NavHost(
+                navController = navController,
+                startDestination = Routes.HOME,
+                enterTransition = {
+                    if (initialState.destination.route in topLevelRoutes &&
+                        targetState.destination.route in topLevelRoutes
+                    ) {
+                        SolisMotion.topLevelEnter
+                    } else {
+                        SolisMotion.pushEnter
+                    }
+                },
+                exitTransition = {
+                    if (initialState.destination.route in topLevelRoutes &&
+                        targetState.destination.route in topLevelRoutes
+                    ) {
+                        SolisMotion.topLevelExit
+                    } else {
+                        SolisMotion.pushExit
+                    }
+                },
+                popEnterTransition = { SolisMotion.popEnter },
+                popExitTransition = { SolisMotion.popExit },
+            ) {
                 composable(Routes.HOME) {
                     HomeScreen(
                         viewModel = viewModel,

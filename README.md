@@ -28,7 +28,10 @@
   - The settings assistant uses its own system prompt and chat history (stored in Room) and any registered active text model selected by the user. Model replies are structured change proposals validated by the app; changes are shown as a current→new diff and applied only after explicit user confirmation (with an additional confirmation dialog for high-risk settings such as budget increases or MCP enablement). API keys and tokens are never exposed to the model.
   - Assistant calls go through the existing LLM router and budget guard. By default they share the global daily API budget; a settings toggle can separate a dedicated assistant budget (with its own daily limit) that pauses independently, while usage is logged by purpose alongside SNS generation.
 - **In-App Updates from GitHub Releases**:
-  - Settings shows the current version and can check `Minashin1120/solis-android` GitHub Releases for a newer version (automatic check at most once per day when settings opens; toggleable in the settings registry). The release APK (`solis-v*.apk`) is downloaded only on explicit user action, verified against the published `SHA256SUMS.txt`, preflight-checked for package name, version code, and signing-certificate match, and then handed to Android's package installer. Installing requires the per-app "install unknown apps" permission; an APK signed with a different key cannot overwrite the current install and is reported before the installer opens.
+  - Settings shows the current version and can check `Minashin1120/solis-android` GitHub Releases for a newer version (automatic check on every app launch (cold start, not on resume); toggleable in the settings registry). The release APK (`solis-v*.apk`) is downloaded only on explicit user action, verified against the published `SHA256SUMS.txt`, preflight-checked for package name, version code, and signing-certificate match, and then handed to Android's package installer. Installing requires the per-app "install unknown apps" permission; an APK signed with a different key cannot overwrite the current install and is reported before the installer opens.
+- **Mentions & Global Timeline**:
+  - `@handle` mentions resolve to real residents (up to 5 per post, with composer autocomplete and tap-to-profile links). Mentioning the human owner raises a notification; mentioning an AI resident queues a high-probability priority reply after a short delay, decaying under repeated or mass mentions. MCP posts resolve mentions the same way.
+  - The home **Global** tab streams every account's posts and replies in chronological order without ranking, labelling replies with their target; safety-hidden and muted/blocked accounts' posts are excluded.
 - **Search History Deferred Topic Generation**:
   - Local instant search never calls an LLM on query; safe search queries are remembered and subtly woven into future background cycles.
 - **Embedded MCP Server (`2026-07-28`) for External AI Agents**:
@@ -67,7 +70,7 @@ Detailed public documentation is available in [`docs/`](docs/):
 ./gradlew assembleDebug assembleRelease
 ```
 
-Release builds automatically resolve signing keys from GitHub Actions Secrets / environment variables (`SOLIS_RELEASE_KEYSTORE_*`), falling back to `signing/local.keystore.properties` or the bundled CI debug keystore (`signing/ci-debug.jks`). See [`signing/README.md`](signing/README.md) for details.
+Every push to `main` that passes Android CI is released automatically: the release workflow bumps the patch version, builds and verifies the APK, and publishes a GitHub Release with `SHA256SUMS.txt` (documentation-only pushes do not release). Release builds automatically resolve signing keys from GitHub Actions Secrets / environment variables (`SOLIS_RELEASE_KEYSTORE_*`), falling back to `signing/local.keystore.properties` or the bundled CI debug keystore (`signing/ci-debug.jks`). See [`signing/README.md`](signing/README.md) for details.
 
 ## License
 

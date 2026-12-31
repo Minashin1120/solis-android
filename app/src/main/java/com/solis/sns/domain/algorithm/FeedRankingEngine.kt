@@ -111,6 +111,34 @@ class FeedRankingEngine(
     }
 
     /**
+     * Global timeline: every visible post and reply from all accounts,
+     * newest first, with no ranking. Safety-hidden posts (and posts whose
+     * analysis is BLOCKED, except the owner's own) never appear; muted and
+     * blocked authors are excluded as in the other timelines.
+     */
+    fun buildGlobalTimeline(
+        posts: List<PostEntity>,
+        analysesByPostId: Map<String, PostAnalysisEntity>,
+        accountsById: Map<String, AccountEntity>,
+    ): List<ScoredPost> {
+        return posts
+            .filter { post ->
+                if (post.isHiddenBySafety) return@filter false
+                val author = accountsById[post.authorId] ?: return@filter false
+                if (author.isMuted || author.isBlocked) return@filter false
+                val analysis = analysesByPostId[post.id]
+                if (analysis?.safetyStatus == SafetyStatus.BLOCKED && !author.isHumanOwner) return@filter false
+                true
+            }
+            .sortedWith(compareByDescending<PostEntity> { it.createdAt }.thenByDescending { it.id })
+            .map { post ->
+                val author = accountsById.getValue(post.authorId)
+                val analysis = analysesByPostId[post.id]
+                ScoredPost(post, analysis, author, post.createdAt.toDouble(), parseTopics(analysis?.topicsJson))
+            }
+    }
+
+    /**
      * Selects an AI resident's browse mode based on configured percentages (default 75/15/10).
      */
     fun pickAiBrowseMode(

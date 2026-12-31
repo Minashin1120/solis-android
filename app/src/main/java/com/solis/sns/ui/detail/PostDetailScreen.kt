@@ -37,6 +37,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import com.solis.sns.domain.thread.ThreadChain
 import com.solis.sns.ui.SolisViewModel
+import com.solis.sns.ui.solisAnimateItem
 import com.solis.sns.ui.components.PostCard
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -160,11 +161,13 @@ fun PostDetailScreen(
                         onBookmarkClick = { viewModel.toggleBookmark(chainPost) },
                         mentionAccounts = accounts,
                         onMentionClick = onProfileClick,
-                        modifier = if (isTarget) {
-                            Modifier.background(MaterialTheme.colorScheme.surfaceVariant)
-                        } else {
-                            Modifier
-                        },
+                        modifier = solisAnimateItem().then(
+                            if (isTarget) {
+                                Modifier.background(MaterialTheme.colorScheme.surfaceVariant)
+                            } else {
+                                Modifier
+                            },
+                        ),
                     )
                     if (!isTarget) {
                         HorizontalDivider(
@@ -202,6 +205,7 @@ fun PostDetailScreen(
                         onBookmarkClick = { viewModel.toggleBookmark(reply) },
                         mentionAccounts = accounts,
                         onMentionClick = onProfileClick,
+                        modifier = solisAnimateItem(),
                     )
                 }
                 item { Spacer(Modifier.height(72.dp)) }

@@ -54,6 +54,7 @@ import com.solis.sns.domain.settings.SettingsChatProtocol
 import com.solis.sns.domain.settings.SettingsRegistry
 import com.solis.sns.domain.settings.ValidatedChange
 import com.solis.sns.ui.SolisViewModel
+import com.solis.sns.ui.solisAnimateItem
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -189,6 +190,7 @@ fun SettingsChatScreen(
                 ) {
                     items(messages, key = { it.id }) { message ->
                         SettingsChatMessageRow(
+                            modifier = solisAnimateItem(),
                             message = message,
                             settings = settings,
                             onApply = { messageId ->
@@ -293,6 +295,7 @@ fun SettingsChatScreen(
 
 @Composable
 private fun SettingsChatMessageRow(
+    modifier: Modifier = Modifier,
     message: SettingsChatMessageEntity,
     settings: com.solis.sns.data.local.prefs.SolisSettings,
     onApply: (String) -> Unit,
@@ -300,7 +303,7 @@ private fun SettingsChatMessageRow(
 ) {
     val isUser = message.role == "user"
     Row(
-        modifier = Modifier.fillMaxWidth(),
+        modifier = modifier.fillMaxWidth(),
         horizontalArrangement = if (isUser) Arrangement.End else Arrangement.Start,
     ) {
         Column(

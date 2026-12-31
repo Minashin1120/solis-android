@@ -42,6 +42,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.unit.dp
 import com.solis.sns.ui.SolisViewModel
+import com.solis.sns.ui.solisAnimateItem
 import com.solis.sns.ui.components.PostCard
 
 /**
@@ -187,6 +188,7 @@ fun ExploreScreen(
                             onBookmarkClick = { viewModel.toggleBookmark(post) },
                             mentionAccounts = accounts,
                             onMentionClick = onProfileClick,
+                            modifier = solisAnimateItem(),
                         )
                     }
                 }
@@ -228,7 +230,7 @@ fun ExploreScreen(
 
                 items(searchHistory, key = { it.id }) { entry ->
                     Row(
-                        modifier = Modifier
+                        modifier = solisAnimateItem()
                             .fillMaxWidth()
                             .clickable { executeSearch(entry.query) }
                             .padding(horizontal = 16.dp, vertical = 10.dp),

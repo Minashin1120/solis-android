@@ -10,6 +10,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.items
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
@@ -32,10 +33,13 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -43,9 +47,15 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import com.solis.sns.domain.algorithm.RankingWeights
+import com.solis.sns.domain.algorithm.ScoredPost
+import com.solis.sns.ui.SolisTabIndicator
+import com.solis.sns.ui.solisAnimateItem
 import com.solis.sns.ui.SolisViewModel
 import com.solis.sns.ui.components.PostCard
 import com.solis.sns.ui.settings.AppUpdateUiState
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
 
 private val homeJson = Json { ignoreUnknownKeys = true }
@@ -74,7 +84,14 @@ fun HomeScreen(
     val isRunningCycle by viewModel.isRunningCycle.collectAsState()
     val appUpdateState by viewModel.appUpdateState.collectAsState()
 
-    var selectedTab by remember { mutableIntStateOf(0) } // 0 = For You, 1 = Following
+    // Saveable so returning from compose/reply restores the tab and scroll
+    // position instead of resetting the timeline to the top.
+    var selectedTab by rememberSaveable { mutableIntStateOf(0) } // 0 = For You, 1 = Following, 2 = Global
+    val listStates = listOf(
+        rememberSaveable(saver = LazyListState.Saver) { LazyListState() },
+        rememberSaveable(saver = LazyListState.Saver) { LazyListState() },
+        rememberSaveable(saver = LazyListState.Saver) { LazyListState() },
+    )
 
     val accountsById = remember(accounts) { accounts.associateBy { it.id } }
     val analysesByPostId = remember(analyses) { analyses.associateBy { it.postId } }
@@ -95,28 +112,46 @@ fun HomeScreen(
             ?: RankingWeights()
     }
 
-    val feedItems = remember(posts, analysesByPostId, accountsById, activeWeights, topicAffinities, authorAffinities, followingIds, owner, selectedTab) {
-        val now = System.currentTimeMillis()
-        if (selectedTab == 0) {
-            viewModel.container.feedRankingEngine.rankForHuman(
-                posts = posts,
-                analysesByPostId = analysesByPostId,
-                accountsById = accountsById,
-                weights = activeWeights,
-                topicAffinities = topicAffinities.associate { it.topic.lowercase() to it.score },
-                authorAffinities = authorAffinities.associate { it.authorId to it.score },
-                followingIds = followingIds,
-                nowMs = now,
-            )
-        } else {
-            viewModel.container.feedRankingEngine.buildFollowingTimeline(
-                posts = posts,
-                analysesByPostId = analysesByPostId,
-                accountsById = accountsById,
-                followingIds = followingIds,
-                ownerId = owner?.id,
-            )
+    // Feed computation runs off the main thread and is debounced: posting
+    // triggers several database emissions in a row (insert, reply-count
+    // increment, analysis), and re-ranking synchronously on each one while
+    // the pop transition runs is what made the timeline stutter. The
+    // previous list stays on screen until the new one is ready.
+    var feedCache by remember { mutableStateOf(viewModel.homeFeedCache) }
+    val feedItems = feedCache[selectedTab].orEmpty()
+    val feedLoaded = feedCache.containsKey(selectedTab)
+    LaunchedEffect(posts, analysesByPostId, accountsById, activeWeights, topicAffinities, authorAffinities, followingIds, owner, selectedTab) {
+        delay(80)
+        val tab = selectedTab
+        val result = withContext(Dispatchers.Default) {
+            val engine = viewModel.container.feedRankingEngine
+            when (tab) {
+                0 -> engine.rankForHuman(
+                    posts = posts,
+                    analysesByPostId = analysesByPostId,
+                    accountsById = accountsById,
+                    weights = activeWeights,
+                    topicAffinities = topicAffinities.associate { it.topic.lowercase() to it.score },
+                    authorAffinities = authorAffinities.associate { it.authorId to it.score },
+                    followingIds = followingIds,
+                    nowMs = System.currentTimeMillis(),
+                )
+                1 -> engine.buildFollowingTimeline(
+                    posts = posts,
+                    analysesByPostId = analysesByPostId,
+                    accountsById = accountsById,
+                    followingIds = followingIds,
+                    ownerId = owner?.id,
+                )
+                else -> engine.buildGlobalTimeline(
+                    posts = posts,
+                    analysesByPostId = analysesByPostId,
+                    accountsById = accountsById,
+                )
+            }
         }
+        feedCache = feedCache + (tab to result)
+        viewModel.homeFeedCache = feedCache
     }
 
     Scaffold(
@@ -150,9 +185,13 @@ fun HomeScreen(
                         }
                     },
                 )
-                TabRow(selectedTabIndex = selectedTab) {
+                TabRow(
+                    selectedTabIndex = selectedTab,
+                    indicator = { tabPositions -> SolisTabIndicator(tabPositions, selectedTab) },
+                ) {
                     Tab(selected = selectedTab == 0, onClick = { selectedTab = 0 }, text = { Text("おすすめ") })
                     Tab(selected = selectedTab == 1, onClick = { selectedTab = 1 }, text = { Text("フォロー中") })
+                    Tab(selected = selectedTab == 2, onClick = { selectedTab = 2 }, text = { Text("全体") })
                 }
             }
         },
@@ -166,7 +205,16 @@ fun HomeScreen(
             }
         },
     ) { padding ->
-        if (feedItems.isEmpty()) {
+        if (feedItems.isEmpty() && !feedLoaded) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(padding),
+                contentAlignment = Alignment.Center,
+            ) {
+                CircularProgressIndicator()
+            }
+        } else if (feedItems.isEmpty()) {
             Box(
                 modifier = Modifier
                     .fillMaxSize()
@@ -176,7 +224,7 @@ fun HomeScreen(
             ) {
                 Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(12.dp)) {
                     Text(
-                        text = if (selectedTab == 0) "まだ投稿がありません" else "フォロー中の投稿がありません",
+                        text = if (selectedTab == 1) "フォロー中の投稿がありません" else "まだ投稿がありません",
                         style = MaterialTheme.typography.titleMedium,
                     )
                     Text(
@@ -195,11 +243,12 @@ fun HomeScreen(
             }
         } else {
             LazyColumn(
+                state = listStates[selectedTab],
                 modifier = Modifier
                     .fillMaxSize()
                     .padding(padding),
             ) {
-                items(feedItems, key = { it.post.id }) { scored ->
+                items(feedItems, key = { it.post.id }, contentType = { "post" }) { scored ->
                     val rawPost = scored.post
                     val originalPost = rawPost.repostOfPostId?.let { postsById[it] } ?: rawPost
                     val displayAuthor = accountsById[originalPost.authorId] ?: scored.author
@@ -218,6 +267,13 @@ fun HomeScreen(
                         post = originalPost,
                         author = displayAuthor,
                         repostedBy = repostedBy,
+                        replyToLabel = if (selectedTab == 2 && rawPost.replyToPostId != null) {
+                            val parentAuthorId = postsById[rawPost.replyToPostId]?.authorId
+                            val parentHandle = parentAuthorId?.let { accountsById[it]?.handle }
+                            if (parentHandle != null) "@$parentHandle への返信" else "返信"
+                        } else {
+                            null
+                        },
                         analysis = analysesByPostId[originalPost.id],
                         isLiked = originalPost.id in likedPostIds,
                         isBookmarked = originalPost.id in bookmarkedIds,
@@ -230,6 +286,7 @@ fun HomeScreen(
                         onBookmarkClick = { viewModel.toggleBookmark(originalPost) },
                         mentionAccounts = accounts,
                         onMentionClick = onProfileClick,
+                        modifier = solisAnimateItem(),
                     )
                 }
                 item { Spacer(Modifier.height(80.dp)) }

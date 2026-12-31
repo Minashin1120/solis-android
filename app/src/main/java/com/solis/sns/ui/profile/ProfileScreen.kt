@@ -43,6 +43,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import com.solis.sns.domain.profile.ProfilePostFilter
 import com.solis.sns.domain.profile.ProfilePostTab
+import com.solis.sns.ui.SolisTabIndicator
+import com.solis.sns.ui.solisAnimateItem
 import com.solis.sns.ui.SolisViewModel
 import com.solis.sns.ui.components.DebugPill
 import com.solis.sns.ui.components.PostCard
@@ -218,7 +220,12 @@ fun ProfileScreen(
                 }
 
                 item {
-                    TabRow(selectedTabIndex = selectedTab.ordinal) {
+                    TabRow(
+                        selectedTabIndex = selectedTab.ordinal,
+                        indicator = { tabPositions ->
+                            SolisTabIndicator(tabPositions, selectedTab.ordinal)
+                        },
+                    ) {
                         Tab(
                             selected = selectedTab == ProfilePostTab.POSTS,
                             onClick = { selectedTab = ProfilePostTab.POSTS },
@@ -267,6 +274,7 @@ fun ProfileScreen(
                         onBookmarkClick = { viewModel.toggleBookmark(displayPost) },
                         mentionAccounts = accounts,
                         onMentionClick = onProfileClick,
+                        modifier = solisAnimateItem(),
                     )
                 }
                 item { Spacer(Modifier.height(72.dp)) }
