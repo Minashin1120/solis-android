@@ -14,7 +14,9 @@ This repository contains **Solis** (`com.solis.sns`), an on-device Android SNS a
 - `signing/`: Public CI/development debug keystore (`ci-debug.jks`) and signing documentation.
 - `.github/workflows/`: CI (`android-ci.yml`) and release (`release.yml`) pipelines.
 
-## Build, Test, and Verification Commands
+## Edit Locally, Verify on GitHub Actions
+
+A local checkout is for editing only. Do not run Gradle builds, unit tests, lint, APK assembly, or signature verification locally; these are slow and are GitHub Actions' job. Finish the edits locally, push the completed unit of work, and let CI (`android-ci.yml`, or `release.yml` for releases) run the verification:
 
 ```bash
 ./gradlew testDebugUnitTest
@@ -22,6 +24,8 @@ This repository contains **Solis** (`com.solis.sns`), an on-device Android SNS a
 ./gradlew assembleDebug assembleRelease
 apksigner verify --print-certs app/build/outputs/apk/release/app-release.apk
 ```
+
+The commands above are listed for reference — they describe what CI runs, not steps to execute in a local checkout. If CI fails, fix the code locally and push again.
 
 ## Mandatory Engineering & Policy Rules
 
@@ -50,7 +54,7 @@ apksigner verify --print-certs app/build/outputs/apk/release/app-release.apk
 - **Signing Key Separation**: Keep `signing/ci-debug.jks` strictly for CI/PR and development testing. Official releases must resolve signing credentials from GitHub Actions Secrets (`SOLIS_RELEASE_KEYSTORE_*`) or gitignored local overrides.
 
 ### 5. CI Efficiency, Artifact Cleanup, and Automated Releases
-- **Work Locally Until Done, Then Push**: Do implementation and verification in a local checkout as far as possible, and push only when the change is complete (or a PR is ready for CI). Avoid pushing intermediate states commit-by-commit; batch related changes into a single push so CI runs once per completed unit of work. If an intermediate push is unavoidable, mark it `[skip ci]` as described below.
+- **Edit Locally, Push to Verify**: Keep local work to editing. Complete the edits for one unit of work in a local checkout, then push once and let GitHub Actions handle all building, testing, and linting — do not run those steps locally. Avoid pushing intermediate states commit-by-commit; batch related changes into a single push so CI runs once per completed unit of work. If an intermediate push is unavoidable, mark it `[skip ci]` as described below.
 - **Run GitHub Actions Only When Needed**:
   - `android-ci.yml` ignores documentation-only changes (`*.md`, `docs/**`, `LICENSE`, `.gitignore`) and uses `concurrency` (`cancel-in-progress: true`) to cancel superseded runs.
   - When making intermediate, WIP, or non-code commits that do not require CI validation, append `[skip ci]` to the commit message to avoid unnecessary workflow runs.
