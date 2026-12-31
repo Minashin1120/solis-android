@@ -108,6 +108,8 @@ class AiAccountGenerator(
                 appendLine("興味トピックの1つに「$seedTopicFromSearch」を自然に含めてください。")
             }
             appendLine("表示名はリアルな日本のネットネーム（ひらがな・漢字・カタカナ・英字を適度に混ぜる）にし、handle は半角英数字とアンダースコアのみ（4〜15文字）にしてください。")
+            appendLine("表示名と handle は完全に架空のものにしてください。実在の著名人・配信者・YouTuber・VTuber・ブランド・企業名と同一または紛らわしい名前は絶対に使わないでください。")
+            appendLine("speakingStyle は常体（タメ口）を基本とし、この住民だけの語彙・口癖・語尾の癖を具体的に書いてください。同じアーキタイプの他住民と被る定型句は避けてください。")
             appendLine("JSON出力例:")
             appendLine("""{"displayName":"もっちー@珈琲","handle":"mocchi_coffee","bio":"在宅エンジニア。美味しいコーヒーとキーボード沼。","interests":["コーヒー","プログラミング","散歩"],"speakingStyle":"やわらかいタメ口、たまに絵文字","personalitySummary":"穏やかで好奇心旺盛","activeHours":[8,9,12,13,19,20,21,22,23]}""")
         }
@@ -137,15 +139,23 @@ class AiAccountGenerator(
         }
 
         val fallbackName = "住民_${random.nextInt(100, 999)}"
-        val displayName = parsed?.displayName?.takeIf {
-            it.isNotBlank() && OutputSafetyFilter.inspectPostText(it, 40).allowed
-        } ?: fallbackName
-        val rawHandle = parsed?.handle
+        val candidateHandle = parsed?.handle
             ?.lowercase()
             ?.replace(Regex("[^a-z0-9_]"), "")
             ?.take(16)
             ?.takeIf { it.length >= 3 }
-            ?: "user_${UUID.randomUUID().toString().take(6)}"
+        val nameBlocked = PersonaNameGuard.isBlocked(
+            parsed?.displayName.orEmpty(),
+            candidateHandle.orEmpty(),
+        )
+        val displayName = parsed?.displayName?.takeIf {
+            !nameBlocked && it.isNotBlank() && OutputSafetyFilter.inspectPostText(it, 40).allowed
+        } ?: fallbackName
+        val rawHandle = if (nameBlocked) {
+            "user_${UUID.randomUUID().toString().take(6)}"
+        } else {
+            candidateHandle ?: "user_${UUID.randomUUID().toString().take(6)}"
+        }
         val uniqueHandle = ensureUniqueHandle(rawHandle)
 
         val safeBio = parsed?.bio?.takeIf {
@@ -170,7 +180,10 @@ class AiAccountGenerator(
                 handle = uniqueHandle,
                 bio = safeBio,
                 interests = interests,
-                speakingStyle = parsed?.speakingStyle.orEmpty().ifBlank { spec.styleGuidanceJa },
+                speakingStyle = listOf(
+                    parsed?.speakingStyle.orEmpty().ifBlank { spec.styleGuidanceJa },
+                    PostStylePlanner.voiceGuidanceFor(uniqueHandle),
+                ).joinToString("。"),
                 personalitySummary = parsed?.personalitySummary.orEmpty().ifBlank { spec.labelJa },
                 activeHours = activeHours,
             ),

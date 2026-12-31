@@ -309,6 +309,9 @@ interface AlgorithmDao {
     @Query("SELECT * FROM user_author_affinities ORDER BY score DESC")
     suspend fun getAllAuthorAffinities(): List<UserAuthorAffinityEntity>
 
+    @Query("SELECT * FROM user_author_affinities ORDER BY score DESC")
+    fun observeAuthorAffinities(): Flow<List<UserAuthorAffinityEntity>>
+
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun upsertAuthorAffinity(entity: UserAuthorAffinityEntity)
 

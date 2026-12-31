@@ -67,6 +67,7 @@ fun HomeScreen(
     val bookmarks by viewModel.bookmarks.collectAsState()
     val weightVersions by viewModel.weightVersions.collectAsState()
     val topicAffinities by viewModel.topicAffinities.collectAsState()
+    val authorAffinities by viewModel.authorAffinities.collectAsState()
     val isRunningCycle by viewModel.isRunningCycle.collectAsState()
 
     var selectedTab by remember { mutableIntStateOf(0) } // 0 = For You, 1 = Following
@@ -90,7 +91,7 @@ fun HomeScreen(
             ?: RankingWeights()
     }
 
-    val feedItems = remember(posts, analysesByPostId, accountsById, activeWeights, topicAffinities, followingIds, owner, selectedTab) {
+    val feedItems = remember(posts, analysesByPostId, accountsById, activeWeights, topicAffinities, authorAffinities, followingIds, owner, selectedTab) {
         val now = System.currentTimeMillis()
         if (selectedTab == 0) {
             viewModel.container.feedRankingEngine.rankForHuman(
@@ -99,7 +100,8 @@ fun HomeScreen(
                 accountsById = accountsById,
                 weights = activeWeights,
                 topicAffinities = topicAffinities.associate { it.topic.lowercase() to it.score },
-                authorAffinities = emptyMap(),
+                authorAffinities = authorAffinities.associate { it.authorId to it.score },
+                followingIds = followingIds,
                 nowMs = now,
             )
         } else {

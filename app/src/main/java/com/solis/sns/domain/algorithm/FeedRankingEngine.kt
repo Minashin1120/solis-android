@@ -34,6 +34,12 @@ class FeedRankingEngine(
     private val random: Random = Random.Default,
     private val json: Json = Json { ignoreUnknownKeys = true },
 ) {
+    companion object {
+        const val IN_NETWORK_BOOST = 0.35
+        const val NEGATIVE_AUTHOR_MULTIPLIER = 1.6
+        const val CATEGORY_AFFINITY_SHARE = 0.7
+    }
+
 
     fun rankForHuman(
         posts: List<PostEntity>,
@@ -43,6 +49,7 @@ class FeedRankingEngine(
         topicAffinities: Map<String, Double>,
         authorAffinities: Map<String, Double>,
         seenPostIds: Set<String> = emptySet(),
+        followingIds: Set<String> = emptySet(),
         nowMs: Long,
     ): List<ScoredPost> {
         val visible = posts.filter { post ->
@@ -69,10 +76,13 @@ class FeedRankingEngine(
                 isSeen = post.id in seenPostIds,
                 nowMs = nowMs,
             )
-            ScoredPost(post, analysis, author, baseScore, topics)
+            // In-network boost: followed authors get a RealGraph-style lift,
+            // but out-of-network candidates stay in the mix for discovery.
+            val inNetworkBoost = if (post.authorId in followingIds) IN_NETWORK_BOOST else 0.0
+            ScoredPost(post, analysis, author, baseScore + inNetworkBoost, topics)
         }.sortedByDescending { it.score }
 
-        return applyDiversityRerank(rawScored)
+        return applyDiversityRerank(mixInAndOutOfNetwork(rawScored, followingIds))
     }
 
     fun buildFollowingTimeline(
@@ -244,11 +254,18 @@ class FeedRankingEngine(
             weights.qualityScore * 0.5
         }
 
-        val topicScore = if (topics.isEmpty()) {
+        val freeTopics = topics.filter { PostCategories.categoryOfTag(it) == null }
+        val categories = topics.mapNotNull { PostCategories.categoryOfTag(it) }
+            .ifEmpty { PostCategories.classify(freeTopics, post.content) }
+        val topicScore = if (freeTopics.isEmpty()) {
             0.0
         } else {
-            topics.map { t -> topicAffinities[t.lowercase()] ?: topicAffinities[t] ?: 0.0 }.average()
+            freeTopics.map { t -> topicAffinities[t.lowercase()] ?: topicAffinities[t] ?: 0.0 }.average()
         }
+        // Fixed-category affinity generalizes beyond exact free-text tags.
+        val categoryScore = categories
+            .map { c -> topicAffinities[PostCategories.tag(c)] ?: 0.0 }
+            .average()
 
         val social = ln(1.0 + engagementScore(post).coerceAtLeast(0.0))
         val ageHours = ((nowMs - post.createdAt).coerceAtLeast(0L)).toDouble() / 3_600_000.0
@@ -256,9 +273,18 @@ class FeedRankingEngine(
         val explore = random.nextDouble() * weights.explorationRate
         val seenPenalty = if (isSeen) 0.55 else 0.0
 
+        // Negative author affinity (not-interested / mute / block / short
+        // dwell) counts extra: pushing away a disliked author matters more
+        // than a small positive nudge.
+        val authorTerm = if (authorAffinity < 0) {
+            weights.authorAffinity * authorAffinity * NEGATIVE_AUTHOR_MULTIPLIER
+        } else {
+            weights.authorAffinity * authorAffinity
+        }
         return featScore +
             weights.topicAffinity * topicScore +
-            weights.authorAffinity * authorAffinity +
+            weights.topicAffinity * CATEGORY_AFFINITY_SHARE * categoryScore +
+            authorTerm +
             weights.socialEngagement * social +
             weights.freshness * freshness +
             explore - seenPenalty
@@ -290,6 +316,31 @@ class FeedRankingEngine(
                 }
             }
             result.add(remaining.removeAt(bestIdx))
+        }
+        return result
+    }
+
+    /**
+     * Interleaves in-network (followed) and out-of-network candidates so
+     * neither completely crowds out the other: roughly 2 in-network slots
+     * per 1 out-of-network slot near the top, score order kept within each.
+     */
+    private fun mixInAndOutOfNetwork(
+        sorted: List<ScoredPost>,
+        followingIds: Set<String>,
+    ): List<ScoredPost> {
+        if (followingIds.isEmpty() || sorted.size <= 3) return sorted
+        val inNet = sorted.filter { it.post.authorId in followingIds }.toMutableList()
+        val outNet = sorted.filter { it.post.authorId !in followingIds }.toMutableList()
+        if (inNet.isEmpty() || outNet.isEmpty()) return sorted
+        val result = mutableListOf<ScoredPost>()
+        while (inNet.isNotEmpty() || outNet.isNotEmpty()) {
+            repeat(2) { if (inNet.isNotEmpty()) result.add(inNet.removeAt(0)) }
+            if (outNet.isNotEmpty()) result.add(outNet.removeAt(0))
+            if (inNet.isEmpty()) {
+                result.addAll(outNet)
+                outNet.clear()
+            }
         }
         return result
     }

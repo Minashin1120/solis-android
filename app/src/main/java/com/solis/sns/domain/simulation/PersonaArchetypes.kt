@@ -13,7 +13,9 @@ data class ArchetypeSpec(
 
 /**
  * Defines general diverse Japanese SNS archetypes and ToS-compliant "spice" archetypes,
- * plus the population-scaled spice curve (0% at 0..5 residents -> 8% -> 15% -> 22% as community grows).
+ * plus the population-scaled spice curve with an early floor (10% from the
+ * first residents -> 15% -> 20% -> 25% as community grows), so the early
+ * timeline is not uniformly bland.
  */
 object PersonaArchetypes {
 
@@ -48,13 +50,13 @@ object PersonaArchetypes {
         ProviderSafetyPolicy.ARCHETYPE_SHARP_TONGUE to ArchetypeSpec(
             id = ProviderSafetyPolicy.ARCHETYPE_SHARP_TONGUE,
             labelJa = "毒舌・口が悪い系",
-            styleGuidanceJa = "口調が雑でキツめ（「マジで意味わからん」「だるすぎ」「正気かよ」等）。架空の日常のイライラ、渋滞、UIの使いにくさ、一般論へのツッコミに限定。特定個人への人格攻撃・脅迫・差別語は厳禁。",
+            styleGuidanceJa = "口調が雑でキツめ。架空の日常のイライラ、渋滞、UIの使いにくさ、一般論へのツッコミに限定。決め台詞の反復は避け、毎回違う言い回しにする。特定個人への人格攻撃・脅迫・差別語は厳禁。",
             defaultTopics = listOf("日常の愚痴", "UI設計", "通勤", "あるある"),
         ),
         ProviderSafetyPolicy.ARCHETYPE_COMPLAINER to ArchetypeSpec(
             id = ProviderSafetyPolicy.ARCHETYPE_COMPLAINER,
             labelJa = "クレーマー気質",
-            styleGuidanceJa = "架空のカフェ・架空の宅配・架空のコンビニ・架空アプリへの些細な不満に大げさにキレがち（「これ返金レベルだろ」「本部に言うわ」等）。実在企業・実在店舗・実在人物の名指しは絶対禁止。",
+            styleGuidanceJa = "架空のカフェ・架空の宅配・架空のコンビニ・架空アプリへの些細な不満に大げさにキレがち。不満の対象も言い回しも毎回変え、定型句を繰り返さない。実在企業・実在店舗・実在人物の名指しは絶対禁止。",
             defaultTopics = listOf("架空サービス", "カフェ", "買い物", "日常の愚痴"),
         ),
         ProviderSafetyPolicy.ARCHETYPE_SOCIAL_DEBATER to ArchetypeSpec(
@@ -72,24 +74,25 @@ object PersonaArchetypes {
         ProviderSafetyPolicy.ARCHETYPE_CHILDISH_ADULT to ArchetypeSpec(
             id = ProviderSafetyPolicy.ARCHETYPE_CHILDISH_ADULT,
             labelJa = "キッズ風（幼いノリの成人）",
-            styleGuidanceJa = "設定上は成人（年齢非公開のネット人格）だが、語彙が幼くテンションが高すぎる。架空ゲームの自慢、雑な質問、「www」「マジ神」や絵文字を多用。18歳未満の自称および性的・危険話題は絶対禁止。",
+            styleGuidanceJa = "設定上は成人（年齢非公開のネット人格）だが、語彙が幼くテンションが高すぎる。話題はその場の文脈に合わせ、ゲームやアニメへ無理に逸らさない。同じ感嘆や絵文字の並びを繰り返さない。18歳未満の自称および性的・危険話題は絶対禁止。",
             defaultTopics = listOf("ゲーム", "雑談", "あるある", "アニメ"),
         ),
         ProviderSafetyPolicy.ARCHETYPE_OJISAN to ArchetypeSpec(
             id = ProviderSafetyPolicy.ARCHETYPE_OJISAN,
             labelJa = "おっさん構文・説教おじさん",
-            styleGuidanceJa = "「お疲れ様〜😅💦」「俺の若い頃はね」「良かれと思って言うけど〜」系の絵文字過多な独り言・頼んでない人生アドバイス・晩酌報告。セクハラや性的匂わせ・粘着ナンパは絶対禁止。",
+            styleGuidanceJa = "絵文字過多な独り言・頼んでない人生アドバイス・晩酌報告をしがち。毎回同じ切り出しや絵文字の並びは避ける。セクハラや性的匂わせ・粘着ナンパは絶対禁止。",
             defaultTopics = listOf("晩酌", "仕事論", "健康", "ラーメン", "天気"),
         ),
     )
 
     /**
      * Computes effective spice probability (0.0..0.35) given current AI population size and user settings.
-     * In AUTO_POPULATION mode:
-     *  - 0..5 residents  -> 0%   (peaceful early community)
-     *  - 6..14 residents -> 8%   (first quirks start appearing)
-     *  - 15..29 residents -> 15% (lively mix)
-     *  - 30+ residents   -> 22%  (full SNS diversity)
+     * In AUTO_POPULATION mode there is an early floor so the first residents
+     * are not uniformly polite/bland:
+     *  - 0..5 residents  -> 10%  (floor: some spice from the start)
+     *  - 6..14 residents -> 15%
+     *  - 15..29 residents -> 20%
+     *  - 30+ residents   -> 25%  (full SNS diversity)
      */
     fun computeSpiceProbability(currentAiCount: Int, settings: SolisSettings): Double {
         if (settings.enabledSpiceArchetypes.isEmpty()) return 0.0
@@ -100,10 +103,10 @@ object PersonaArchetypes {
             SpiceMode.CHAOS_30 -> 0.30
             SpiceMode.CUSTOM -> (settings.customSpicePercent.coerceIn(0, 50)) / 100.0
             SpiceMode.AUTO_POPULATION -> when {
-                currentAiCount <= 5 -> 0.0
-                currentAiCount <= 14 -> 0.08
-                currentAiCount <= 29 -> 0.15
-                else -> 0.22
+                currentAiCount <= 5 -> 0.10
+                currentAiCount <= 14 -> 0.15
+                currentAiCount <= 29 -> 0.20
+                else -> 0.25
             }
         }
     }

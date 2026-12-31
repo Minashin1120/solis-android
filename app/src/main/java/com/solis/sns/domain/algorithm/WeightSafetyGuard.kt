@@ -25,13 +25,22 @@ data class RankingWeights(
  * Layer 4 Safety: Prevents radicalization and runaway drift in LLM-proposed ranking weights.
  * Enforces:
  * - Max step delta per optimization cycle: +/- 0.25
- * - Controversy upper cap: <= +0.80
+ * - Controversy upper cap: <= +0.80, and a floor so self-improvement
+ *   cannot drift the feed toward uniformly bland content
  * - Quality lower floor: >= +0.20
+ * - Floors for humor / relatability / conversational / creativity so the
+ *   objective stays engagement- and human-likeness-oriented, not
+ *   quality/informativeness-only
  * - Exploration rate floor: >= 0.08
  */
 object WeightSafetyGuard {
     const val MAX_STEP_DELTA = 0.25
     const val MAX_CONTROVERSY_WEIGHT = 0.80
+    const val MIN_CONTROVERSY_WEIGHT = 0.10
+    const val MIN_HUMOR_WEIGHT = 0.25
+    const val MIN_RELATABILITY_WEIGHT = 0.30
+    const val MIN_CONVERSATIONAL_WEIGHT = 0.25
+    const val MIN_CREATIVITY_WEIGHT = 0.25
     const val MIN_QUALITY_WEIGHT = 0.20
     const val MIN_EXPLORATION_RATE = 0.08
     const val MAX_EXPLORATION_RATE = 0.45
@@ -45,11 +54,11 @@ object WeightSafetyGuard {
     fun guard(current: RankingWeights, proposed: RankingWeights): RankingWeights = RankingWeights(
         sentiment = clampStep(current.sentiment, proposed.sentiment, -1.5, 1.5),
         informativeness = clampStep(current.informativeness, proposed.informativeness, -0.5, 2.0),
-        humor = clampStep(current.humor, proposed.humor, -0.5, 2.0),
-        relatability = clampStep(current.relatability, proposed.relatability, -0.5, 2.0),
-        controversy = clampStep(current.controversy, proposed.controversy, -1.0, MAX_CONTROVERSY_WEIGHT),
-        creativity = clampStep(current.creativity, proposed.creativity, -0.5, 2.0),
-        conversational = clampStep(current.conversational, proposed.conversational, -0.5, 2.0),
+        humor = clampStep(current.humor, proposed.humor, MIN_HUMOR_WEIGHT, 2.0),
+        relatability = clampStep(current.relatability, proposed.relatability, MIN_RELATABILITY_WEIGHT, 2.0),
+        controversy = clampStep(current.controversy, proposed.controversy, MIN_CONTROVERSY_WEIGHT, MAX_CONTROVERSY_WEIGHT),
+        creativity = clampStep(current.creativity, proposed.creativity, MIN_CREATIVITY_WEIGHT, 2.0),
+        conversational = clampStep(current.conversational, proposed.conversational, MIN_CONVERSATIONAL_WEIGHT, 2.0),
         depth = clampStep(current.depth, proposed.depth, -0.5, 2.0),
         qualityScore = clampStep(current.qualityScore, proposed.qualityScore, MIN_QUALITY_WEIGHT, 2.5),
         topicAffinity = clampStep(current.topicAffinity, proposed.topicAffinity, 0.1, 2.5),
