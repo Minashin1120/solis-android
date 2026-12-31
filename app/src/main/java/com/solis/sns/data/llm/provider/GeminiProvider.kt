@@ -208,7 +208,7 @@ class GeminiProvider(
             val cachedTokens = usageObj?.get("cachedContentTokenCount")?.jsonPrimitive?.longOrNull ?: 0L
             val reasoningTokens = usageObj?.get("thoughtsTokenCount")?.jsonPrimitive?.longOrNull ?: 0L
 
-            LlmResponse(
+            return LlmResponse(
                 text = text,
                 modelId = model.modelId,
                 usage = LlmUsage(

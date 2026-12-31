@@ -203,7 +203,7 @@ class AnthropicProvider(
             val reasoningTokens = (usageObj?.get("output_tokens_details") as? JsonObject)
                 ?.get("thinking_tokens")?.jsonPrimitive?.longOrNull ?: 0L
 
-            LlmResponse(
+            return LlmResponse(
                 text = text,
                 modelId = root["model"]?.jsonPrimitive?.contentOrNull ?: model.modelId,
                 usage = LlmUsage(
