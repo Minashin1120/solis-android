@@ -45,6 +45,7 @@ class OpenAiCompatibleProvider(
         model: LlmModelConfigEntity,
         request: LlmRequest,
     ): LlmResponse = withContext(Dispatchers.IO) {
+        var result: LlmResponse? = null
         val validation = ProviderSafetyPolicy.validateEndpointUrl(provider.providerType, provider.baseUrl)
         if (!validation.isValid) {
             throw LlmCallException.ProviderError(validation.errorMessage ?: "不正なエンドポイントURL")
@@ -67,7 +68,8 @@ class OpenAiCompatibleProvider(
                     blankRetries++
                     continue
                 }
-                return@withContext response
+                result = response
+                break
             } catch (e: UnsupportedParameterException) {
                 // HTTP 400 naming an unsupported parameter: adjust the request
                 // shape (token parameter, temperature, ...) and retry instead
@@ -84,6 +86,7 @@ class OpenAiCompatibleProvider(
                 compatRetries++
             }
         }
+        result ?: throw LlmCallException.ProviderError("応答を取得できませんでした")
     }
 
     private class UnsupportedParameterException(val errorBody: String) : Exception()
