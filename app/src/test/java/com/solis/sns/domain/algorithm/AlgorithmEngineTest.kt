@@ -201,6 +201,83 @@ class AlgorithmEngineTest {
     }
 
     @Test
+    fun `AI browse feed includes replies and excludes muted blocked and hidden-parent posts`() {
+        val engine = FeedRankingEngine(random = Random(3))
+        val now = 2_000_000L
+        val viewer = account("viewer")
+        val alice = account("alice")
+        val muted = account("muted_user", muted = true)
+        val blocked = account("blocked_user", blocked = true)
+        val accounts = listOf(viewer, alice, muted, blocked).associateBy { it.id }
+        val root = post("root", alice.id, createdAt = now - 90_000L)
+        val replyToViewer = post("reply_viewer", alice.id, createdAt = now - 80_000L)
+            .copy(replyToPostId = "viewer_post", rootThreadPostId = "viewer_post")
+        val otherReply = post("reply_other", alice.id, createdAt = now - 70_000L)
+            .copy(replyToPostId = "root", rootThreadPostId = "root")
+        val mutedPost = post("muted_post", muted.id, createdAt = now - 60_000L)
+        val blockedPost = post("blocked_post", blocked.id, createdAt = now - 50_000L)
+        val hiddenRoot = post("hidden_root", alice.id, createdAt = now - 40_000L)
+            .copy(isHiddenBySafety = true)
+        val replyToHidden = post("reply_hidden", alice.id, createdAt = now - 30_000L)
+            .copy(replyToPostId = "hidden_root", rootThreadPostId = "hidden_root")
+        val analyses = listOf(root, replyToViewer, otherReply, mutedPost, blockedPost)
+            .associate { it.id to analysis(it.id) }
+
+        val feed = engine.buildAiBrowseFeed(
+            viewerAi = viewer,
+            mode = AiBrowseMode.FOR_YOU,
+            posts = listOf(root, replyToViewer, otherReply, mutedPost, blockedPost, hiddenRoot, replyToHidden),
+            analysesByPostId = analyses,
+            accountsById = accounts,
+            viewerFollowingIds = emptySet(),
+            weights = RankingWeights(),
+            nowMs = now,
+            limit = 20,
+        )
+
+        assertEquals(
+            setOf("root", "reply_viewer", "reply_other"),
+            feed.map { it.post.id }.toSet(),
+        )
+    }
+
+    @Test
+    fun `AI browse feed mixes ranked head with random sample of the rest`() {
+        val engine = FeedRankingEngine(random = Random(11))
+        val now = 2_000_000L
+        val viewer = account("viewer")
+        val alice = account("alice")
+        val accounts = mapOf(viewer.id to viewer, alice.id to alice)
+        // Strictly decreasing quality gives a strict ranking p0 > p1 > ... > p29.
+        val posts = (0 until 30).map { i ->
+            post("p$i", alice.id, createdAt = now - i * 1_000L)
+        }
+        val analyses = posts.associate { post ->
+            val i = post.id.removePrefix("p").toInt()
+            post.id to analysis(post.id, quality = 1.0 - i * 0.02)
+        }
+
+        val feed = engine.buildAiBrowseFeed(
+            viewerAi = viewer,
+            mode = AiBrowseMode.FOR_YOU,
+            posts = posts,
+            analysesByPostId = analyses,
+            accountsById = accounts,
+            viewerFollowingIds = emptySet(),
+            weights = RankingWeights(explorationRate = 0.0),
+            nowMs = now,
+            limit = 10,
+        )
+
+        assertEquals(10, feed.size)
+        // Ranked head (60%) stays in order, reaction target first.
+        assertEquals((0 until 6).map { "p$it" }, feed.take(6).map { it.post.id })
+        // The rest is sampled from below the head, not simply ranks 7-10.
+        assertTrue(feed.drop(6).all { it.post.id.removePrefix("p").toInt() >= 6 })
+        assertTrue(feed.drop(6).any { it.post.id.removePrefix("p").toInt() >= 10 })
+    }
+
+    @Test
     fun `pickAiBrowseMode respects configured distribution`() {
         val engine = FeedRankingEngine(random = Random(123))
         val counts = mutableMapOf<AiBrowseMode, Int>()

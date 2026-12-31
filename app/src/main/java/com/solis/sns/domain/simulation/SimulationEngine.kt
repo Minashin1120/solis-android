@@ -151,7 +151,7 @@ class SimulationEngine(
             autonomousAis
         }
 
-        val recentPosts = postDao.getRecentVisible(limit = 150)
+        val recentPosts = postDao.getRecentVisible(limit = 300)
         // Posts the owner marked not-interested spread less: they sink in AI
         // browse feeds and draw fewer reactions/reposts (decaying, not zero).
         val notInterestedPosts = algorithmDao?.getAllNotInterestedPosts()
@@ -197,7 +197,7 @@ class SimulationEngine(
                 viewerFollowingIds = aiFollowees,
                 weights = weights,
                 nowMs = now,
-                limit = 10,
+                limit = GenerationContext.budgetFor(settings.dailyApiCallLimit).surroundingPosts,
                 notInterestedPosts = notInterestedPosts,
             )
 
@@ -322,7 +322,10 @@ class SimulationEngine(
      * [MentionReactionPolicy]); the same decay, hourly caps and thread-depth
      * limits bound AI-to-AI conversation loops. A generation failure
      * (budget/provider) leaves the row queued for retry until expiry
-     * instead of consuming it. Generation goes through the normal
+     * instead of consuming it, and a declined probability roll schedules
+     * a later revisit (bounded attempts, decaying probability) so the
+     * resident can still notice the reply/mention after the fact.
+     * Generation goes through the normal
      * budget/safety/provider pipeline. Returns replies created.
      */
     suspend fun processPendingMentions(
@@ -364,6 +367,14 @@ class SimulationEngine(
                     mention.createdAt, now, forceDue || manualTrigger, minDelayMs,
                 )
             ) continue
+            if (!manualTrigger &&
+                MentionReactionPolicy.isRevisitPending(mention.nextReactionAt, now)
+            ) {
+                // Declined earlier; the resident has not come back to this
+                // reply/mention yet. The short-delay priority pass must not
+                // re-roll it immediately.
+                continue
+            }
             if (instantResponder &&
                 !InstantResponderPolicy.isActiveAtHour(target, currentHour)
             ) {
@@ -389,6 +400,7 @@ class SimulationEngine(
                     accountId = target.id,
                     sinceMs = now - MentionReactionPolicy.RECENT_WINDOW_MS,
                 ),
+                attempt = mention.reactionAttempts,
             )
             val result = if (random.nextDouble() < probability) {
                 contentGenerator.generateReplyWithOutcome(
@@ -406,6 +418,27 @@ class SimulationEngine(
                 // reaction can still happen after the limit lifts (the
                 // 24-hour expiry above eventually drops it).
                 continue
+            }
+            if (result == null) {
+                // The roll declined this time. Do not consume the row:
+                // schedule a revisit tens of minutes to a few hours later
+                // (bounded attempts, decaying probability) so the resident
+                // can notice the reply/mention after the fact.
+                val revisitAt = MentionReactionPolicy.revisitAtMs(
+                    mentionCreatedAtMs = mention.createdAt,
+                    nowMs = now,
+                    attemptsSoFar = mention.reactionAttempts,
+                    randomFraction = random.nextDouble(),
+                )
+                if (revisitAt != null) {
+                    mentionDao.scheduleReactionRevisit(
+                        postId = mention.postId,
+                        mentionedAccountId = mention.mentionedAccountId,
+                        attempts = mention.reactionAttempts + 1,
+                        nextReactionAt = revisitAt,
+                    )
+                    continue
+                }
             }
             val reply = result?.post
             mentionDao.markReactionProcessed(

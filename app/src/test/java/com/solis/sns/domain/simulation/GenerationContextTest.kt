@@ -57,6 +57,15 @@ class GenerationContextTest {
     }
 
     @Test
+    fun `timeline line carries relative age when now is given`() {
+        val now = 1L + 30 * 60_000L
+        val line = GenerationContext.timelineLine(ownPost("p1", "今日は眠い"), "住民", 100, nowMs = now)
+        assertTrue(line.contains("住民さん（30分前）: 今日は眠い"))
+        val noAge = GenerationContext.timelineLine(ownPost("p1", "今日は眠い"), "住民", 100)
+        assertTrue(!noAge.contains("分前"))
+    }
+
+    @Test
     fun `history block without reposts has no repost section`() {
         val block = GenerationContext.ownHistoryBlock(
             recentByAccount = listOf(ownPost("p1", "今日は眠い")),
@@ -83,5 +92,51 @@ class GenerationContextTest {
         assertTrue(
             GenerationContext.timelineLine(post, null, 90).startsWith("- 他のユーザーさん:"),
         )
+    }
+
+    @Test
+    fun `context budget scales with daily api call limit and is capped`() {
+        assertEquals(20, GenerationContext.budgetFor(120).surroundingPosts)
+        assertEquals(24, GenerationContext.budgetFor(0).surroundingPosts)
+        assertEquals(24, GenerationContext.budgetFor(10_000).surroundingPosts)
+        assertEquals(16, GenerationContext.budgetFor(60).surroundingPosts)
+        assertEquals(12, GenerationContext.budgetFor(30).surroundingPosts)
+        assertEquals(8, GenerationContext.budgetFor(120).ownPosts)
+        assertEquals(6, GenerationContext.budgetFor(120).sampledReplies)
+    }
+
+    @Test
+    fun `engagement summary names reactors and timeline line carries counts`() {
+        val post = PostEntity(
+            id = "p1",
+            authorId = "other",
+            content = "バズった",
+            likeCount = 5,
+            replyCount = 2,
+            repostCount = 1,
+            createdAt = 1L,
+        )
+        assertEquals(
+            "いいね5（A、B、Cほか2人）・返信2・リポスト1（D）",
+            GenerationContext.engagementSummary(post, listOf("A", "B", "C"), listOf("D")),
+        )
+        assertEquals(null, GenerationContext.engagementSummary(ownPost("p2", "静か")))
+        val reply = post.copy(replyToPostId = "root")
+        val line = GenerationContext.timelineLine(reply, "他の人", 90)
+        assertTrue(line.startsWith("- 他の人さんの返信:"))
+        assertTrue(line.contains("いいね5"))
+    }
+
+    @Test
+    fun `history block shows reactions to own posts`() {
+        val block = GenerationContext.ownHistoryBlock(
+            recentByAccount = listOf(ownPost("p1", "今日は眠い")),
+            ownLimit = 8,
+            repostLimit = 4,
+            contentLimit = 80,
+            originalAuthorLabel = { null },
+            engagementLabel = { "いいね3（A）" },
+        )
+        assertTrue(block.contains("今日は眠い（反応: いいね3（A））"))
     }
 }

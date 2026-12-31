@@ -132,6 +132,7 @@ class AlgorithmSelfImprovementEngine(
 
         val metricsSummary = "高評価: ${summarize(positive)} / 低評価: ${summarize(negative)}"
         val prompt = """
+${com.solis.sns.core.time.TimeContext.currentLine(clock.nowMs(), clock.zoneId())}
 現在のランキング重み JSON:
 ${json.encodeToString(currentWeights)}
 

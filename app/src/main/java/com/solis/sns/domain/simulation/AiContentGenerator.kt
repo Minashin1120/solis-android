@@ -2,6 +2,7 @@ package com.solis.sns.domain.simulation
 
 import com.solis.sns.core.media.MediaStorage
 import com.solis.sns.core.time.Clock
+import com.solis.sns.core.time.TimeContext
 import com.solis.sns.data.llm.LlmImageInput
 import com.solis.sns.data.llm.LlmMessage
 import com.solis.sns.data.llm.LlmRequest
@@ -16,6 +17,7 @@ import com.solis.sns.data.local.entity.AnalysisStatus
 import com.solis.sns.data.local.entity.ApiUsageLogEntity
 import com.solis.sns.data.local.entity.ModelRole
 import com.solis.sns.data.local.entity.PostEntity
+import com.solis.sns.data.local.entity.SafetyStatus
 import com.solis.sns.data.local.entity.SafetyFlagEntity
 import com.solis.sns.data.local.prefs.SolisSettings
 import com.solis.sns.domain.algorithm.PostAnalysisService
@@ -38,11 +40,19 @@ private data class AiPostWithOptionalImageJson(
 
 /**
  * Generates original AI posts and replies with structured context assembly:
- * - Own persona + last own posts (consistency & deduplication). Reposts the
- *   resident made are passed separately, labelled with the original author,
- *   never as the resident's own words (see [GenerationContext]).
- * - Up to 8 surrounding timeline posts (browsed via FeedRankingEngine) + top 5 trends + optional 0-1 deferred search keyword
- * - For replies: parent thread (up to 4 posts) + target images (up to settings.maxVisionImagesPerPost) + relationship context
+ * - Own persona + last own posts (consistency & deduplication), each with a
+ *   reaction summary (like/reply/repost counts and who reacted). Reposts
+ *   the resident made are passed separately, labelled with the original
+ *   author, never as the resident's own words (see [GenerationContext]).
+ * - Surrounding timeline posts browsed via FeedRankingEngine (ranked top
+ *   ~60% + random sample of the rest, replies included; count auto-sized
+ *   from the daily API call limit, default 20, cap 24) + trends +
+ *   sampled replies to the resident's own posts + optional deferred
+ *   search keyword.
+ * - For replies: parent thread (up to 6 posts) + sampled other replies
+ *   from the thread / to the resident's own posts + target reaction
+ *   summary + target images (up to settings.maxVisionImagesPerPost) +
+ *   relationship context.
  * Strict pre-publish pipeline:
  *   LLM generation -> OutputSafetyFilter (Stage 1) -> ModerationService (Stage 2 if configured) -> Save to DB -> PostAnalysisService
  * A candidate that is still safety-flagged after retries is stored
@@ -84,6 +94,14 @@ class AiContentGenerator(
     private val random: Random = Random.Default,
     private val json: Json = Json { ignoreUnknownKeys = true; isLenient = true },
 ) {
+    /** Current date/time + active-hours relation for generation prompts. */
+    private fun residentTimeLine(author: AccountEntity): String {
+        val activeHours = runCatching {
+            json.decodeFromString<List<Int>>(author.activeHoursJson)
+        }.getOrDefault(emptyList())
+        return TimeContext.residentTimeLine(clock.nowMs(), clock.zoneId(), activeHours)
+    }
+
     suspend fun generateOriginalPost(
         author: AccountEntity,
         surroundingPosts: List<PostEntity>,
@@ -92,17 +110,28 @@ class AiContentGenerator(
         settings: SolisSettings,
     ): PostEntity? {
         // Safety-hidden bodies must never enter generation context.
-        val visibleSurroundingPosts = surroundingPosts.filterNot { it.isHiddenBySafety }
+        val budget = GenerationContext.budgetFor(settings.dailyApiCallLimit)
+        val visibleSurroundingPosts = surroundingPosts
+            .filterNot { it.isHiddenBySafety }
+            .take(budget.surroundingPosts)
         // Fetch extra rows so reposts do not crowd out the resident's own
         // posts; the two are separated before entering the prompt.
-        val ownRecent = postDao.getByAuthor(author.id, limit = 12)
+        val ownRecent = postDao.getByAuthor(author.id, limit = 20)
+        val ownEngagement = engagementSummaries(ownRecent)
+        val repliesToOwn = sampledReplyContext(
+            authorId = author.id,
+            ownPostIds = ownRecent.map { it.id }.toSet(),
+            excludePostIds = visibleSurroundingPosts.map { it.id }.toSet(),
+            rootThreadPostId = null,
+            limit = budget.sampledReplies,
+        )
         val repostAuthorLabels = originalAuthorLabels(ownRecent)
         val surroundingAuthorLabels = visibleSurroundingPosts.associate { post ->
             post.id to accountDao.getById(post.authorId)?.displayName
         }
         // Topics already repeated across the immediate context are avoided
         // in new original posts so one subject cannot echo forever.
-        val contextSamples = (ownRecent + visibleSurroundingPosts.take(8)).mapNotNull { post ->
+        val contextSamples = (ownRecent + visibleSurroundingPosts).mapNotNull { post ->
             postAnalysisDao.getByPostId(post.id)?.let { analysis ->
                 TopicDiversity.TopicSample(
                     topics = runCatching {
@@ -136,22 +165,38 @@ class AiContentGenerator(
         }
 
         val userPrompt = buildString {
+            appendLine(residentTimeLine(author))
             val history = GenerationContext.ownHistoryBlock(
                 recentByAccount = ownRecent,
-                ownLimit = 5,
-                repostLimit = 3,
-                contentLimit = 100,
+                ownLimit = budget.ownPosts,
+                repostLimit = budget.ownReposts,
+                contentLimit = budget.ownContentChars,
                 originalAuthorLabel = { repostAuthorLabels[it.id] },
+                engagementLabel = { ownEngagement[it.id] },
+                nowMs = clock.nowMs(),
             )
             if (history.isNotEmpty()) appendLine(history)
+            if (repliesToOwn.isNotEmpty()) {
+                appendLine("\nあなたの投稿への最近の返信（ランダム抽出。すべて他人の発言です）:")
+                repliesToOwn.forEach { (post, label) ->
+                    appendLine(GenerationContext.timelineLine(post, label, budget.surroundingContentChars, clock.nowMs()))
+                }
+            }
             if (visibleSurroundingPosts.isNotEmpty()) {
-                appendLine("\nタイムラインの最近の雰囲気（最大8件。すべて他人の投稿です）:")
-                visibleSurroundingPosts.take(8).forEach { post ->
-                    appendLine(GenerationContext.timelineLine(post, surroundingAuthorLabels[post.id], 90))
+                appendLine("\nタイムラインの最近の雰囲気（おすすめ/フォロー中/検索から抽出、返信含む。すべて他人の投稿です）:")
+                visibleSurroundingPosts.forEach { post ->
+                    appendLine(
+                        GenerationContext.timelineLine(
+                            post,
+                            surroundingAuthorLabels[post.id],
+                            budget.surroundingContentChars,
+                            clock.nowMs(),
+                        ),
+                    )
                 }
             }
             if (topTrends.isNotEmpty()) {
-                appendLine("\n現在のトレンド（参考。無理に触れる必要はありません）: ${topTrends.take(5).joinToString(", ")}")
+                appendLine("\n現在のトレンド（参考。無理に触れる必要はありません）: ${topTrends.take(budget.trends).joinToString(", ")}")
             }
             if (avoidTopics.isNotEmpty()) {
                 appendLine("\n直近で繰り返されている話題（今回は避けて、別の話題にしてください）: ${avoidTopics.joinToString(", ")}")
@@ -170,7 +215,7 @@ class AiContentGenerator(
             expectJson = wantsImage,
             images = emptyList(),
             settings = settings,
-            recentTexts = ownRecent.map { it.content } + visibleSurroundingPosts.take(8).map { it.content },
+            recentTexts = ownRecent.map { it.content } + visibleSurroundingPosts.map { it.content },
             allowHashtag = stylePlan.allowHashtag,
             avoidTopics = avoidTopics,
         )
@@ -260,9 +305,20 @@ class AiContentGenerator(
         )
         if (!replyCapCheck.allowed) return ReplyGenerationResult(ReplyGenerationOutcome.BLOCKED)
 
-        // Build parent thread context (up to 4 posts)
-        val threadPosts = collectParentChain(targetPost, maxDepth = 4)
-        val ownRecent = postDao.getByAuthor(author.id, limit = 12)
+        val budget = GenerationContext.budgetFor(settings.dailyApiCallLimit)
+        // Build parent thread context (up to 6 posts) plus a random sample
+        // of the thread's other replies and replies to the resident's own
+        // posts, so the model sees the conversation around the target.
+        val threadPosts = collectParentChain(targetPost, maxDepth = budget.threadPosts)
+        val ownRecent = postDao.getByAuthor(author.id, limit = 16)
+        val ownEngagement = engagementSummaries(ownRecent + targetPost)
+        val sampledReplies = sampledReplyContext(
+            authorId = author.id,
+            ownPostIds = ownRecent.map { it.id }.toSet(),
+            excludePostIds = threadPosts.map { it.id }.toSet(),
+            rootThreadPostId = targetPost.rootThreadPostId ?: targetPost.id,
+            limit = budget.sampledReplies,
+        )
         val repostAuthorLabels = originalAuthorLabels(ownRecent)
         val isFollowingTarget = engagementDao.isFollowing(author.id, targetAuthor.id)
         val isFollowedByTarget = engagementDao.isFollowing(targetAuthor.id, author.id)
@@ -301,22 +357,34 @@ class AiContentGenerator(
         }
 
         val userPrompt = buildString {
+            appendLine(residentTimeLine(author))
             appendLine("返信相手: ${targetAuthor.displayName} (@${targetAuthor.handle}) / 関係性: $relationLabel")
             if ((!targetAuthor.isHumanOwner || settings.aiReadsHumanBio) && targetAuthor.bio.isNotBlank()) {
                 appendLine("相手の自己紹介: ${targetAuthor.bio.take(120)}")
             }
             val history = GenerationContext.ownHistoryBlock(
                 recentByAccount = ownRecent,
-                ownLimit = 3,
-                repostLimit = 2,
-                contentLimit = 80,
+                ownLimit = (budget.ownPosts - 3).coerceAtLeast(3),
+                repostLimit = (budget.ownReposts - 1).coerceAtLeast(1),
+                contentLimit = budget.ownContentChars,
                 originalAuthorLabel = { repostAuthorLabels[it.id] },
+                engagementLabel = { ownEngagement[it.id] },
+                nowMs = clock.nowMs(),
             )
             if (history.isNotEmpty()) appendLine(history)
             appendLine("\nスレッド文脈:")
             threadPosts.forEach { p ->
                 val a = accountDao.getById(p.authorId)
-                appendLine(GenerationContext.timelineLine(p, a?.displayName, Int.MAX_VALUE))
+                appendLine(GenerationContext.timelineLine(p, a?.displayName, Int.MAX_VALUE, clock.nowMs()))
+            }
+            ownEngagement[targetPost.id]?.let { reactions ->
+                appendLine("返信先投稿への反応: $reactions")
+            }
+            if (sampledReplies.isNotEmpty()) {
+                appendLine("\n同じスレッドの他の返信・あなたの投稿への最近の返信（ランダム抽出）:")
+                sampledReplies.forEach { (post, label) ->
+                    appendLine(GenerationContext.timelineLine(post, label, budget.surroundingContentChars, clock.nowMs()))
+                }
             }
             if (targetImages.isEmpty() && !targetAnalysis?.imageCaption.isNullOrBlank()) {
                 appendLine("対象投稿の添付画像説明: ${targetAnalysis?.imageCaption}")
@@ -417,6 +485,7 @@ class AiContentGenerator(
             "${flaggedAuthor.displayName} (@${flaggedAuthor.handle}) の投稿"
         }
         val userPrompt = buildString {
+            appendLine(residentTimeLine(author))
             appendLine("出来事: $relation に安全フラグが付き、非表示になりました。")
             appendLine("フラグのカテゴリ: ${flag.category} / 判定経路: ${flag.source} / 状態: ${flag.status}")
             appendLine("非表示投稿の本文はあなたには見えていません。本文の内容を推測したり、見たふりをしたりしないでください。")
@@ -682,6 +751,83 @@ class AiContentGenerator(
      * Resolves the original author label for each repost row in [recent], so
      * reposted text is attributed to its author instead of the reposter.
      */
+
+    /**
+     * Reaction summaries (counts + who reacted) for the given posts, so a
+     * resident can tell how its own posts and a reply target are landing.
+     * Muted/blocked reactors are counted but never named.
+     */
+    private suspend fun engagementSummaries(posts: List<PostEntity>): Map<String, String?> {
+        if (posts.none { it.likeCount > 0 || it.replyCount > 0 || it.repostCount > 0 }) {
+            return emptyMap()
+        }
+        val postIds = posts.map { it.id }.toSet()
+        val likersByPost = engagementDao.getAllLikes()
+            .filter { it.postId in postIds }
+            .groupBy({ it.postId }, { it.accountId })
+        val repostersByPost = if (posts.any { it.repostCount > 0 }) {
+            postDao.getRecentVisible(limit = 300)
+                .filter { it.repostOfPostId in postIds }
+                .groupBy({ it.repostOfPostId!! }, { it.authorId })
+        } else {
+            emptyMap()
+        }
+        val labelCache = mutableMapOf<String, String?>()
+        suspend fun labels(accountIds: List<String>): List<String> =
+            accountIds.mapNotNull { accountId ->
+                if (accountId !in labelCache) {
+                    val account = accountDao.getById(accountId)
+                    labelCache[accountId] = account
+                        ?.takeIf { !it.isMuted && !it.isBlocked }
+                        ?.displayName
+                }
+                labelCache[accountId]
+            }
+        return posts.associate { post ->
+            post.id to GenerationContext.engagementSummary(
+                post = post,
+                likerLabels = labels(likersByPost[post.id].orEmpty()),
+                reposterLabels = labels(repostersByPost[post.id].orEmpty()),
+            )
+        }
+    }
+
+    /**
+     * Random sample of replies the resident would otherwise never see:
+     * other replies in the same thread and recent replies to its own
+     * posts. Safety-hidden / analysis-BLOCKED posts and muted/blocked
+     * authors are excluded, as in the browse feed.
+     */
+    private suspend fun sampledReplyContext(
+        authorId: String,
+        ownPostIds: Set<String>,
+        excludePostIds: Set<String>,
+        rootThreadPostId: String?,
+        limit: Int,
+    ): List<Pair<PostEntity, String?>> {
+        if (limit <= 0) return emptyList()
+        val threadReplies = rootThreadPostId?.let { postDao.getThread(it) }.orEmpty()
+        val repliesToOwn = postDao.getRecentVisible(limit = 300)
+            .filter { it.replyToPostId in ownPostIds }
+        val candidates = (threadReplies + repliesToOwn)
+            .distinctBy { it.id }
+            .filter { post ->
+                post.id !in excludePostIds &&
+                    post.authorId != authorId &&
+                    post.replyToPostId != null &&
+                    !post.isHiddenBySafety &&
+                    postAnalysisDao.getByPostId(post.id)?.safetyStatus != SafetyStatus.BLOCKED
+            }
+        val labelled = mutableListOf<Pair<PostEntity, String?>>()
+        for (post in candidates.shuffled(random)) {
+            if (labelled.size >= limit) break
+            val author = accountDao.getById(post.authorId) ?: continue
+            if (author.isMuted || author.isBlocked) continue
+            labelled += post to author.displayName
+        }
+        return labelled
+    }
+
     private suspend fun originalAuthorLabels(recent: List<PostEntity>): Map<String, String?> =
         recent.filter { it.repostOfPostId != null }.associate { repost ->
             val original = repost.repostOfPostId?.let { postDao.getById(it) }

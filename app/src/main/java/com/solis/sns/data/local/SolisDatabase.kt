@@ -158,14 +158,14 @@ abstract class SolisDatabase : RoomDatabase() {
     }
 
     companion object {
-        const val SCHEMA_VERSION = 8
+        const val SCHEMA_VERSION = 9
         private const val DB_NAME = "solis.db"
 
         fun create(context: Context): SolisDatabase {
             // NOTE: fallbackToDestructiveMigration() is intentionally NOT used.
             // Future schema changes must provide explicit Migration(from, to) definitions.
             return Room.databaseBuilder(context.applicationContext, SolisDatabase::class.java, DB_NAME)
-                .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7, MIGRATION_7_8)
+                .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7, MIGRATION_7_8, MIGRATION_8_9)
                 .addCallback(singleHumanOwnerTriggerCallback())
                 .build()
         }
@@ -385,6 +385,21 @@ abstract class SolisDatabase : RoomDatabase() {
                 db.execSQL(
                     "ALTER TABLE `post_mentions` ADD COLUMN `kind` TEXT NOT NULL DEFAULT 'MENTION'",
                 )
+            }
+        }
+
+        /**
+         * v9: revisit state on the priority-reaction queue
+         * (`post_mentions.reactionAttempts` / `nextReactionAt`). A declined
+         * reaction roll reschedules the row for a later revisit instead of
+         * consuming it.
+         */
+        val MIGRATION_8_9 = object : Migration(8, 9) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    "ALTER TABLE `post_mentions` ADD COLUMN `reactionAttempts` INTEGER NOT NULL DEFAULT 0",
+                )
+                db.execSQL("ALTER TABLE `post_mentions` ADD COLUMN `nextReactionAt` INTEGER")
             }
         }
 

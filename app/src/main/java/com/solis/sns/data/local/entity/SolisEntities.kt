@@ -527,7 +527,10 @@ data class ApiUsageLogEntity(
  * post, so the replied-to resident is queued for a reaction even without an
  * explicit mention. [isReactionProcessed] tracks the queue state; a row
  * whose generation failed (budget/provider) stays unprocessed for retry
- * until the queue expiry.
+ * until the queue expiry. A row whose reaction roll declined is not
+ * consumed either: [reactionAttempts] counts declined rolls and
+ * [nextReactionAt] schedules a later revisit (bounded, decaying
+ * probability) so residents can notice a reply/mention after the fact.
  */
 @Serializable
 @Entity(
@@ -546,6 +549,9 @@ data class MentionEntity(
     val isReactionProcessed: Boolean = false,
     val reactionPostId: String? = null,
     val reactedAt: Long? = null,
+    @ColumnInfo(defaultValue = "0")
+    val reactionAttempts: Int = 0,
+    val nextReactionAt: Long? = null,
     val createdAt: Long,
 )
 

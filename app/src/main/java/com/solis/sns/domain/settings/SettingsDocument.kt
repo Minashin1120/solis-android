@@ -45,7 +45,8 @@ object SettingsDocument {
     }
 
     /** Variable part: current value of every setting, one line each. */
-    fun buildCurrentValues(settings: SolisSettings): String = buildString {
+    fun buildCurrentValues(settings: SolisSettings, currentTimeLine: String? = null): String = buildString {
+        if (!currentTimeLine.isNullOrBlank()) appendLine(currentTimeLine)
         appendLine("# 現在の設定値")
         for (d in SettingsRegistry.descriptors) {
             appendLine("- `${d.key}`: ${d.format(settings)}")

@@ -206,20 +206,46 @@ class SimulationMentionTest {
             globalSimulationPaused = false,
             timeOfDaySyncEnabled = true,
         )
-        // Probability roll declines, so the active mention is marked
-        // processed without needing a generation model.
+        // Probability roll declines: the active mention is not consumed
+        // but scheduled for a later revisit, without needing a model.
         val neverReact = object : Random() {
             override fun nextBits(bitCount: Int): Int = (1 shl bitCount) - 1
         }
-        val created = buildEngine(neverReact).processPendingMentions(
+        val engine = buildEngine(neverReact)
+        val created = engine.processPendingMentions(
             settings = settings,
             manualTrigger = false,
             forceDue = false,
             limit = 3,
         )
         assertEquals(0, created)
+        val scheduled = db.mentionDao().getByPostId(activePost.id).single()
+        assertFalse(scheduled.isReactionProcessed)
+        assertEquals(1, scheduled.reactionAttempts)
+        assertTrue((scheduled.nextReactionAt ?: 0L) > clock.nowMs())
+        assertEquals(26, db.mentionDao().getAllUnprocessed().size)
+
+        // Before the revisit time the row is not re-rolled, even on the
+        // short-delay priority pass.
+        engine.processPendingMentions(
+            settings = settings,
+            manualTrigger = false,
+            forceDue = true,
+            limit = 3,
+        )
+        assertEquals(1, db.mentionDao().getByPostId(activePost.id).single().reactionAttempts)
+
+        // After the revisit time it is rolled again (declines again), and
+        // once attempts are exhausted the row is finally consumed.
+        val noSync = SolisSettings(globalSimulationPaused = false, timeOfDaySyncEnabled = false)
+        clock.advanceMs(4 * 60 * 60 * 1000L)
+        engine.processPendingMentions(settings = noSync, manualTrigger = false, forceDue = false, limit = 30)
+        val second = db.mentionDao().getByPostId(activePost.id).single()
+        assertFalse(second.isReactionProcessed)
+        assertEquals(2, second.reactionAttempts)
+        clock.advanceMs(4 * 60 * 60 * 1000L)
+        engine.processPendingMentions(settings = noSync, manualTrigger = false, forceDue = false, limit = 30)
         assertTrue(db.mentionDao().getByPostId(activePost.id).single().isReactionProcessed)
-        assertEquals(25, db.mentionDao().getAllUnprocessed().size)
     }
 
     @Test

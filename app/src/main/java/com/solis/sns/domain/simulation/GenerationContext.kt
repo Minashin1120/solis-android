@@ -1,5 +1,6 @@
 package com.solis.sns.domain.simulation
 
+import com.solis.sns.core.time.TimeContext
 import com.solis.sns.data.local.entity.PostEntity
 
 /**
@@ -14,6 +15,64 @@ import com.solis.sns.data.local.entity.PostEntity
  * someone else's post as its own.
  */
 object GenerationContext {
+
+    /**
+     * How much of the timeline a resident model sees per generation.
+     * Sized automatically from the existing daily API call limit so a
+     * tighter budget buys a narrower view instead of more calls; every
+     * dimension is capped, so context cost stays bounded (surrounding
+     * posts are truncated to [surroundingContentChars] each).
+     */
+    data class ContextBudget(
+        val surroundingPosts: Int,
+        val ownPosts: Int,
+        val ownReposts: Int,
+        val trends: Int,
+        val threadPosts: Int,
+        val sampledReplies: Int,
+        val surroundingContentChars: Int = 70,
+        val ownContentChars: Int = 80,
+    )
+
+    /** [dailyApiCallLimit] 0 means unlimited. Default limit (120) -> 20 surrounding posts. */
+    fun budgetFor(dailyApiCallLimit: Int): ContextBudget = when {
+        dailyApiCallLimit == 0 || dailyApiCallLimit >= 240 ->
+            ContextBudget(surroundingPosts = 24, ownPosts = 8, ownReposts = 4, trends = 8, threadPosts = 6, sampledReplies = 6)
+        dailyApiCallLimit >= 120 ->
+            ContextBudget(surroundingPosts = 20, ownPosts = 8, ownReposts = 4, trends = 6, threadPosts = 6, sampledReplies = 6)
+        dailyApiCallLimit >= 60 ->
+            ContextBudget(surroundingPosts = 16, ownPosts = 6, ownReposts = 3, trends = 5, threadPosts = 5, sampledReplies = 5)
+        else ->
+            ContextBudget(surroundingPosts = 12, ownPosts = 5, ownReposts = 2, trends = 5, threadPosts = 4, sampledReplies = 4)
+    }
+
+    /**
+     * Compact reaction summary for one post, e.g.
+     * "いいね3（A、Bほか1人）・返信2・リポスト1（C）".
+     * Null when the post has no reactions yet.
+     */
+    fun engagementSummary(
+        post: PostEntity,
+        likerLabels: List<String> = emptyList(),
+        reposterLabels: List<String> = emptyList(),
+    ): String? {
+        fun named(count: Int, labels: List<String>): String {
+            val shown = labels.distinct().take(3)
+            if (shown.isEmpty()) return count.toString()
+            val rest = count - shown.size
+            val suffix = if (rest > 0) "ほか${rest}人" else ""
+            return "$count（${shown.joinToString("、")}$suffix）"
+        }
+        val parts = mutableListOf<String>()
+        if (post.likeCount > 0 || likerLabels.isNotEmpty()) {
+            parts += "いいね${named(maxOf(post.likeCount, likerLabels.size), likerLabels)}"
+        }
+        if (post.replyCount > 0) parts += "返信${post.replyCount}"
+        if (post.repostCount > 0 || reposterLabels.isNotEmpty()) {
+            parts += "リポスト${named(maxOf(post.repostCount, reposterLabels.size), reposterLabels)}"
+        }
+        return parts.takeIf { it.isNotEmpty() }?.joinToString("・")
+    }
 
     /** The account's own authored posts (reposts excluded). */
     fun ownPosts(recentByAccount: List<PostEntity>, limit: Int): List<PostEntity> =
@@ -34,11 +93,19 @@ object GenerationContext {
         repostLimit: Int,
         contentLimit: Int,
         originalAuthorLabel: (PostEntity) -> String?,
+        engagementLabel: (PostEntity) -> String? = { null },
+        nowMs: Long? = null,
     ): String = buildString {
+        fun age(post: PostEntity): String =
+            nowMs?.let { "（${TimeContext.relativeAgeLabel(post.createdAt, it)}）" } ?: ""
+
         val own = ownPosts(recentByAccount, ownLimit)
         if (own.isNotEmpty()) {
             appendLine("あなたの直近の投稿（あなた自身が書いたもの。内容が重複しないようにしてください）:")
-            own.forEach { appendLine("- ${it.content.take(contentLimit)}") }
+            own.forEach { post ->
+                val reactions = engagementLabel(post)?.let { "（反応: $it）" } ?: ""
+                appendLine("- ${post.content.take(contentLimit)}${age(post)}$reactions")
+            }
         }
         val reposts = ownReposts(recentByAccount, repostLimit)
         if (reposts.isNotEmpty()) {
@@ -46,21 +113,33 @@ object GenerationContext {
             reposts.forEach { repost ->
                 val author = originalAuthorLabel(repost)
                 if (author.isNullOrBlank()) {
-                    appendLine("- （他人の投稿のリポスト）${repost.content.take(contentLimit)}")
+                    appendLine("- （他人の投稿のリポスト）${repost.content.take(contentLimit)}${age(repost)}")
                 } else {
-                    appendLine("- （${author}さんの投稿のリポスト）${repost.content.take(contentLimit)}")
+                    appendLine("- （${author}さんの投稿のリポスト）${repost.content.take(contentLimit)}${age(repost)}")
                 }
             }
         }
     }.trimEnd()
 
-    /** One attributed timeline line: other people's posts are never anonymous. */
-    fun timelineLine(post: PostEntity, authorLabel: String?, contentLimit: Int): String {
+    /**
+     * One attributed timeline line: other people's posts are never
+     * anonymous, replies are marked as replies, and reaction counts ride
+     * along so the model can tell what is getting attention.
+     */
+    fun timelineLine(
+        post: PostEntity,
+        authorLabel: String?,
+        contentLimit: Int,
+        nowMs: Long? = null,
+    ): String {
         val label = authorLabel?.takeIf { it.isNotBlank() } ?: "他のユーザー"
-        return if (post.repostOfPostId != null) {
-            "- ${label}さんがリポストした投稿: ${post.content.take(contentLimit)}"
-        } else {
-            "- ${label}さん: ${post.content.take(contentLimit)}"
+        val head = when {
+            post.repostOfPostId != null -> "- ${label}さんがリポストした投稿"
+            post.replyToPostId != null -> "- ${label}さんの返信"
+            else -> "- ${label}さん"
         }
+        val age = nowMs?.let { "（${TimeContext.relativeAgeLabel(post.createdAt, it)}）" } ?: ""
+        val reactions = engagementSummary(post)?.let { "（$it）" } ?: ""
+        return "$head$age: ${post.content.take(contentLimit)}$reactions"
     }
 }

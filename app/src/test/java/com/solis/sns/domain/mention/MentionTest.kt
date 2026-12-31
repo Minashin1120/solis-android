@@ -85,6 +85,43 @@ class MentionTest {
     }
 
     @Test
+    fun `declined roll revisits later with decaying probability`() {
+        val base = MentionReactionPolicy.reactionProbability(1, 0, 0, attempt = 0)
+        assertEquals(base * 0.5, MentionReactionPolicy.reactionProbability(1, 0, 0, attempt = 1), 1e-9)
+        assertEquals(base * 0.25, MentionReactionPolicy.reactionProbability(1, 0, 0, attempt = 2), 1e-9)
+        // Caps still win on revisits.
+        assertEquals(0.0, MentionReactionPolicy.reactionProbability(1, 5, 0, attempt = 1), 1e-9)
+
+        val created = 1_000_000L
+        val first = MentionReactionPolicy.revisitAtMs(created, created, attemptsSoFar = 0, randomFraction = 0.0)
+        assertEquals(created + MentionReactionPolicy.REVISIT_MIN_DELAY_MS, first)
+        val last = MentionReactionPolicy.revisitAtMs(created, created, attemptsSoFar = 1, randomFraction = 1.0)
+        assertEquals(created + MentionReactionPolicy.REVISIT_MAX_DELAY_MS, last)
+        // Attempts exhausted: no more revisits.
+        assertEquals(
+            null,
+            MentionReactionPolicy.revisitAtMs(
+                created, created,
+                attemptsSoFar = MentionReactionPolicy.MAX_REVISITS,
+                randomFraction = 0.5,
+            ),
+        )
+        // A revisit that would land past the 24-hour expiry is dropped.
+        assertEquals(
+            null,
+            MentionReactionPolicy.revisitAtMs(
+                created,
+                created + MentionReactionPolicy.EXPIRY_MS - 60_000L,
+                attemptsSoFar = 0,
+                randomFraction = 0.0,
+            ),
+        )
+        assertTrue(MentionReactionPolicy.isRevisitPending(created + 60_000L, created))
+        assertFalse(MentionReactionPolicy.isRevisitPending(created, created))
+        assertFalse(MentionReactionPolicy.isRevisitPending(null, created))
+    }
+
+    @Test
     fun `service stores mentions and notifies owner and external agent only`() = runTest {
         val owner = account("owner", "owner", human = true)
         val ai = account("ai1", "ai_one")

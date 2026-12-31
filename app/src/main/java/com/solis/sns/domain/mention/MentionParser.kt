@@ -125,17 +125,55 @@ object MentionReactionPolicy {
     const val MAX_REACTIONS_PER_TARGET_PER_HOUR = 3
     const val EXPIRY_MS = 24 * 60 * 60 * 1000L
 
+    /**
+     * A declined reaction roll does not consume the queue row: the
+     * resident may notice the reply/mention later and revisit it up to
+     * [MAX_REVISITS] times, each time after a random delay of tens of
+     * minutes to a few hours and with decaying probability. The 24-hour
+     * expiry and the anti-loop caps still apply at every revisit.
+     */
+    const val MAX_REVISITS = 2
+    const val REVISIT_MIN_DELAY_MS = 30 * 60 * 1000L
+    const val REVISIT_MAX_DELAY_MS = 3 * 60 * 60 * 1000L
+
+    /** Probability multiplier for the [attempt]-th roll (0 = first roll). */
+    fun revisitFactor(attempt: Int): Double = 0.5.pow(attempt.coerceAtLeast(0))
+
     fun reactionProbability(
         mentionCountInPost: Int,
         recentMentionsFromSameAuthor: Int,
         recentReactionsByTarget: Int,
+        attempt: Int = 0,
     ): Double {
         if (recentMentionsFromSameAuthor >= MAX_RECENT_SAME_AUTHOR) return 0.0
         if (recentReactionsByTarget >= MAX_REACTIONS_PER_TARGET_PER_HOUR) return 0.0
         val massMentionFactor = 1.0 - 0.10 * (mentionCountInPost.coerceAtLeast(1) - 1)
         val repeatFactor = 0.6.pow(recentMentionsFromSameAuthor.coerceAtLeast(0))
-        return (BASE_PROBABILITY * massMentionFactor * repeatFactor).coerceIn(0.0, 0.95)
+        return (BASE_PROBABILITY * massMentionFactor * repeatFactor * revisitFactor(attempt))
+            .coerceIn(0.0, 0.95)
     }
+
+    /**
+     * When a declined row becomes due again, or null when no revisit is
+     * left (attempts exhausted, or the revisit would land past the
+     * 24-hour expiry). [randomFraction] is a uniform value in [0, 1).
+     */
+    fun revisitAtMs(
+        mentionCreatedAtMs: Long,
+        nowMs: Long,
+        attemptsSoFar: Int,
+        randomFraction: Double,
+    ): Long? {
+        if (attemptsSoFar >= MAX_REVISITS) return null
+        val span = REVISIT_MAX_DELAY_MS - REVISIT_MIN_DELAY_MS
+        val delay = REVISIT_MIN_DELAY_MS + (span * randomFraction.coerceIn(0.0, 1.0)).toLong()
+        val at = nowMs + delay
+        return at.takeIf { it <= mentionCreatedAtMs + EXPIRY_MS }
+    }
+
+    /** True while a scheduled revisit is still in the future. */
+    fun isRevisitPending(nextReactionAtMs: Long?, nowMs: Long): Boolean =
+        nextReactionAtMs != null && nowMs < nextReactionAtMs
 
     fun isDue(
         mentionCreatedAtMs: Long,

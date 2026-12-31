@@ -720,6 +720,18 @@ interface MentionDao {
         reactedAt: Long?,
     )
 
+    /** Keeps the row queued for a later revisit after a declined roll. */
+    @Query(
+        "UPDATE post_mentions SET reactionAttempts = :attempts, nextReactionAt = :nextReactionAt " +
+            "WHERE postId = :postId AND mentionedAccountId = :mentionedAccountId",
+    )
+    suspend fun scheduleReactionRevisit(
+        postId: String,
+        mentionedAccountId: String,
+        attempts: Int,
+        nextReactionAt: Long,
+    )
+
     @Query("DELETE FROM post_mentions WHERE postId = :postId")
     suspend fun deleteByPostId(postId: String)
 

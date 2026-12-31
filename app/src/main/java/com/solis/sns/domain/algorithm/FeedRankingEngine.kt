@@ -212,19 +212,41 @@ class FeedRankingEngine(
         viewerFollowingIds: Set<String>,
         weights: RankingWeights,
         nowMs: Long,
-        limit: Int = 12,
+        limit: Int = 20,
         /** Owner's not-interested marks (postId -> marked-at ms); lowers diffusion. */
         notInterestedPosts: Map<String, Long> = emptyMap(),
     ): List<ScoredPost> {
         val aiInterests = parseTopics(viewerAi.interestTopicsJson).map { it.lowercase() }.toSet()
         val postsById = posts.associateBy { it.id }
 
+        // Replies are first-class browse candidates: a resident can see
+        // replies to its own posts and other threads' replies, not only
+        // top-level posts. Safety-hidden / analysis-BLOCKED posts and
+        // muted or blocked authors never enter the candidate pool, and a
+        // reply/repost whose parent/original is hidden, blocked, deleted,
+        // or by a muted/blocked author is excluded with it.
         val candidatePosts = posts.filter { p ->
-            !p.isHiddenBySafety &&
-                p.repostOfPostId?.let { postsById[it]?.isHiddenBySafety } != true &&
-                p.authorId != viewerAi.id &&
-                p.replyToPostId == null &&
-                accountsById[p.authorId]?.isBlocked != true
+            if (p.isHiddenBySafety || p.authorId == viewerAi.id) return@filter false
+            val author = accountsById[p.authorId] ?: return@filter false
+            if (author.isMuted || author.isBlocked) return@filter false
+            if (analysesByPostId[p.id]?.safetyStatus == SafetyStatus.BLOCKED) return@filter false
+            val parent = p.replyToPostId?.let { postsById[it] }
+            if (parent?.isHiddenBySafety == true) return@filter false
+            if (parent != null &&
+                analysesByPostId[parent.id]?.safetyStatus == SafetyStatus.BLOCKED
+            ) {
+                return@filter false
+            }
+            if (p.repostOfPostId != null) {
+                val original = postsById[p.repostOfPostId] ?: return@filter false
+                if (original.isHiddenBySafety) return@filter false
+                val originalAuthor = accountsById[original.authorId] ?: return@filter false
+                if (originalAuthor.isMuted || originalAuthor.isBlocked) return@filter false
+                if (analysesByPostId[original.id]?.safetyStatus == SafetyStatus.BLOCKED) {
+                    return@filter false
+                }
+            }
+            true
         }
 
         return when (mode) {
@@ -243,7 +265,7 @@ class FeedRankingEngine(
                     }
                     .distinctBy { it.post.id }
                     .sortedBy { if (it.post.id in notInterestedPosts) 1 else 0 }
-                    .take(limit)
+                    .let { selectBrowseSample(it, limit) }
             }
 
             AiBrowseMode.SEARCH -> {
@@ -264,7 +286,7 @@ class FeedRankingEngine(
                         ScoredPost(post, analysis, author, engagementScore(post) + 1.0 + suppression, topics)
                     }
                     .sortedByDescending { it.score }
-                    .take(limit)
+                    .let { selectBrowseSample(it, limit) }
             }
 
             AiBrowseMode.FOR_YOU -> {
@@ -304,9 +326,25 @@ class FeedRankingEngine(
                         ScoredPost(post, analysis, author, score, topics)
                     }
                     .sortedByDescending { it.score }
-                    .take(limit)
+                    .let { selectBrowseSample(it, limit) }
             }
         }
+    }
+
+    /**
+     * Picks what a resident actually sees from the ranked candidate pool:
+     * the top ~60% by algorithm score (the first entry stays the reaction
+     * target) plus a random sample of the remaining candidates, so the
+     * model sees a wider slice of the timeline than the strict top-N
+     * while ranking still decides most of the view.
+     */
+    private fun selectBrowseSample(ranked: List<ScoredPost>, limit: Int): List<ScoredPost> {
+        if (limit <= 0) return emptyList()
+        if (ranked.size <= limit) return ranked
+        val rankedCount = ((limit * 3) + 4) / 5
+        val head = ranked.take(rankedCount)
+        val tail = ranked.drop(rankedCount).shuffled(random).take(limit - rankedCount)
+        return head + tail
     }
 
     fun engagementScore(post: PostEntity): Double =

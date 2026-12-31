@@ -2,6 +2,7 @@ package com.solis.sns.domain.algorithm
 
 import com.solis.sns.core.media.MediaStorage
 import com.solis.sns.core.time.Clock
+import com.solis.sns.core.time.TimeContext
 import com.solis.sns.data.llm.LlmImageInput
 import com.solis.sns.data.llm.LlmMessage
 import com.solis.sns.data.llm.LlmRequest
@@ -134,6 +135,10 @@ JSON出力例:
 """.trimIndent() + "\n- " + PostCategories.promptFragment()
 
         val userPrompt = buildString {
+            appendLine(
+                TimeContext.currentLine(clock.nowMs(), clock.zoneId()) +
+                    "。この投稿は${TimeContext.relativeAgeLabel(post.createdAt, clock.nowMs())}のものです。",
+            )
             appendLine("投稿本文:")
             appendLine(post.content)
             if (imageInputs.isNotEmpty()) {

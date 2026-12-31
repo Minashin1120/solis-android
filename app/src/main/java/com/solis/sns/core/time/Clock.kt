@@ -10,32 +10,39 @@ interface Clock {
     fun nowMs(): Long
     fun currentHourOfDay(): Int
     fun todayDateKey(): String
+
+    /** Device timezone used to render wall-clock time for prompts. */
+    fun zoneId(): ZoneId = ZoneId.systemDefault()
 }
 
 class SystemClock(
-    private val zoneId: ZoneId = ZoneId.systemDefault(),
+    private val zone: ZoneId = ZoneId.systemDefault(),
 ) : Clock {
     override fun nowMs(): Long = System.currentTimeMillis()
 
+    override fun zoneId(): ZoneId = zone
+
     override fun currentHourOfDay(): Int =
-        ZonedDateTime.ofInstant(Instant.ofEpochMilli(nowMs()), zoneId).hour
+        ZonedDateTime.ofInstant(Instant.ofEpochMilli(nowMs()), zone).hour
 
     override fun todayDateKey(): String =
-        Instant.ofEpochMilli(nowMs()).atZone(zoneId).toLocalDate()
+        Instant.ofEpochMilli(nowMs()).atZone(zone).toLocalDate()
             .format(DateTimeFormatter.ISO_LOCAL_DATE)
 }
 
 class FakeClock(
     private var currentMs: Long,
-    private val zoneId: ZoneId = ZoneId.of("Asia/Tokyo"),
+    private val zone: ZoneId = ZoneId.of("Asia/Tokyo"),
 ) : Clock {
     override fun nowMs(): Long = currentMs
 
+    override fun zoneId(): ZoneId = zone
+
     override fun currentHourOfDay(): Int =
-        ZonedDateTime.ofInstant(Instant.ofEpochMilli(currentMs), zoneId).hour
+        ZonedDateTime.ofInstant(Instant.ofEpochMilli(currentMs), zone).hour
 
     override fun todayDateKey(): String =
-        Instant.ofEpochMilli(currentMs).atZone(zoneId).toLocalDate()
+        Instant.ofEpochMilli(currentMs).atZone(zone).toLocalDate()
             .format(DateTimeFormatter.ISO_LOCAL_DATE)
 
     fun advanceMs(deltaMs: Long) {

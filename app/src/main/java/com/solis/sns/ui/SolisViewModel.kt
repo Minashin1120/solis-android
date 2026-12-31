@@ -7,6 +7,7 @@ import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
 import com.solis.sns.BuildConfig
 import com.solis.sns.SolisAppContainer
+import com.solis.sns.core.time.TimeContext
 import com.solis.sns.core.update.AppUpdateInstallResult
 import com.solis.sns.core.update.AppUpdateInstaller
 import com.solis.sns.data.export.ImportMode
@@ -379,7 +380,15 @@ class SolisViewModel(
                 )
                 val messages = buildList {
                     add(LlmMessage(role = "system", text = SettingsDocument.buildSystemPrompt()))
-                    add(LlmMessage(role = "user", text = SettingsDocument.buildCurrentValues(current)))
+                    add(
+                        LlmMessage(
+                            role = "user",
+                            text = SettingsDocument.buildCurrentValues(
+                                current,
+                                TimeContext.currentLine(container.clock.nowMs(), container.clock.zoneId()),
+                            ),
+                        ),
+                    )
                     add(LlmMessage(role = "user", text = costSummary))
                     add(LlmMessage(role = "user", text = moderationSummary))
                     history.forEach { m ->
