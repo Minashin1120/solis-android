@@ -125,4 +125,110 @@ class ApiLimitStatusTest {
         assertTrue(text.contains("今日 0/120回"))
         assertTrue(text.contains("予算停止中"))
     }
+
+    @Test
+    fun `usage ratio helpers handle unlimited zero over-limit and rounding`() {
+        assertNull(ApiLimitStatusPresentation.ratioOf(10L, null))
+        assertNull(ApiLimitStatusPresentation.ratioOf(10L, 0L))
+        assertNull(ApiLimitStatusPresentation.ratioOf(10L, -5L))
+        assertEquals(0.5, ApiLimitStatusPresentation.ratioOf(50L, 100L)!!, 0.000001)
+        assertNull(ApiLimitStatusPresentation.ratioOf(0.1, null))
+        assertNull(ApiLimitStatusPresentation.ratioOf(0.1, 0.0))
+        assertEquals(0.25, ApiLimitStatusPresentation.ratioOf(0.25, 1.0)!!, 0.000001)
+
+        assertNull(ApiLimitStatusPresentation.usagePercent(null))
+        assertEquals(33, ApiLimitStatusPresentation.usagePercent(1.0 / 3.0))
+        assertEquals(67, ApiLimitStatusPresentation.usagePercent(2.0 / 3.0))
+
+        // Over-limit usage keeps its real percentage; only the bar fraction clamps.
+        val over = ApiLimitStatusPresentation.ratioOf(150L, 100L)!!
+        assertEquals(1.5, over, 0.000001)
+        assertEquals(150, ApiLimitStatusPresentation.usagePercent(over))
+        assertEquals(1f, ApiLimitStatusPresentation.barFraction(over), 0f)
+        assertEquals(0f, ApiLimitStatusPresentation.barFraction(null), 0f)
+        assertEquals(0.8f, ApiLimitStatusPresentation.barFraction(0.8), 0.000001f)
+    }
+
+    @Test
+    fun `usage level classifies warning at 80 percent and error at 100 percent`() {
+        assertEquals(LimitUsageLevel.UNLIMITED, ApiLimitStatusPresentation.usageLevel(null))
+        assertEquals(LimitUsageLevel.NORMAL, ApiLimitStatusPresentation.usageLevel(0.79))
+        assertEquals(LimitUsageLevel.WARNING, ApiLimitStatusPresentation.usageLevel(0.8))
+        assertEquals(LimitUsageLevel.WARNING, ApiLimitStatusPresentation.usageLevel(0.99))
+        assertEquals(LimitUsageLevel.ERROR, ApiLimitStatusPresentation.usageLevel(1.0))
+        assertEquals(LimitUsageLevel.ERROR, ApiLimitStatusPresentation.usageLevel(1.5))
+    }
+
+    @Test
+    fun `provider state priority and ratio helpers use existing fields`() {
+        fun status(
+            enabled: Boolean = true,
+            pausedUntil: Long? = null,
+            reason: String? = null,
+            usedTokens: Long = 50L,
+            tokenLimit: Long? = 100L,
+            usedCost: Double = 0.25,
+            costLimit: Double? = 1.0,
+        ) = ProviderLimitStatus(
+            providerId = "p1",
+            providerName = "Provider p1",
+            isEnabled = enabled,
+            usedTokens = usedTokens,
+            tokenLimit = tokenLimit,
+            usedCostUsd = usedCost,
+            costLimitUsd = costLimit,
+            pausedUntilEpochMs = pausedUntil,
+            circuitBrokenReason = reason,
+        )
+
+        assertEquals(
+            ProviderLimitState.BUDGET_PAUSED,
+            ApiLimitStatusPresentation.providerState(
+                status(enabled = false, pausedUntil = 1L, reason = "401"),
+            ),
+        )
+        assertEquals(
+            ProviderLimitState.SAFETY_PAUSED,
+            ApiLimitStatusPresentation.providerState(status(enabled = false, reason = "401")),
+        )
+        assertEquals(
+            ProviderLimitState.DISABLED,
+            ApiLimitStatusPresentation.providerState(status(enabled = false)),
+        )
+        assertEquals(
+            ProviderLimitState.ACTIVE,
+            ApiLimitStatusPresentation.providerState(status(reason = "  ")),
+        )
+
+        val provider = status(usedTokens = 150L, tokenLimit = 100L, usedCost = 1.5, costLimit = 1.0)
+        assertEquals(1.5, ApiLimitStatusPresentation.tokenRatio(provider)!!, 0.000001)
+        assertEquals(1.5, ApiLimitStatusPresentation.costRatio(provider)!!, 0.000001)
+        assertNull(ApiLimitStatusPresentation.tokenRatio(status(tokenLimit = null)))
+        assertNull(ApiLimitStatusPresentation.costRatio(status(costLimit = 0.0)))
+
+        val built = ApiLimitStatusBuilder.build(
+            logs = listOf(log("1"), log("2", purpose = "SETTINGS_CHAT")),
+            providers = emptyList(),
+            todayDateKey = "2027-01-01",
+            nowEpochMs = 1_700_000_000_000L,
+            dailyCallLimit = 4,
+            settingsChatBudgetSeparated = true,
+            settingsChatDailyCallLimit = 2,
+        )
+        // today excludes the separated assistant call: 1 of 4.
+        assertEquals(0.25, ApiLimitStatusPresentation.dailyCallRatio(built)!!, 0.000001)
+        // assistant: 1 of 2.
+        assertEquals(0.5, ApiLimitStatusPresentation.settingsChatRatio(built)!!, 0.000001)
+
+        val unlimited = ApiLimitStatusBuilder.build(
+            logs = emptyList(),
+            providers = emptyList(),
+            todayDateKey = "2027-01-01",
+            nowEpochMs = 1_700_000_000_000L,
+            dailyCallLimit = 0,
+            settingsChatBudgetSeparated = false,
+            settingsChatDailyCallLimit = 0,
+        )
+        assertNull(ApiLimitStatusPresentation.dailyCallRatio(unlimited))
+    }
 }

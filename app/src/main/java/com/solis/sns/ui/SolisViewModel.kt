@@ -511,9 +511,6 @@ class SolisViewModel(
                     if (post == null) break
                     generated++
                 }
-                if (generated > 0) {
-                    showMessage("条件に合う投稿を${generated}件補充しました")
-                }
             } finally {
                 _isFeedBackfillRunning.value = false
             }

@@ -68,6 +68,33 @@ class FeedPromptTuningTest {
     }
 
     @Test
+    fun `no duration means permanent and prompt duration is honoured`() {
+        val permanent = FeedPromptTuning.parseReply(
+            """{"summaryJa":"猫多め","durationHours":null,
+                "rules":[{"keywords":["猫"],"mode":"BOOST"}]}""",
+            "猫を多めに",
+            now,
+        )
+        assertNotNull(permanent)
+        assertEquals(0L, permanent!!.expiresAtMs)
+        assertTrue(permanent.isActive(now + 10L * 365 * 24 * 3_600_000L))
+        assertTrue(permanent.describeJa(now).any { it.contains("期限なし") })
+
+        val week = FeedPromptTuning.parseReply(
+            """{"summaryJa":"猫多め","durationHours":168,
+                "rules":[{"keywords":["猫"],"mode":"BOOST"}]}""",
+            "猫を多めに。1週間だけ",
+            now,
+        )
+        assertEquals(now + 168 * 3_600_000L, week!!.expiresAtMs)
+        assertTrue(FeedPromptTuning.systemPrompt().contains("1週間"))
+        assertTrue(
+            FeedPromptTuning.userPrompt("永久にして", week, now)
+                .contains("現在の期間: あと約168時間"),
+        )
+    }
+
+    @Test
     fun `only mode keeps matching posts only`() {
         val ranked = listOf(
             scored("1", "猫がかわいい", 3.0),

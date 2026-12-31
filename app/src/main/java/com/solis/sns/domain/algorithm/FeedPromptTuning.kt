@@ -137,6 +137,8 @@ data class FeedTuningState(
         if (expiresAtMs > 0L) {
             val remainHours = ((expiresAtMs - nowMs).coerceAtLeast(0L) / 3_600_000L)
             add("あと約${remainHours}時間で自動解除")
+        } else if (rules.isNotEmpty()) {
+            add("期限なし（プロンプトで期間変更・解除できます）")
         }
     }
 }
@@ -192,16 +194,28 @@ object FeedPromptTuning {
         頻度の目安: 「たまに/たまーに」=targetSharePercent 5〜10、「少し多め」=20〜30、
         「半分くらい」=50、「ほとんど/大半」=70〜90、「N件に1件」=everyNにN。
         「だけ/のみ」=ONLY、「見せない/消して/除外」=EXCLUDE、「減らして/少なめ」=SUPPRESS。
-        「今日だけ/3日間」など期間があれば durationHours に時間数で入れる。指定なしは null。
-        「リセット/元に戻して/解除」は clearAll=true、rulesは空。
+        期間:「今日だけ」=24、「3日間」=72、「1週間」=168、「1か月」=720のように durationHours へ時間数で入れる。
+        期間の指定がなければ null（期限なしで永久に有効）。「ずっと/永久に/期限なし」も null。
+        現在の調整の期間だけを変える指示でも全ルールを返し、durationHours を新しい期間にする（永久化は null）。
+        「リセット/元に戻して/解除/やめて」は clearAll=true、rulesは空。
         strength は 0.0〜1.0。曖昧な指示でも最も自然な解釈でルール化し、質問で返さない。
         ルールは最大${MAX_RULES}件。設定変更や投稿生成はしない。表示調整だけ。
     """.trimIndent()
 
-    fun userPrompt(instruction: String, current: FeedTuningState?): String = buildString {
+    fun userPrompt(
+        instruction: String,
+        current: FeedTuningState?,
+        nowMs: Long = System.currentTimeMillis(),
+    ): String = buildString {
         if (current != null && current.rules.isNotEmpty()) {
             appendLine("現在の調整: ${current.summaryJa}")
             current.rules.forEach { appendLine("- ${it.describeJa()}") }
+            if (current.expiresAtMs > 0L) {
+                val remainHours = ((current.expiresAtMs - nowMs).coerceAtLeast(0L) / 3_600_000L)
+                appendLine("現在の期間: あと約${remainHours}時間で自動解除")
+            } else {
+                appendLine("現在の期間: 期限なし")
+            }
             appendLine("新しい指示は現在の調整への追加・変更として解釈し、結果の全ルールを返してください。")
             appendLine()
         }

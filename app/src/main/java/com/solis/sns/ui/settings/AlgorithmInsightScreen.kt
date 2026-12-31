@@ -39,7 +39,6 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import com.solis.sns.data.local.entity.ModelCapability
-import com.solis.sns.domain.algorithm.FeedPromptTuning
 import com.solis.sns.domain.algorithm.PersonalizationProfile
 import com.solis.sns.domain.algorithm.RankingWeights
 import com.solis.sns.domain.safety.SafetyBlockHistory
@@ -77,10 +76,6 @@ fun AlgorithmInsightScreen(
     }
     val selectedFeedPromptModel =
         feedPromptModels.firstOrNull { it.id == settings.feedPromptModelConfigId }
-    val activeFeedTuning = remember(settings.feedTuningJson) {
-        FeedPromptTuning.decode(settings.feedTuningJson)
-            ?.takeIf { it.isActive(System.currentTimeMillis()) }
-    }
 
     val activeVersion = remember(versions) { versions.firstOrNull { it.isActive } }
     val activeWeights = remember(activeVersion) {
@@ -176,22 +171,12 @@ fun AlgorithmInsightScreen(
                     Text("プロンプト調整（おすすめ）", style = MaterialTheme.typography.titleSmall)
                     Text(
                         "ホームのおすすめタブで、見たい内容や頻度をプロンプトで指示して表示を調整できます。" +
-                            "調整自体はタイムライン側の操作で、ここでは指示を解釈するモデルと補充生成の設定を変えます。" +
-                            "補充生成のON/OFF・件数・遡り範囲は設定のアルゴリズム項目から変更できます。",
+                            "調整自体はタイムライン側の操作で、ここでは指示を解釈するモデルと不足時補充の設定を変えます。" +
+                            "不足時補充のON/OFF・件数・遡り範囲は設定のアルゴリズム項目から変更できます。" +
+                            "期間の指定・変更や解除も、ホームのプロンプトから指示できます。",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
-                    if (activeFeedTuning != null) {
-                        Text(
-                            "現在の調整: " + activeFeedTuning.describeJa(
-                                System.currentTimeMillis(),
-                            ).joinToString(" / "),
-                            style = MaterialTheme.typography.bodySmall,
-                        )
-                        OutlinedButton(onClick = { viewModel.clearFeedTuning() }) {
-                            Text("調整を解除")
-                        }
-                    }
                     Box(modifier = Modifier.fillMaxWidth()) {
                         OutlinedButton(
                             onClick = { feedModelMenuExpanded = true },

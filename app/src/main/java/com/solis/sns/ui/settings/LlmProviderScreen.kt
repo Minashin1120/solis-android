@@ -42,7 +42,6 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
-import com.solis.sns.domain.analytics.ApiLimitStatusBuilder
 import com.solis.sns.data.llm.ProviderPresets
 import com.solis.sns.data.llm.ProviderType
 import com.solis.sns.data.local.entity.LlmProviderEntity
@@ -180,14 +179,15 @@ fun LlmProviderScreen(
             HorizontalDivider()
 
             Text("登録済みプロバイダー (${providers.size})", style = MaterialTheme.typography.titleMedium)
-            Text(
-                text = ApiLimitStatusBuilder.summaryLines(limitStatus).first(),
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            ApiLimitStatusCard(
+                status = limitStatus,
+                title = "今日のコール上限",
+                compact = true,
+                showProviderDetails = false,
             )
-            if (limitStatus.settingsChatBudgetSeparated) {
+            if (providers.isEmpty()) {
                 Text(
-                    text = ApiLimitStatusBuilder.summaryLines(limitStatus)[1],
+                    text = "登録済みプロバイダーはありません。上のフォームから追加してください。",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
@@ -228,24 +228,16 @@ fun LlmProviderScreen(
                             }
                         }
 
-                        val budgetText = buildString {
-                            append("予算上限: ")
-                            append(prov.tokenLimit?.let { "${it}トークン" } ?: "トークン無制限")
-                            append(" / ")
-                            append(prov.costLimitUsd?.let { "\$${"%.2f".format(it)}" } ?: "USD無制限")
-                            append(" (超過停止 ${prov.budgetPauseDurationMinutes / 60}時間)")
-                        }
-                        Text(budgetText, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        Text(
+                            text = "上限到達時の自動停止: ${prov.budgetPauseDurationMinutes / 60}時間",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
                         providerLimitById[prov.id]?.let { limit ->
-                            Text(
-                                text = "使用量: " + ApiLimitStatusBuilder.providerLine(limit)
-                                    .substringAfter(": "),
-                                style = MaterialTheme.typography.bodySmall,
-                                color = if (limit.isBudgetPaused) {
-                                    MaterialTheme.colorScheme.error
-                                } else {
-                                    MaterialTheme.colorScheme.onSurfaceVariant
-                                },
+                            ProviderLimitStatusBlock(
+                                provider = limit,
+                                compact = true,
+                                showName = false,
                             )
                         }
 

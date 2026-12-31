@@ -17,7 +17,6 @@ import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Tune
-import androidx.compose.material.icons.filled.Close
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Badge
 import androidx.compose.material3.BadgedBox
@@ -31,8 +30,6 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.TextButton
-import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.width
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarDuration
 import androidx.compose.material3.SnackbarHost
@@ -104,13 +101,8 @@ fun HomeScreen(
     val appUpdateState by viewModel.appUpdateState.collectAsState()
     val isFeedPromptSending by viewModel.isFeedPromptSending.collectAsState()
     val pendingFeedTuning by viewModel.pendingFeedTuning.collectAsState()
-    val isFeedBackfillRunning by viewModel.isFeedBackfillRunning.collectAsState()
     var showFeedPromptDialog by rememberSaveable { mutableStateOf(false) }
     var feedPromptInput by rememberSaveable { mutableStateOf("") }
-    val activeFeedTuning = remember(settings.feedTuningJson) {
-        FeedPromptTuning.decode(settings.feedTuningJson)
-            ?.takeIf { it.isActive(System.currentTimeMillis()) }
-    }
 
     // Saveable so returning from compose/reply restores the tab and scroll
     // position instead of resetting the timeline to the top.
@@ -219,14 +211,10 @@ fun HomeScreen(
                             }
                         }
                         IconButton(onClick = { showFeedPromptDialog = true }) {
-                            BadgedBox(
-                                badge = { if (activeFeedTuning != null) Badge() },
-                            ) {
-                                Icon(
-                                    Icons.Filled.Tune,
-                                    contentDescription = "プロンプトでおすすめを調整",
-                                )
-                            }
+                            Icon(
+                                Icons.Filled.Tune,
+                                contentDescription = "プロンプトでおすすめを調整",
+                            )
                         }
                         IconButton(onClick = onSettingsClick) {
                             BadgedBox(
@@ -243,34 +231,6 @@ fun HomeScreen(
                         }
                     },
                 )
-                if (selectedTab == 0 && activeFeedTuning != null) {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 16.dp, vertical = 4.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Text(
-                            text = "調整中: " + activeFeedTuning.describeJa(
-                                System.currentTimeMillis(),
-                            ).joinToString(" / "),
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier.weight(1f),
-                            maxLines = 2,
-                        )
-                        if (isFeedBackfillRunning) {
-                            CircularProgressIndicator(
-                                modifier = Modifier.size(16.dp),
-                                strokeWidth = 2.dp,
-                            )
-                            Spacer(Modifier.width(8.dp))
-                        }
-                        IconButton(onClick = { viewModel.clearFeedTuning() }) {
-                            Icon(Icons.Filled.Close, contentDescription = "調整を解除")
-                        }
-                    }
-                }
                 TabRow(
                     selectedTabIndex = selectedTab,
                     indicator = { tabPositions -> SolisTabIndicator(tabPositions, selectedTab) },
@@ -408,14 +368,6 @@ fun HomeScreen(
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
-                    if (activeFeedTuning != null) {
-                        Text(
-                            "現在の調整: " + activeFeedTuning.describeJa(
-                                System.currentTimeMillis(),
-                            ).joinToString(" / "),
-                            style = MaterialTheme.typography.bodySmall,
-                        )
-                    }
                     OutlinedTextField(
                         value = feedPromptInput,
                         onValueChange = { feedPromptInput = it },
@@ -465,13 +417,6 @@ fun HomeScreen(
                     } else {
                         pending.describeJa(System.currentTimeMillis()).forEach { line ->
                             Text("・$line", style = MaterialTheme.typography.bodyMedium)
-                        }
-                        if (settings.feedBackfillEnabled) {
-                            Text(
-                                "条件に合う投稿が不足する場合は、過去に投稿されたように見える形で補充生成します（設定で変更可）。",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            )
                         }
                     }
                 }

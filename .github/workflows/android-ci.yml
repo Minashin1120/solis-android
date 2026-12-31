@@ -53,7 +53,11 @@ jobs:
         uses: actions/checkout@v4
         with:
           ref: ${{ github.head_ref || github.ref_name }}
-          fetch-depth: 0
+          # Shallow checkout: the workflow only reads the HEAD commit
+          # (git log -1) and remote tags (git ls-remote). The one place
+          # that can need history -- rebasing the bot commit when the
+          # branch moved mid-run -- unshallows on demand below.
+          fetch-depth: 1
 
       # Fork pull requests cannot be pushed to; check out the merge commit
       # as usual and let the schema step below fail with instructions.
@@ -138,6 +142,20 @@ jobs:
       - name: Setup Gradle
         uses: gradle/actions/setup-gradle@v4
 
+      # Robolectric downloads its android-all runtime jars into
+      # ~/.m2 at test time, outside the Gradle caches setup-gradle
+      # manages, so cache them separately.
+      # The key deliberately excludes app/build.gradle.kts: its
+      # version fields change on every release, which would churn
+      # the cache and re-upload it each run.
+      - name: Cache Robolectric android-all runtime
+        uses: actions/cache@v4
+        with:
+          path: ~/.m2/repository/org/robolectric
+          key: robolectric-${{ runner.os }}-${{ hashFiles('gradle/libs.versions.toml') }}
+          restore-keys: |
+            robolectric-${{ runner.os }}-
+
       - name: Grant execute permission for gradlew
         run: chmod +x ./gradlew
 
@@ -161,24 +179,18 @@ jobs:
             echo "signing_mode=ci-debug-fallback" >> "$GITHUB_OUTPUT"
           fi
 
-      # Single Gradle invocation: unit tests, lint, and the APK build
-      # share one daemon, one configuration pass, and the build cache.
-      # Release runs build assembleRelease (the APK that gets
-      # published); verification-only runs build assembleDebug. The
-      # Room compiler runs as part of either build and regenerates
-      # app/schemas when the database shape changed.
+      # Single Gradle invocation on a single variant: unit tests,
+      # lint, and the APK build all target release, so the app is
+      # compiled once instead of once per variant. Verification-only
+      # runs (pull requests, non-main pushes) build the same release
+      # APK and simply do not publish it. The Room compiler runs as
+      # part of the build and regenerates app/schemas when the
+      # database shape changed.
       - name: Run unit tests, lint, and build APK
         shell: bash
-        env:
-          SHOULD_RELEASE: ${{ steps.meta.outputs.should_release }}
         run: |
-          if [ "$SHOULD_RELEASE" = "true" ]; then
-            ASSEMBLE_TASK=assembleRelease
-          else
-            ASSEMBLE_TASK=assembleDebug
-          fi
           set +e
-          ./gradlew testDebugUnitTest lintDebug "$ASSEMBLE_TASK" --no-daemon 2>&1 | tee /tmp/gradle.log
+          ./gradlew testReleaseUnitTest lintRelease assembleRelease --no-daemon 2>&1 | tee /tmp/gradle.log
           status=${PIPESTATUS[0]}
           if [ "$status" -ne 0 ]; then
             grep -E "^e: |error:|FAILED" /tmp/gradle.log | head -50 | while IFS= read -r line; do echo "::error::$line"; done
@@ -239,6 +251,9 @@ jobs:
           git commit -m "$COMMIT_MESSAGE"
           if ! git push origin "HEAD:${TARGET_BRANCH}"; then
             echo "Push rejected (branch moved?); rebasing once and retrying."
+            # Checkout is shallow (fetch-depth: 1); fetch the history
+            # the rebase needs before replaying the bot commit.
+            git fetch --unshallow origin "${TARGET_BRANCH}" || true
             git pull --rebase origin "${TARGET_BRANCH}"
             git push origin "HEAD:${TARGET_BRANCH}"
           fi
@@ -278,8 +293,8 @@ jobs:
         with:
           name: solis-reports-${{ github.run_number }}
           path: |
-            app/build/reports/tests/testDebugUnitTest/
-            app/build/reports/lint-results-debug.html
+            app/build/reports/tests/testReleaseUnitTest/
+            app/build/reports/lint-results-release.html
           retention-days: 3
 
       - name: Clean up built APKs and temporary keystore

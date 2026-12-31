@@ -37,7 +37,6 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import com.solis.sns.domain.analytics.ApiLimitStatusBuilder
 import com.solis.sns.domain.analytics.ApiUsageAnalytics
 import com.solis.sns.domain.analytics.ApiUsageBucket
 import com.solis.sns.ui.SolisViewModel
@@ -92,10 +91,9 @@ fun ApiCostAnalyticsScreen(
             verticalArrangement = Arrangement.spacedBy(16.dp),
         ) {
             SectionTitle("制限状態")
-            SummaryCard(
+            ApiLimitStatusCard(
+                status = limitStatus,
                 title = "今日の上限とプロバイダー予算",
-                lines = ApiLimitStatusBuilder.summaryLines(limitStatus)
-                    .mapIndexed { index, line -> (if (index == 0) "全体" else "") to line },
             )
             if (limitStatus.pausedProviders.isNotEmpty()) {
                 Text(

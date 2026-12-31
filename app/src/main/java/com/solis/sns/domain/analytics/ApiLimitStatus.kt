@@ -8,6 +8,7 @@ import java.util.Date
 import java.util.Locale
 import java.util.TimeZone
 import kotlin.math.max
+import kotlin.math.roundToInt
 
 /** Current budget-limit state for one provider, in its active budget window. */
 data class ProviderLimitStatus(
@@ -49,6 +50,64 @@ data class ApiLimitStatus(
     val remainingSettingsChatCalls: Int
         get() = max(0, settingsChatDailyCallLimit - settingsChatTodayCalls)
     val pausedProviders: List<ProviderLimitStatus> get() = providers.filter { it.isBudgetPaused }
+}
+
+/** Visual usage level derived from a usage ratio; independent of provider pause state. */
+enum class LimitUsageLevel { UNLIMITED, NORMAL, WARNING, ERROR }
+
+/** Provider state shown as a chip in the shared limit-status UI. */
+enum class ProviderLimitState { ACTIVE, BUDGET_PAUSED, SAFETY_PAUSED, DISABLED }
+
+/**
+ * Pure presentation helpers shared by the analytics screen and the provider
+ * screen. They never change the counting rules in [ApiLimitStatusBuilder].
+ */
+object ApiLimitStatusPresentation {
+    const val WARNING_RATIO = 0.8
+    const val ERROR_RATIO = 1.0
+
+    fun dailyCallRatio(status: ApiLimitStatus): Double? =
+        ratioOf(status.todayCalls.toLong(), status.dailyCallLimit.toLong())
+
+    fun settingsChatRatio(status: ApiLimitStatus): Double? =
+        ratioOf(status.settingsChatTodayCalls.toLong(), status.settingsChatDailyCallLimit.toLong())
+
+    fun tokenRatio(provider: ProviderLimitStatus): Double? =
+        ratioOf(provider.usedTokens, provider.tokenLimit)
+
+    fun costRatio(provider: ProviderLimitStatus): Double? =
+        ratioOf(provider.usedCostUsd, provider.costLimitUsd)
+
+    /** Null when the limit is absent or non-positive (unlimited). */
+    fun ratioOf(used: Long, limit: Long?): Double? =
+        if (limit == null || limit <= 0L) null else used.toDouble() / limit.toDouble()
+
+    /** Null when the limit is absent or non-positive (unlimited). */
+    fun ratioOf(used: Double, limit: Double?): Double? =
+        if (limit == null || limit <= 0.0) null else used / limit
+
+    /** Rounded percentage, not clamped so over-limit usage shows its real value. */
+    fun usagePercent(ratio: Double?): Int? =
+        ratio?.let { (it * 100.0).roundToInt() }
+
+    /** Fraction for drawing a progress bar, clamped to 0..1; 0 when unlimited. */
+    fun barFraction(ratio: Double?): Float =
+        ratio?.coerceIn(0.0, 1.0)?.toFloat() ?: 0f
+
+    fun usageLevel(ratio: Double?): LimitUsageLevel = when {
+        ratio == null -> LimitUsageLevel.UNLIMITED
+        ratio >= ERROR_RATIO -> LimitUsageLevel.ERROR
+        ratio >= WARNING_RATIO -> LimitUsageLevel.WARNING
+        else -> LimitUsageLevel.NORMAL
+    }
+
+    /** Priority matches [ApiLimitStatusBuilder.providerLine]: pause, safety, disabled, active. */
+    fun providerState(provider: ProviderLimitStatus): ProviderLimitState = when {
+        provider.isBudgetPaused -> ProviderLimitState.BUDGET_PAUSED
+        !provider.circuitBrokenReason.isNullOrBlank() -> ProviderLimitState.SAFETY_PAUSED
+        !provider.isEnabled -> ProviderLimitState.DISABLED
+        else -> ProviderLimitState.ACTIVE
+    }
 }
 
 object ApiLimitStatusBuilder {
