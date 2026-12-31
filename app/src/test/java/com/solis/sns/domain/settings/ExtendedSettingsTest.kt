@@ -9,6 +9,7 @@ import com.solis.sns.data.local.entity.ModelCapability
 import com.solis.sns.data.local.entity.ModelRole
 import com.solis.sns.data.local.entity.ModelRoleAssignmentEntity
 import com.solis.sns.data.local.prefs.SolisSettings
+import java.lang.reflect.Modifier
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -229,7 +230,7 @@ class ExtendedSettingsTest {
             // Covered by the extended settings-chat model descriptor.
             setOf("settingsChatModelConfigId")
         val fields = SolisSettings::class.java.declaredFields
-            .filter { !it.isSynthetic && it.name != "Companion" }
+            .filter { !it.isSynthetic && !Modifier.isStatic(it.modifiers) }
             .map { it.name }
         val uncovered = fields.filter {
             it !in covered && it !in SettingsBlacklist.solisSettingsFields
@@ -244,7 +245,7 @@ class ExtendedSettingsTest {
     @Test
     fun `every entity field is covered or blacklisted`() {
         fun fieldsOf(clazz: Class<*>): List<String> = clazz.declaredFields
-            .filter { !it.isSynthetic && it.name != "Companion" }
+            .filter { !it.isSynthetic && !Modifier.isStatic(it.modifiers) }
             .map { it.name }
 
         fun assertCovered(
