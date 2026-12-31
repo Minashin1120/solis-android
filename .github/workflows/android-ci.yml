@@ -3,8 +3,24 @@ name: Android CI
 on:
   push:
     branches: ["main", "master"]
+    paths-ignore:
+      - "**.md"
+      - "docs/**"
+      - "LICENSE"
+      - ".gitignore"
+      - ".github/workflows/release.yml"
   pull_request:
+    paths-ignore:
+      - "**.md"
+      - "docs/**"
+      - "LICENSE"
+      - ".gitignore"
+      - ".github/workflows/release.yml"
   workflow_dispatch:
+
+concurrency:
+  group: android-ci-${{ github.ref }}
+  cancel-in-progress: true
 
 jobs:
   build-and-test:
@@ -13,47 +29,60 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
+      - name: Skip duplicate run when release workflow will handle version bump
+        id: gate
+        shell: bash
+        run: |
+          if [ "${{ github.event_name }}" != "push" ]; then
+            echo "should_run=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          VERSION_NAME=$(grep -m1 'versionName = "' app/build.gradle.kts | sed -E 's/.*versionName = "([^"]+)".*/\1/')
+          TAG_NAME="v${VERSION_NAME}"
+          if [ -n "$VERSION_NAME" ] && ! git ls-remote --exit-code --tags origin "refs/tags/${TAG_NAME}" >/dev/null 2>&1; then
+            echo "Unreleased version ${TAG_NAME} detected; deferring build/tests to Android Release workflow."
+            echo "should_run=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "should_run=true" >> "$GITHUB_OUTPUT"
+          fi
+
       - name: Set up JDK 21
+        if: steps.gate.outputs.should_run == 'true'
         uses: actions/setup-java@v4
         with:
           distribution: temurin
           java-version: "21"
 
       - name: Setup Gradle
+        if: steps.gate.outputs.should_run == 'true'
         uses: gradle/actions/setup-gradle@v4
 
       - name: Grant execute permission for gradlew
+        if: steps.gate.outputs.should_run == 'true'
         run: chmod +x ./gradlew
 
       - name: Run unit tests
+        if: steps.gate.outputs.should_run == 'true'
         run: ./gradlew testDebugUnitTest --no-daemon
 
       - name: Run Android Lint
+        if: steps.gate.outputs.should_run == 'true'
         run: ./gradlew lintDebug --no-daemon
 
-      - name: Build Debug and Release APKs (CI debug signing key)
-        run: ./gradlew assembleDebug assembleRelease --no-daemon
+      - name: Build Debug APK (verification only, not stored in Actions)
+        if: steps.gate.outputs.should_run == 'true'
+        run: ./gradlew assembleDebug --no-daemon
 
-      - name: Verify APK signature
-        run: |
-          BUILD_TOOLS_DIR=$(ls -d "${ANDROID_HOME}/build-tools/"* | sort -V | tail -n 1)
-          "${BUILD_TOOLS_DIR}/apksigner" verify --print-certs app/build/outputs/apk/release/app-release.apk
-
-      - name: Upload APK artifacts
-        uses: actions/upload-artifact@v4
-        with:
-          name: solis-apks-${{ github.run_number }}
-          path: |
-            app/build/outputs/apk/debug/*.apk
-            app/build/outputs/apk/release/*.apk
-          retention-days: 14
-
-      - name: Upload test and lint reports
-        if: always()
+      - name: Upload test and lint reports on failure only
+        if: failure() && steps.gate.outputs.should_run == 'true'
         uses: actions/upload-artifact@v4
         with:
           name: solis-reports-${{ github.run_number }}
           path: |
             app/build/reports/tests/testDebugUnitTest/
             app/build/reports/lint-results-debug.html
-          retention-days: 7
+          retention-days: 3
+
+      - name: Clean up built APKs from runner
+        if: always()
+        run: rm -rf app/build/outputs/apk release-dist

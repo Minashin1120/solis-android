@@ -4,12 +4,21 @@ on:
   push:
     tags:
       - "v*"
+    branches:
+      - "main"
+      - "master"
+    paths:
+      - "app/build.gradle.kts"
   workflow_dispatch:
     inputs:
       tag:
-        description: "Release tag (e.g. v1.0.0)"
-        required: true
+        description: "Release tag (optional; defaults to v<versionName>)"
+        required: false
         type: string
+
+concurrency:
+  group: android-release-${{ github.ref }}
+  cancel-in-progress: false
 
 permissions:
   contents: write
@@ -21,20 +30,51 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
+      - name: Resolve release tag and check if release is needed
+        id: meta
+        shell: bash
+        run: |
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ] && [ -n "${{ inputs.tag }}" ]; then
+            TAG_NAME="${{ inputs.tag }}"
+          elif [[ "${{ github.ref }}" == refs/tags/* ]]; then
+            TAG_NAME="${GITHUB_REF_NAME}"
+          else
+            VERSION_NAME=$(grep -m1 'versionName = "' app/build.gradle.kts | sed -E 's/.*versionName = "([^"]+)".*/\1/')
+            if [ -z "$VERSION_NAME" ]; then
+              echo "Could not determine versionName from app/build.gradle.kts"
+              exit 1
+            fi
+            TAG_NAME="v${VERSION_NAME}"
+          fi
+          echo "tag_name=${TAG_NAME}" >> "$GITHUB_OUTPUT"
+
+          if [ "${{ github.event_name }}" = "push" ] && [[ "${{ github.ref }}" == refs/heads/* ]]; then
+            if git ls-remote --exit-code --tags origin "refs/tags/${TAG_NAME}" >/dev/null 2>&1; then
+              echo "Tag ${TAG_NAME} already exists; skipping automatic release."
+              echo "should_release=false" >> "$GITHUB_OUTPUT"
+              exit 0
+            fi
+          fi
+          echo "should_release=true" >> "$GITHUB_OUTPUT"
+
       - name: Set up JDK 21
+        if: steps.meta.outputs.should_release == 'true'
         uses: actions/setup-java@v4
         with:
           distribution: temurin
           java-version: "21"
 
       - name: Setup Gradle
+        if: steps.meta.outputs.should_release == 'true'
         uses: gradle/actions/setup-gradle@v4
 
       - name: Grant execute permission for gradlew
+        if: steps.meta.outputs.should_release == 'true'
         run: chmod +x ./gradlew
 
       - name: Configure release signing keystore from Secrets (with CI key fallback notice)
         id: signing
+        if: steps.meta.outputs.should_release == 'true'
         env:
           KEYSTORE_B64: ${{ secrets.SOLIS_RELEASE_KEYSTORE_BASE64 }}
           KEYSTORE_PASS: ${{ secrets.SOLIS_RELEASE_KEYSTORE_PASSWORD }}
@@ -53,29 +93,32 @@ jobs:
           fi
 
       - name: Run unit tests and lint
+        if: steps.meta.outputs.should_release == 'true'
         run: ./gradlew testDebugUnitTest lintDebug --no-daemon
 
       - name: Build release APK
+        if: steps.meta.outputs.should_release == 'true'
         run: ./gradlew assembleRelease --no-daemon
 
       - name: Verify release APK signature and generate checksums
+        if: steps.meta.outputs.should_release == 'true'
         run: |
           BUILD_TOOLS_DIR=$(ls -d "${ANDROID_HOME}/build-tools/"* | sort -V | tail -n 1)
           "${BUILD_TOOLS_DIR}/apksigner" verify --print-certs app/build/outputs/apk/release/app-release.apk
           mkdir -p release-dist
-          TAG_NAME="${GITHUB_REF_NAME}"
-          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
-            TAG_NAME="${{ inputs.tag }}"
-          fi
+          TAG_NAME="${{ steps.meta.outputs.tag_name }}"
           cp app/build/outputs/apk/release/app-release.apk "release-dist/solis-${TAG_NAME}.apk"
           (cd release-dist && sha256sum "solis-${TAG_NAME}.apk" > SHA256SUMS.txt)
           cat release-dist/SHA256SUMS.txt
 
       - name: Publish GitHub Release
+        if: steps.meta.outputs.should_release == 'true'
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: ${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.ref_name }}
-          name: Solis ${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.ref_name }}
+          tag_name: ${{ steps.meta.outputs.tag_name }}
+          name: Solis ${{ steps.meta.outputs.tag_name }}
+          target_commitish: ${{ github.sha }}
+          generate_release_notes: true
           body: |
             Solis Android APK release.
             - Signing mode: `${{ steps.signing.outputs.signing_mode }}`
@@ -84,3 +127,8 @@ jobs:
           files: |
             release-dist/*.apk
             release-dist/SHA256SUMS.txt
+
+      - name: Clean up built APKs and temporary keystore
+        if: always()
+        run: |
+          rm -rf app/build/outputs/apk release-dist "${RUNNER_TEMP}/solis-release.jks"

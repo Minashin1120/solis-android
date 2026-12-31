@@ -48,3 +48,17 @@ apksigner verify --print-certs app/build/outputs/apk/release/app-release.apk
 - **Room Schema & Migrations**: Keep `exportSchema = true` and commit generated schemas under `app/schemas/`. Never enable `fallbackToDestructiveMigration()`; write explicit `Migration` implementations when incrementing the database version.
 - **Secret Isolation**: Never export API keys, MCP tokens/hashes, or `Device Instance ID` in data backups. Never commit private release keystores or `signing/local.keystore.properties`.
 - **Signing Key Separation**: Keep `signing/ci-debug.jks` strictly for CI/PR and development testing. Official releases must resolve signing credentials from GitHub Actions Secrets (`SOLIS_RELEASE_KEYSTORE_*`) or gitignored local overrides.
+
+### 5. CI Efficiency, Artifact Cleanup, and Automated Releases
+- **Run GitHub Actions Only When Needed**:
+  - `android-ci.yml` ignores documentation-only changes (`*.md`, `docs/**`, `LICENSE`, `.gitignore`) and uses `concurrency` (`cancel-in-progress: true`) to cancel superseded runs.
+  - When making intermediate, WIP, or non-code commits that do not require CI validation, append `[skip ci]` to the commit message to avoid unnecessary workflow runs.
+  - Do not run both CI and Release workflows redundantly on the same version-bump commit; when `app/build.gradle.kts` introduces an unreleased `versionName`, `android-ci.yml` defers to `release.yml`.
+- **Automated Releases**:
+  - To publish a release automatically, bump `versionName` (and `versionCode`) in `app/build.gradle.kts` and push to `main` (or push a `v*` tag / trigger `release.yml` via `workflow_dispatch`).
+  - `release.yml` verifies whether `v<versionName>` already exists; if it does, it exits early without rebuilding. Otherwise, it runs tests, lint, release APK build, signature verification, SHA-256 checksum generation, and publishes the GitHub Release automatically.
+- **No Lingering APKs in GitHub Actions**:
+  - Never upload APK files as GitHub Actions artifacts in `android-ci.yml` or `release.yml`. Release APKs are published exclusively as GitHub Release assets alongside `SHA256SUMS.txt`.
+  - Both workflows must delete `app/build/outputs/apk/`, `release-dist/`, and any temporary keystore files in an `if: always()` cleanup step at the end of the job.
+  - If an APK artifact is ever uploaded manually or by a temporary test workflow, delete it promptly via GitHub UI or `gh api -X DELETE repos/<owner>/<repo>/actions/artifacts/<id>`.
+
