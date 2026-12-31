@@ -206,7 +206,12 @@ class SimulationMentionTest {
             globalSimulationPaused = false,
             timeOfDaySyncEnabled = true,
         )
-        val created = buildEngine().processPendingMentions(
+        // Probability roll declines, so the active mention is marked
+        // processed without needing a generation model.
+        val neverReact = object : Random() {
+            override fun nextBits(bitCount: Int): Int = (1 shl bitCount) - 1
+        }
+        val created = buildEngine(neverReact).processPendingMentions(
             settings = settings,
             manualTrigger = false,
             forceDue = false,
