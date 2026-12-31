@@ -61,10 +61,14 @@ class AlgorithmSelfImprovementEngine(
         val unprocessed = algorithmDao.getUnprocessedInteractions()
         val elapsedHours = (clock.nowMs() - active.createdAt) / 3_600_000L
 
-        if (!force && unprocessed.size < settings.selfImproveMinInteractions && elapsedHours < settings.selfImproveIntervalHours) {
+        // Never update weights on too little signal: with only a handful of
+        // interactions the model keeps guessing "quality up, controversy
+        // down" and the feed drifts bland. Time alone is not a signal.
+        val minSignals = settings.selfImproveMinInteractions.coerceAtLeast(MIN_SIGNALS_FLOOR)
+        if (unprocessed.size < minSignals) return null
+        if (!force && elapsedHours < settings.selfImproveIntervalHours && unprocessed.size < minSignals * 2) {
             return null
         }
-        if (unprocessed.isEmpty()) return null
 
         val currentWeights = runCatching { json.decodeFromString<RankingWeights>(active.weightsJson) }
             .getOrDefault(RankingWeights())
@@ -93,7 +97,9 @@ ${json.encodeToString(currentWeights)}
 直近の人間ユーザー行動サマリー:
 $metricsSummary
 
-上記の行動傾向をもとに、ユーザーの満足度を高めつつ過激化を防ぐ新しい重み案と日本語での短い診断理由を JSON で出力してください。
+上記の行動傾向をもとに、新しい重み案と日本語での短い診断理由を JSON で出力してください。
+目的関数は「品質・情報量の高さ」ではなく、ユーザーが実際に反応するエンゲージメントと人間らしい面白さ（humor / relatability / conversational / creativity、適度な controversy）です。
+行動データが薄い項目は現行重みを維持し、controversy や humor を安易に下げないでください。説教的で無難な投稿ばかりが上位に来る方向への変更は禁止です。
 出力フォーマット例:
 {"weights":{"sentiment":0.2,"informativeness":0.7,"humor":0.5,"relatability":0.6,"controversy":0.15,"creativity":0.5,"conversational":0.45,"depth":0.45,"qualityScore":0.85,"topicAffinity":1.2,"authorAffinity":1.0,"socialEngagement":0.55,"freshness":0.9,"freshnessDecayLambdaPerHour":0.12,"explorationRate":0.15},"rationale":"情報量と深さの高い投稿への滞在・いいねが多いため重視度を微増しました"}
 """.trimIndent()
@@ -133,6 +139,11 @@ $metricsSummary
         algorithmDao.activateWeightVersion(nextVersionNum)
         algorithmDao.markInteractionsProcessed(unprocessed.map { it.id })
         return newEntity
+    }
+
+    companion object {
+        /** Hard floor: fewer unprocessed signals than this never moves weights. */
+        const val MIN_SIGNALS_FLOOR = 20
     }
 
     suspend fun rollbackToVersion(version: Int): Boolean {

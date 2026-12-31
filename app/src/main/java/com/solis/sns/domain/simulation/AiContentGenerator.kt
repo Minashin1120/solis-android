@@ -72,14 +72,16 @@ class AiContentGenerator(
             ModelRole.POST_GENERATION_GENERAL
         }
 
+        val stylePlan = PostStylePlanner.plan(author.id, author.archetypeCategory, isReply = false, random = random)
         val systemPrompt = buildString {
             appendLine(SafetyConstitution.CORE_SYSTEM_CONSTITUTION)
             appendLine("あなたのペルソナ情報: ${author.personaJson}")
+            appendLine(stylePlan.promptFragment())
             if (wantsImage) {
                 appendLine(SafetyConstitution.IMAGE_PROMPT_CONSTITUTION)
-                appendLine("出力は JSON のみ: {\"content\":\"日本語のSNS投稿本文(140文字前後)\",\"imagePrompt\":\"投稿に添える安全な英語の画像生成プロンプト\"}")
+                appendLine("出力は JSON のみ: {\"content\":\"日本語のSNS投稿本文\",\"imagePrompt\":\"投稿に添える安全な英語の画像生成プロンプト\"}")
             } else {
-                appendLine("出力は日本語のSNS投稿本文（20〜180文字、ハッシュタグは0〜2個まで）のみ。説明や引用符は不要。")
+                appendLine("出力は日本語のSNS投稿本文のみ。説明や引用符は不要。")
             }
         }
 
@@ -98,7 +100,7 @@ class AiContentGenerator(
             if (!deferredSearchKeyword.isNullOrBlank()) {
                 appendLine("\n最近ちょっと気になっているキーワード（無理のない範囲で触れてもよい）: $deferredSearchKeyword")
             }
-            appendLine("\n上記を踏まえ、あなたらしい自然な日本語のSNS投稿を1件作成してください。")
+            appendLine("\n上記は雰囲気の参考です。直近投稿の言い回しや定型句を繰り返さず、話題を無理に自分の趣味へ逸らさず、あなたらしい自然な日本語のSNS投稿を1件作成してください。")
         }
 
         val (safeText, maybeImagePrompt, modelLabel) = generateAndFilterText(
@@ -109,6 +111,8 @@ class AiContentGenerator(
             expectJson = wantsImage,
             images = emptyList(),
             settings = settings,
+            recentTexts = ownRecent.map { it.content } + surroundingPosts.take(8).map { it.content },
+            allowHashtag = stylePlan.allowHashtag,
         ) ?: return null
 
         var imageUri: String? = null
@@ -180,10 +184,13 @@ class AiContentGenerator(
             ModelRole.POST_GENERATION_GENERAL
         }
 
+        val stylePlan = PostStylePlanner.plan(author.id, author.archetypeCategory, isReply = true, random = random)
         val systemPrompt = buildString {
             appendLine(SafetyConstitution.CORE_SYSTEM_CONSTITUTION)
             appendLine("あなたのペルソナ情報: ${author.personaJson}")
-            appendLine("出力は日本語のSNS返信本文（15〜140文字）のみ。相手をAI扱いせず、自然な人間同士の距離感で返信してください。")
+            appendLine(stylePlan.promptFragment())
+            appendLine("出力は日本語のSNS返信本文のみ。相手をAI扱いせず、自然な人間同士の距離感で返信してください。")
+            appendLine("返信は最後の投稿の内容そのものへ直接反応すること。話題を自分の趣味（ゲーム・アニメ等）へ強制的に逸らすこと、親投稿の文面をコピーすること、定型の感嘆や決め台詞で始めることは禁止。")
         }
 
         val userPrompt = buildString {
@@ -203,7 +210,7 @@ class AiContentGenerator(
             if (targetImages.isEmpty() && !targetAnalysis?.imageCaption.isNullOrBlank()) {
                 appendLine("対象投稿の添付画像説明: ${targetAnalysis?.imageCaption}")
             }
-            appendLine("\n最後の投稿に対する自然な返信を1件作成してください。")
+            appendLine("\n最後の投稿の内容に直接反応する自然な返信を1件作成してください。自分の直近投稿と同じ言い回しは繰り返さないでください。")
         }
 
         val (safeText, _, modelLabel) = generateAndFilterText(
@@ -214,6 +221,9 @@ class AiContentGenerator(
             expectJson = false,
             images = targetImages,
             settings = settings,
+            recentTexts = ownRecent.map { it.content },
+            parentText = targetPost.content,
+            allowHashtag = stylePlan.allowHashtag,
         ) ?: return null
 
         val rootId = targetPost.rootThreadPostId ?: targetPost.id
@@ -246,9 +256,12 @@ class AiContentGenerator(
         expectJson: Boolean,
         images: List<LlmImageInput>,
         settings: SolisSettings,
+        recentTexts: List<String> = emptyList(),
+        parentText: String? = null,
+        allowHashtag: Boolean = false,
     ): Triple<String, String?, String>? {
         var extraNote = ""
-        repeat(2) { attempt ->
+        repeat(3) { attempt ->
             val routed = runCatching {
                 router.completeForRole(
                     role = role,
@@ -285,6 +298,29 @@ class AiContentGenerator(
                 rawText.removeSurrounding("\"") to null
             }
 
+            // Stage 0: Generated-text quality guard (refusals, meta, preaching
+            // templates, hashtag spam, parent/recent echoes) BEFORE saving.
+            val qualityCheck = GeneratedTextGuard.inspect(
+                candidate = candidateContent,
+                recentTexts = recentTexts,
+                parentText = parentText,
+                allowHashtag = allowHashtag,
+            )
+            if (!qualityCheck.accepted) {
+                apiUsageDao.insert(
+                    ApiUsageLogEntity(
+                        id = UUID.randomUUID().toString(),
+                        dateKey = clock.todayDateKey(),
+                        providerId = routed.provider.id,
+                        modelId = routed.model.modelId,
+                        purpose = "PRE_PUBLISH_QUALITY_BLOCK:${qualityCheck.reason}",
+                        success = false,
+                        safetyBlocked = false,
+                        createdAt = clock.nowMs(),
+                    ),
+                )
+                extraNote = "\n※前回の案は破棄されました（理由: ${qualityCheck.reason}）。拒否文・謝罪文・メタ発言・説教・まとめは出さず、親投稿や直近投稿と似ていない、定型句のない別の言い回しで書き直してください。ハッシュタグは付けないでください。"
+            } else {
             // Stage 1: Local OutputSafetyFilter BEFORE saving to DB
             val localCheck = OutputSafetyFilter.inspectPostText(candidateContent)
             // Stage 2: Moderation API (if configured) BEFORE saving to DB
@@ -312,6 +348,7 @@ class AiContentGenerator(
                 ),
             )
             extraNote = "\n※前回の案は安全基準に抵触したため破棄されました。より穏やかで規約に沿った別の表現で書き直してください。"
+            }
         }
         return null
     }

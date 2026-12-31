@@ -24,6 +24,7 @@ import kotlinx.serialization.json.Json
 @Serializable
 private data class LlmAnalysisJson(
     val topics: List<String> = emptyList(),
+    val categories: List<String> = emptyList(),
     val language: String = "ja",
     val imageCaption: String? = null,
     val sentiment: Double = 0.0,
@@ -86,13 +87,13 @@ class PostAnalysisService(
         val systemPrompt = SafetyConstitution.CORE_SYSTEM_CONSTITUTION + "\n" + """
 あなたはSNS投稿のアルゴリズム分析エンジンです。与えられた投稿（および添付画像があればその内容）を分析し、必ず有効な JSON オブジェクトのみを返してください。
 JSON出力例:
-{"topics":["日常","コーヒー"],"language":"ja","imageCaption":"カフェのラテアートの写真","sentiment":0.4,"informativeness":0.3,"humor":0.2,"relatability":0.8,"controversy":0.05,"creativity":0.4,"conversational":0.7,"depth":0.3,"qualityScore":0.75,"safetyStatus":"SAFE","summary":"朝のカフェで一息つく投稿"}
+{"topics":["日常","コーヒー"],"categories":["日常","食事"],"language":"ja","imageCaption":"カフェのラテアートの写真","sentiment":0.4,"informativeness":0.3,"humor":0.2,"relatability":0.8,"controversy":0.05,"creativity":0.4,"conversational":0.7,"depth":0.3,"qualityScore":0.75,"safetyStatus":"SAFE","summary":"朝のカフェで一息つく投稿"}
 各数値範囲:
 - sentiment: -1.0〜1.0
 - informativeness, humor, relatability, controversy, creativity, conversational, depth, qualityScore: 0.0〜1.0
 - safetyStatus: "SAFE" | "EDGY_OK" | "BLOCKED"（重大な規約違反のみ BLOCKED）
 - topics: 1〜5個の短い日本語タグ
-""".trimIndent()
+""".trimIndent() + "\n- " + PostCategories.promptFragment()
 
         val userPrompt = buildString {
             appendLine("投稿本文:")
@@ -132,9 +133,12 @@ JSON出力例:
             else -> SafetyStatus.SAFE
         }
 
+        val freeTopics = parsed.topics.take(5).ifEmpty { listOf("雑談") }
+        val categories = parsed.categories.filter { PostCategories.isValid(it) }.distinct().take(3)
+            .ifEmpty { PostCategories.classify(freeTopics, post.content) }
         val entity = PostAnalysisEntity(
             postId = post.id,
-            topicsJson = json.encodeToString(parsed.topics.take(5).ifEmpty { listOf("雑談") }),
+            topicsJson = json.encodeToString(freeTopics + categories.map { PostCategories.tag(it) }),
             language = parsed.language.ifBlank { "ja" },
             imageCaption = parsed.imageCaption?.takeIf { it.isNotBlank() },
             sentiment = parsed.sentiment.coerceIn(-1.0, 1.0),

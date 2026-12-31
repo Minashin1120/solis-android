@@ -93,6 +93,9 @@ class SolisViewModel(
     val topicAffinities = db.algorithmDao().observeTopicAffinities()
         .stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
 
+    val authorAffinities = db.algorithmDao().observeAuthorAffinities()
+        .stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
+
     val apiUsageLogs = db.apiUsageDao().observeRecent()
         .stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
 

@@ -78,7 +78,11 @@ class InteractionTracker(
         val topics = analysis?.topicsJson?.let {
             runCatching { json.decodeFromString<List<String>>(it) }.getOrDefault(emptyList())
         }.orEmpty()
-        for (topic in topics) {
+        val categories = topics.mapNotNull { PostCategories.categoryOfTag(it) }
+            .ifEmpty { PostCategories.classify(topics, "") }
+        val affinityKeys = topics.filter { PostCategories.categoryOfTag(it) == null } +
+            categories.map { PostCategories.tag(it) }
+        for (topic in affinityKeys) {
             val norm = topic.trim().lowercase()
             if (norm.isEmpty()) continue
             val cur = algorithmDao.getTopicAffinity(norm)
@@ -118,7 +122,8 @@ class InteractionTracker(
         InteractionEventType.DWELL -> when {
             dwellTimeMs >= 15_000L -> 0.75
             dwellTimeMs >= 5_000L -> 0.35
-            else -> 0.05
+            dwellTimeMs >= 1_500L -> 0.0
+            else -> -0.25 // glanced and scrolled past: weak negative signal
         }
         InteractionEventType.SKIP -> -0.15
         InteractionEventType.NOT_INTERESTED -> -1.2
