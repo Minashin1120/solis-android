@@ -1,7 +1,6 @@
 package com.solis.sns.mcp
 
 import com.solis.sns.core.time.Clock
-import com.solis.sns.data.local.entity.McpAgentTokenEntity
 import java.util.concurrent.ConcurrentHashMap
 
 data class RateLimitDecision(
@@ -21,7 +20,7 @@ class McpRateLimiter(
 
     @Synchronized
     fun checkAndRecord(
-        token: McpAgentTokenEntity,
+        principal: McpPrincipal,
         isWrite: Boolean,
         isPostCreation: Boolean,
     ): RateLimitDecision {
@@ -29,24 +28,24 @@ class McpRateLimiter(
         val oneMinuteAgo = now - 60_000L
         val oneDayAgo = now - 86_400_000L
 
-        val allQueue = allHits.getOrPut(token.id) { ArrayDeque() }
+        val allQueue = allHits.getOrPut(principal.id) { ArrayDeque() }
         pruneOlderThan(allQueue, oneMinuteAgo)
-        if (allQueue.size >= token.rateLimitPerMin) {
-            return RateLimitDecision(false, "Rate limit exceeded (${token.rateLimitPerMin} req/min)")
+        if (allQueue.size >= principal.rateLimitPerMin) {
+            return RateLimitDecision(false, "Rate limit exceeded (${principal.rateLimitPerMin} req/min)")
         }
 
         if (isWrite) {
-            val writeQueue = writeHits.getOrPut(token.id) { ArrayDeque() }
+            val writeQueue = writeHits.getOrPut(principal.id) { ArrayDeque() }
             pruneOlderThan(writeQueue, oneMinuteAgo)
-            if (writeQueue.size >= token.writeRateLimitPerMin) {
-                return RateLimitDecision(false, "Write rate limit exceeded (${token.writeRateLimitPerMin} writes/min)")
+            if (writeQueue.size >= principal.writeRateLimitPerMin) {
+                return RateLimitDecision(false, "Write rate limit exceeded (${principal.writeRateLimitPerMin} writes/min)")
             }
 
             if (isPostCreation) {
-                val postQueue = dailyPostHits.getOrPut(token.id) { ArrayDeque() }
+                val postQueue = dailyPostHits.getOrPut(principal.id) { ArrayDeque() }
                 pruneOlderThan(postQueue, oneDayAgo)
-                if (postQueue.size >= token.dailyPostLimit) {
-                    return RateLimitDecision(false, "Daily post limit exceeded (${token.dailyPostLimit} posts/day)")
+                if (postQueue.size >= principal.dailyPostLimit) {
+                    return RateLimitDecision(false, "Daily post limit exceeded (${principal.dailyPostLimit} posts/day)")
                 }
                 postQueue.addLast(now)
             }

@@ -325,6 +325,35 @@ data class McpAgentTokenEntity(
     val createdAt: Long,
 )
 
+/**
+ * Ed25519 public key registered for tailnet signed-request authentication.
+ * Only the public key is stored; the agent's private key never enters Solis.
+ */
+@Entity(
+    tableName = "mcp_agent_keys",
+    indices = [
+        Index(value = ["fingerprintSha256"], unique = true),
+        Index(value = ["boundAccountId"]),
+    ],
+)
+data class McpAgentKeyEntity(
+    @PrimaryKey val id: String,
+    val agentName: String,
+    val boundAccountId: String,
+    /** Raw 32-byte Ed25519 public key, base64url without padding. */
+    val publicKeyEd25519: String,
+    /** SHA-256 of the raw public key, colon-separated hex. */
+    val fingerprintSha256: String,
+    val scopesJson: String = "[\"read\",\"write\"]",
+    val rateLimitPerMin: Int = 60,
+    val writeRateLimitPerMin: Int = 10,
+    val dailyPostLimit: Int = 30,
+    val isRevoked: Boolean = false,
+    val expiresAtEpochMs: Long? = null,
+    val lastUsedAtEpochMs: Long? = null,
+    val createdAt: Long,
+)
+
 @Entity(
     tableName = "mcp_audit_logs",
     indices = [Index(value = ["createdAt"]), Index(value = ["agentTokenId"])],

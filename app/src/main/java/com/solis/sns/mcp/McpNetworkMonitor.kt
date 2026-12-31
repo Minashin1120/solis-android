@@ -54,8 +54,12 @@ class McpNetworkMonitor(
         val hasCaptivePortal = caps?.hasCapability(NetworkCapabilities.NET_CAPABILITY_CAPTIVE_PORTAL) == true
 
         return when (mode) {
-            McpBindMode.VPN_ONLY -> {
-                if (hasVpnTransport && vpnIp != null) {
+            McpBindMode.VPN_ONLY, McpBindMode.TAILNET_SIGNED -> {
+                // Signed mode additionally requires a real tailnet (100.64.0.0/10)
+                // address: a generic VPN private IP is not a tailnet identity.
+                val tailnetOk = mode != McpBindMode.TAILNET_SIGNED ||
+                    (vpnIp != null && isTailscaleCgnatIp(vpnIp))
+                if (hasVpnTransport && vpnIp != null && tailnetOk) {
                     McpNetworkStatus(
                         bindAllowed = true,
                         bindAddress = vpnIp,
@@ -68,7 +72,11 @@ class McpNetworkMonitor(
                     McpNetworkStatus(
                         bindAllowed = false,
                         bindAddress = null,
-                        warningMessage = "Tailscale / VPN 接続が検出されないため MCP サーバーを一時停止しています。Tailscale を ON にすると 4G/5G 回線でも安全に接続できます。",
+                        warningMessage = if (mode == McpBindMode.TAILNET_SIGNED) {
+                            "tailnet IP（100.64.0.0/10）が検出されないため、署名認証モードの MCP サーバーを一時停止しています。スマホで Tailscale を ON にしてください。"
+                        } else {
+                            "Tailscale / VPN 接続が検出されないため MCP サーバーを一時停止しています。Tailscale を ON にすると 4G/5G 回線でも安全に接続できます。"
+                        },
                         tailscaleIp = vpnIp,
                         lanWifiIp = lanIp,
                         isVpnActive = false,

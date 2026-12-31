@@ -13,7 +13,6 @@ import com.solis.sns.data.local.entity.AccountEntity
 import com.solis.sns.data.local.entity.AnalysisStatus
 import com.solis.sns.data.local.entity.FollowEntity
 import com.solis.sns.data.local.entity.LikeEntity
-import com.solis.sns.data.local.entity.McpAgentTokenEntity
 import com.solis.sns.data.local.entity.McpAuditLogEntity
 import com.solis.sns.data.local.entity.McpIdempotencyKeyEntity
 import com.solis.sns.data.local.entity.NotificationEntity
@@ -62,7 +61,7 @@ class McpJsonRpcHandler(
 ) {
     suspend fun handleRequest(
         rawBody: String,
-        token: McpAgentTokenEntity,
+        principal: McpPrincipal,
         agentAccount: AccountEntity,
         clientIp: String,
     ): String {
@@ -89,17 +88,28 @@ class McpJsonRpcHandler(
         val isWrite = toolName in WRITE_TOOLS
         val isPostCreation = toolName in setOf("solis_create_post", "solis_reply_post", "solis_repost_post")
 
-        val rateDecision = rateLimiter.checkAndRecord(token, isWrite = isWrite, isPostCreation = isPostCreation)
+        val rateDecision = rateLimiter.checkAndRecord(principal, isWrite = isWrite, isPostCreation = isPostCreation)
         if (!rateDecision.allowed) {
-            recordAudit(token.id, method, toolName, "RATE_LIMITED", clientIp, idempotencyKey, startMs)
+            recordAudit(principal.id, method, toolName, "RATE_LIMITED", clientIp, idempotencyKey, startMs)
             return jsonRpcError(idElement, -32029, rateDecision.reason ?: "Rate limit exceeded")
+        }
+
+        // Scope enforcement: read tools/resources need "read", write tools need "write".
+        val requiredScope = when {
+            method == "tools/call" && isWrite -> "write"
+            method == "tools/call" || method == "resources/read" -> "read"
+            else -> null
+        }
+        if (requiredScope != null && !principal.hasScope(requiredScope)) {
+            recordAudit(principal.id, method, toolName, "SCOPE_DENIED", clientIp, idempotencyKey, startMs)
+            return jsonRpcError(idElement, -32003, "Scope '$requiredScope' is required for this operation")
         }
 
         // Check idempotency cache for write tools
         if (isWrite && !idempotencyKey.isNullOrBlank()) {
-            val cached = mcpDao.getIdempotencyKey(token.id, idempotencyKey)
+            val cached = mcpDao.getIdempotencyKey(principal.id, idempotencyKey)
             if (cached != null) {
-                recordAudit(token.id, method, toolName, "IDEMPOTENT_HIT", clientIp, idempotencyKey, startMs)
+                recordAudit(principal.id, method, toolName, "IDEMPOTENT_HIT", clientIp, idempotencyKey, startMs)
                 return cached.responseJson
             }
         }
@@ -115,14 +125,14 @@ class McpJsonRpcHandler(
                 else -> jsonRpcError(idElement, -32601, "Method not found: $method")
             }
         } catch (e: Exception) {
-            recordAudit(token.id, method, toolName, "ERROR", clientIp, idempotencyKey, startMs)
+            recordAudit(principal.id, method, toolName, "ERROR", clientIp, idempotencyKey, startMs)
             return jsonRpcError(idElement, -32000, e.message ?: "Internal server error")
         }
 
         if (isWrite && !idempotencyKey.isNullOrBlank()) {
             mcpDao.upsertIdempotencyKey(
                 McpIdempotencyKeyEntity(
-                    agentTokenId = token.id,
+                    agentTokenId = principal.id,
                     idempotencyKey = idempotencyKey,
                     responseJson = response,
                     createdAt = clock.nowMs(),
@@ -132,7 +142,7 @@ class McpJsonRpcHandler(
             mcpDao.purgeOldIdempotencyKeys(clock.nowMs() - 7 * 86_400_000L)
         }
 
-        recordAudit(token.id, method, toolName, "OK", clientIp, idempotencyKey, startMs)
+        recordAudit(principal.id, method, toolName, "OK", clientIp, idempotencyKey, startMs)
         return response
     }
 
@@ -170,6 +180,7 @@ class McpJsonRpcHandler(
             add(toolSchema("solis_follow_account", "Follow or unfollow an account", mapOf("account_id" to "string", "follow" to "boolean", "idempotency_key" to "string"), listOf("account_id")))
             add(toolSchema("solis_mute_account", "Mute or unmute an account", mapOf("account_id" to "string", "mute" to "boolean", "idempotency_key" to "string"), listOf("account_id")))
             add(toolSchema("solis_block_account", "Block or unblock an account", mapOf("account_id" to "string", "block" to "boolean", "idempotency_key" to "string"), listOf("account_id")))
+            add(toolSchema("solis_get_my_notifications", "Read notifications about this agent's own posts", mapOf("limit" to "integer")))
             add(toolSchema("solis_update_my_profile", "Update this agent's display name or bio", mapOf("display_name" to "string", "bio" to "string", "idempotency_key" to "string")))
         }
         return jsonRpcResult(id, buildJsonObject { put("tools", tools) })
@@ -426,6 +437,32 @@ class McpJsonRpcHandler(
                 toolTextResult(id, buildJsonObject { put("account_id", targetAccountId); put("blocked", block) }.toString())
             }
 
+            "solis_get_my_notifications" -> {
+                val limit = (args["limit"]?.jsonPrimitive?.intOrNull ?: 20).coerceIn(1, 50)
+                val accounts = accountDao.getAll().associateBy { it.id }
+                val mine = engagementDao.getAllNotifications()
+                    .filter { notif ->
+                        val targetPostId = notif.targetPostId ?: return@filter false
+                        postDao.getById(targetPostId)?.authorId == agent.id
+                    }
+                    .sortedByDescending { it.createdAt }
+                    .take(limit)
+                val data = buildJsonArray {
+                    mine.forEach { notif ->
+                        add(buildJsonObject {
+                            put("id", notif.id)
+                            put("type", notif.type)
+                            put("actor_account_id", notif.actorAccountId)
+                            put("actor_handle", accounts[notif.actorAccountId]?.handle ?: "unknown")
+                            put("target_post_id", notif.targetPostId)
+                            put("is_read", notif.isRead)
+                            put("created_at", notif.createdAt)
+                        })
+                    }
+                }
+                toolTextResult(id, data.toString())
+            }
+
             "solis_update_my_profile" -> {
                 val newName = args["display_name"]?.jsonPrimitive?.contentOrNull?.trim()?.take(32)
                     ?: agent.displayName
@@ -453,6 +490,7 @@ class McpJsonRpcHandler(
                     add(buildJsonObject { put("uri", "solis://timeline/latest"); put("name", "Latest Timeline"); put("mimeType", "application/json") })
                     add(buildJsonObject { put("uri", "solis://trends/current"); put("name", "Current Trends"); put("mimeType", "application/json") })
                     add(buildJsonObject { put("uri", "solis://agent/me"); put("name", "Bound Agent Profile"); put("mimeType", "application/json") })
+                    add(buildJsonObject { put("uri", "solis://me/notifications"); put("name", "My Notifications"); put("mimeType", "application/json") })
                 },
             )
         },
@@ -481,6 +519,27 @@ class McpJsonRpcHandler(
                 buildJsonArray {
                     counts.forEach { (topic, count) ->
                         add(buildJsonObject { put("topic", topic); put("count", count) })
+                    }
+                }.toString()
+            }
+            "solis://me/notifications" -> {
+                val accounts = accountDao.getAll().associateBy { it.id }
+                val mine = engagementDao.getAllNotifications()
+                    .filter { notif ->
+                        val targetPostId = notif.targetPostId ?: return@filter false
+                        postDao.getById(targetPostId)?.authorId == agent.id
+                    }
+                    .sortedByDescending { it.createdAt }
+                    .take(30)
+                buildJsonArray {
+                    mine.forEach { notif ->
+                        add(buildJsonObject {
+                            put("id", notif.id)
+                            put("type", notif.type)
+                            put("actor_handle", accounts[notif.actorAccountId]?.handle ?: "unknown")
+                            put("target_post_id", notif.targetPostId)
+                            put("created_at", notif.createdAt)
+                        })
                     }
                 }.toString()
             }

@@ -18,7 +18,17 @@ import java.net.ServerSocket
 import java.net.Socket
 import java.net.SocketException
 
+/** How requests to the embedded MCP server are authenticated. */
+enum class McpAuthMode {
+    /** Per-agent Bearer token (localhost / VPN / LAN modes). */
+    TOKEN,
+
+    /** Ed25519 signed requests from registered keys, tailnet addresses only. */
+    TAILNET_SIGNED,
+}
+
 data class McpServerState(
+    val authMode: McpAuthMode = McpAuthMode.TOKEN,
     val isRunning: Boolean = false,
     val boundAddress: String? = null,
     val boundPort: Int = 8765,
@@ -45,7 +55,7 @@ class SolisMcpHttpServer(
     private var acceptJob: Job? = null
 
     @Synchronized
-    fun start(bindAddress: String, port: Int) {
+    fun start(bindAddress: String, port: Int, authMode: McpAuthMode = McpAuthMode.TOKEN) {
         stop()
         val bindInet = InetAddress.getByName(bindAddress)
         val socket = ServerSocket(port, 32, bindInet)
@@ -62,10 +72,15 @@ class SolisMcpHttpServer(
         val serverScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
         scope = serverScope
         _state.value = McpServerState(
+            authMode = authMode,
             isRunning = true,
             boundAddress = bindAddress,
             boundPort = actualPort,
-            statusMessage = "稼働中 ($bindAddress:$actualPort)",
+            statusMessage = if (authMode == McpAuthMode.TAILNET_SIGNED) {
+                "稼働中・署名認証 ($bindAddress:$actualPort)"
+            } else {
+                "稼働中 ($bindAddress:$actualPort)"
+            },
         )
 
         acceptJob = serverScope.launch {
@@ -78,7 +93,7 @@ class SolisMcpHttpServer(
                     continue
                 }
                 launch {
-                    handleClient(client, allowedHosts)
+                    handleClient(client, allowedHosts, authMode)
                 }
             }
         }
@@ -100,7 +115,7 @@ class SolisMcpHttpServer(
         )
     }
 
-    private suspend fun handleClient(socket: Socket, allowedHosts: Set<String>) {
+    private suspend fun handleClient(socket: Socket, allowedHosts: Set<String>, authMode: McpAuthMode) {
         socket.use { client ->
             client.soTimeout = 15_000
             val clientIp = client.inetAddress?.hostAddress ?: "unknown"
@@ -143,14 +158,51 @@ class SolisMcpHttpServer(
                 return
             }
 
-            val authResult = authManager.authenticate(
-                clientIp = clientIp,
-                hostHeader = headers["host"],
-                originHeader = headers["origin"],
-                instanceIdHeader = headers["x-solis-instance-id"],
-                authorizationHeader = headers["authorization"],
-                expectedBoundHosts = allowedHosts,
-            )
+            // Read the body before authentication: signed mode verifies a
+            // signature over the body hash, so the bytes must be available.
+            val contentLength = headers["content-length"]?.toIntOrNull() ?: 0
+            if (contentLength <= 0 || contentLength > MAX_BODY_BYTES) {
+                writeHttpResponse(output, 413, """{"error":"Invalid or oversized Content-Length"}""")
+                return
+            }
+            val bodyBytes = ByteArray(contentLength)
+            var readTotal = 0
+            while (readTotal < contentLength) {
+                val n = input.read(bodyBytes, readTotal, contentLength - readTotal)
+                if (n == -1) break
+                readTotal += n
+            }
+            if (readTotal < contentLength) {
+                writeHttpResponse(output, 400, """{"error":"Truncated request body"}""")
+                return
+            }
+
+            val authResult = when (authMode) {
+                McpAuthMode.TOKEN -> authManager.authenticate(
+                    clientIp = clientIp,
+                    hostHeader = headers["host"],
+                    originHeader = headers["origin"],
+                    instanceIdHeader = headers["x-solis-instance-id"],
+                    authorizationHeader = headers["authorization"],
+                    expectedBoundHosts = allowedHosts,
+                )
+
+                McpAuthMode.TAILNET_SIGNED -> authManager.authenticateSigned(
+                    clientIp = clientIp,
+                    localAddress = client.localAddress?.hostAddress,
+                    method = method,
+                    path = path,
+                    hostHeader = headers["host"],
+                    originHeader = headers["origin"],
+                    instanceIdHeader = headers["x-solis-instance-id"],
+                    agentIdHeader = headers["x-solis-agent-id"],
+                    timestampHeader = headers["x-solis-timestamp"],
+                    nonceHeader = headers["x-solis-nonce"],
+                    signatureHeader = headers["x-solis-signature"],
+                    bodyBytes = bodyBytes,
+                    expectedBoundHosts = allowedHosts,
+                )
+            }
 
             when (authResult) {
                 is McpAuthResult.Denied -> {
@@ -163,22 +215,10 @@ class SolisMcpHttpServer(
                 }
 
                 is McpAuthResult.Authorized -> {
-                    val contentLength = headers["content-length"]?.toIntOrNull() ?: 0
-                    if (contentLength <= 0 || contentLength > MAX_BODY_BYTES) {
-                        writeHttpResponse(output, 413, """{"error":"Invalid or oversized Content-Length"}""")
-                        return
-                    }
-                    val bodyBytes = ByteArray(contentLength)
-                    var readTotal = 0
-                    while (readTotal < contentLength) {
-                        val n = input.read(bodyBytes, readTotal, contentLength - readTotal)
-                        if (n == -1) break
-                        readTotal += n
-                    }
-                    val bodyStr = String(bodyBytes, 0, readTotal, Charsets.UTF_8)
+                    val bodyStr = String(bodyBytes, Charsets.UTF_8)
                     val jsonRpcResp = rpcHandler.handleRequest(
                         rawBody = bodyStr,
-                        token = authResult.token,
+                        principal = authResult.principal,
                         agentAccount = authResult.account,
                         clientIp = clientIp,
                     )

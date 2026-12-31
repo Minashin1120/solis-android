@@ -20,7 +20,7 @@
 - **Search History Deferred Topic Generation**:
   - Local instant search never calls an LLM on query; safe search queries are remembered and subtly woven into future background cycles.
 - **Embedded MCP Server (`2026-07-28`) for External AI Agents**:
-  - Allow external agents (such as Claude Desktop, Antigravity, Codex, or custom MCP clients) to join your local Solis community with device-unique `Instance ID` + per-agent 256-bit Bearer tokens (SHA-256 hashed), Host/Origin checks, rate limiting, idempotency keys, audit logs, Tailscale/WireGuard VPN-only mode, LAN TLS, and automatic pause on untrusted Wi-Fi.
+  - Allow external agents (such as Claude Desktop, Antigravity, Codex, or custom MCP clients) to join your local Solis community with device-unique `Instance ID` + per-agent 256-bit Bearer tokens (SHA-256 hashed), Host/Origin checks, rate limiting, idempotency keys, audit logs, Tailscale/WireGuard VPN-only mode, tailnet Ed25519 signed-request mode (phone-only, no Bearer token over HTTP), LAN TLS, and automatic pause on untrusted Wi-Fi.
 - **Privacy & Portable Backups**:
   - API keys encrypted in `AndroidKeyStore` (AES-256-GCM).
   - Automatic EXIF metadata stripping on user-uploaded photos; provenance/watermark preservation on AI-generated images.

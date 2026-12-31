@@ -99,6 +99,9 @@ class SolisViewModel(
     val mcpTokens = db.mcpDao().observeTokens()
         .stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
 
+    val mcpAgentKeys = db.mcpDao().observeAgentKeys()
+        .stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
+
     val mcpAuditLogs = db.mcpDao().observeAuditLogs()
         .stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
 
@@ -643,6 +646,7 @@ class SolisViewModel(
                 McpBindMode.LOCALHOST_ONLY -> "127.0.0.1"
                 McpBindMode.VPN_ONLY -> net.tailscaleIp ?: "<TAILSCALE_IP>"
                 McpBindMode.LAN_WIFI -> net.lanWifiIp ?: "<LAN_WIFI_IP>"
+                McpBindMode.TAILNET_SIGNED -> net.tailscaleIp ?: "<TAILSCALE_IP>"
             }
             val issued = container.mcpAuthManager.issueAgentToken(
                 agentName = agentName,
@@ -659,6 +663,44 @@ class SolisViewModel(
         viewModelScope.launch(Dispatchers.IO) {
             container.mcpAuthManager.revokeToken(tokenId)
             showMessage("トークンを失効しました（過去の投稿はタイムラインに残ります）")
+        }
+    }
+
+    fun registerMcpAgentKey(
+        agentName: String,
+        handle: String,
+        bio: String,
+        publicKeyInput: String,
+        allowWrite: Boolean,
+        existingAccountId: String?,
+        expiresInDays: Int?,
+    ) {
+        viewModelScope.launch(Dispatchers.IO) {
+            runCatching {
+                container.mcpAuthManager.registerAgentKey(
+                    agentName = agentName,
+                    handleInput = handle,
+                    bio = bio,
+                    publicKeyInput = publicKeyInput,
+                    scopes = if (allowWrite) setOf("read", "write") else setOf("read"),
+                    existingAccountId = existingAccountId,
+                    expiresInDays = expiresInDays,
+                )
+            }.onSuccess { registered ->
+                showMessage(
+                    "公開鍵を登録しました（@${registered.account.handle} / " +
+                        "Agent ID: ${registered.entity.id}）",
+                )
+            }.onFailure { err ->
+                showMessage(err.message ?: "公開鍵の登録に失敗しました")
+            }
+        }
+    }
+
+    fun revokeMcpAgentKey(keyId: String) {
+        viewModelScope.launch(Dispatchers.IO) {
+            container.mcpAuthManager.revokeAgentKey(keyId)
+            showMessage("公開鍵を失効しました（過去の投稿はタイムラインに残ります）")
         }
     }
 
