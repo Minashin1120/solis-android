@@ -421,9 +421,12 @@ class DataExportManagerTest {
             ),
         )
         preferences.update {
-            it.copy(activityPace = ActivityPace.HYPER, dailyApiCallLimit = 240)
+            it.copy(activityPace = ActivityPace.HYPER, dailyApiCallLimit = 240, uiRefreshMode = true)
         }
         val instanceId = preferences.getOrCreateDeviceInstanceId()
+        preferences.update { it.copy(mcpRelayUrl = "wss://relay.example.com/relay") }
+        preferences.setMcpRelaySecret("relay-shared-secret-do-not-export")
+        assertTrue(preferences.hasMcpRelaySecret())
 
         val container = ByteArrayOutputStream()
             .also { manager.exportZip(it, "backup-password".toCharArray()) }
@@ -432,6 +435,28 @@ class DataExportManagerTest {
         assertFalse(
             "Ciphertext must not contain the API key",
             String(container, Charsets.ISO_8859_1).contains(plainApiKey),
+        )
+        assertFalse(
+            "Encrypted export must not contain the device-local relay secret",
+            String(container, Charsets.ISO_8859_1).contains("relay-shared-secret-do-not-export"),
+        )
+        // Inspect the decrypted archive payload too: ciphertext search alone would
+        // not catch a secret mistakenly included inside the encrypted container.
+        val decryptedZip = EncryptedExportCrypto.decrypt(container, "backup-password".toCharArray())
+        var payloadJson = ""
+        ZipInputStream(ByteArrayInputStream(decryptedZip)).use { zis ->
+            var entry = zis.nextEntry
+            while (entry != null) {
+                if (entry.name == "data/payload.json") {
+                    payloadJson = zis.readBytes().toString(Charsets.UTF_8)
+                }
+                entry = zis.nextEntry
+            }
+        }
+        assertTrue(payloadJson.contains("wss://relay.example.com/relay"))
+        assertFalse(
+            "Decrypted payload must not contain the device-local relay secret",
+            payloadJson.contains("relay-shared-secret-do-not-export"),
         )
 
         // Wrong password: rejected before anything is applied.
@@ -450,9 +475,11 @@ class DataExportManagerTest {
             }
         }
 
-        // Simulate a fresh install (e.g. after a signing-key change).
+        // Simulate a fresh install with an unrelated device-local relay secret:
+        // importing settings from the backup must clear it.
         db.resetSocialData(preserveProvidersAndKeys = false)
         preferences.resetAllPreferences()
+        preferences.setMcpRelaySecret("old-device-relay-secret-should-be-cleared")
         assertEquals(0, db.llmConfigDao().getAllProviders().size)
         assertEquals(ActivityPace.NORMAL, preferences.current().activityPace)
 
@@ -476,6 +503,29 @@ class DataExportManagerTest {
         assertEquals("hash-of-held-token", db.mcpDao().getAllTokens().single().tokenHashSha256)
         assertEquals(ActivityPace.HYPER, preferences.current().activityPace)
         assertEquals(240, preferences.current().dailyApiCallLimit)
+        assertTrue(preferences.current().uiRefreshMode)
         assertEquals(instanceId, preferences.getOrCreateDeviceInstanceId())
+        assertEquals("wss://relay.example.com/relay", preferences.current().mcpRelayUrl)
+        assertEquals(
+            "Relay secret is device-local and must not be restored from backup",
+            "",
+            preferences.getMcpRelaySecret(),
+        )
+    }
+
+    @Test
+    fun changingRelayUrlOriginClearsStoredSecret() = runTest {
+        preferences.update { it.copy(mcpRelayUrl = "wss://relay.example.com/relay") }
+        preferences.setMcpRelaySecret("device-relay-secret-for-host-a")
+        assertTrue(preferences.hasMcpRelaySecret())
+
+        // Changing only the path on the same origin keeps the secret.
+        preferences.update { it.copy(mcpRelayUrl = "wss://relay.example.com/ws") }
+        assertTrue(preferences.hasMcpRelaySecret())
+
+        // Changing host/origin clears it so it is never sent to a new host.
+        preferences.update { it.copy(mcpRelayUrl = "wss://other.example.com/relay") }
+        assertEquals("", preferences.getMcpRelaySecret())
+        assertFalse(preferences.hasMcpRelaySecret())
     }
 }

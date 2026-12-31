@@ -352,4 +352,41 @@ class AlgorithmEngineTest {
 
         assertEquals(listOf("reply", "newer", "root"), global.map { it.post.id })
     }
+
+    @Test
+    fun `for you selection drops low scores old posts and author floods`() {
+        val now = 100L * 24 * 60 * 60 * 1000
+        fun scored(id: String, author: String, score: Double, createdAt: Long = now) =
+            ScoredPost(post(id, author, createdAt = createdAt), null, account(author), score)
+        val pool = buildList {
+            // One author flooding the top of the ranking.
+            repeat(10) { add(scored("flood$it", "flooder", 100.0 - it)) }
+            repeat(30) { add(scored("good$it", "author$it", 90.0 - it)) }
+            // Old but high scoring, not followed.
+            add(scored("old", "oldauthor", 95.0, createdAt = now - 30L * 24 * 60 * 60 * 1000))
+            // Low scoring tail.
+            repeat(20) { add(scored("low$it", "low$it", 1.0 - it * 0.01)) }
+        }.sortedByDescending { it.score }
+        val selected = FeedRankingEngine.selectForYouCandidates(pool, emptySet(), now)
+        assertTrue(selected.none { it.post.id == "old" })
+        assertTrue(selected.none { it.post.id.startsWith("low") })
+        assertTrue(selected.count { it.post.authorId == "flooder" } <= 3)
+        assertTrue(selected.size >= FeedRankingEngine.FOR_YOU_MIN_POOL)
+        assertTrue(selected.size < pool.size)
+    }
+
+    @Test
+    fun `for you selection passes small pools through and keeps followed old posts`() {
+        val now = 100L * 24 * 60 * 60 * 1000
+        fun scored(id: String, author: String, score: Double, createdAt: Long = now) =
+            ScoredPost(post(id, author, createdAt = createdAt), null, account(author), score)
+        val small = listOf(scored("a", "x", 2.0), scored("b", "y", 1.0))
+        assertEquals(small, FeedRankingEngine.selectForYouCandidates(small, emptySet(), now))
+        val pool = buildList {
+            repeat(40) { add(scored("p$it", "a$it", 50.0 - it)) }
+            add(scored("oldfollowed", "friend", 49.0, createdAt = now - 30L * 24 * 60 * 60 * 1000))
+        }.sortedByDescending { it.score }
+        val selected = FeedRankingEngine.selectForYouCandidates(pool, setOf("friend"), now)
+        assertTrue(selected.any { it.post.id == "oldfollowed" })
+    }
 }

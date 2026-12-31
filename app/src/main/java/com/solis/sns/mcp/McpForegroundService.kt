@@ -50,18 +50,45 @@ class McpForegroundService : Service() {
         registerNetworkWatcher()
 
         serviceScope.launch {
-            applyCurrentNetworkAndStart()
+            applyCurrentNetworkAndStart(forceRelayRetry = true)
         }
         return START_STICKY
     }
 
-    private suspend fun applyCurrentNetworkAndStart() {
+    private suspend fun applyCurrentNetworkAndStart(forceRelayRetry: Boolean = false) {
         val container = (application as? SolisApplication)?.containerOrNull() ?: return
         val settings = container.preferences.current()
         if (!settings.mcpServerEnabled) {
             stopServerAndService()
             return
         }
+        if (settings.mcpBindMode == McpBindMode.RELAY) {
+            container.mcpServer.stop("リレー接続中")
+            val url = settings.mcpRelayUrl.trim()
+            val secret = container.preferences.getMcpRelaySecret()
+            val urlError = McpRelayProtocol.validateRelayUrl(url)
+            val secretError = if (secret.isBlank()) {
+                "リレーシークレットが未設定です"
+            } else {
+                McpRelayProtocol.validateRelaySecret(secret)
+            }
+            when {
+                urlError != null -> {
+                    container.mcpRelayClient.failConfiguration("リレー設定エラー: $urlError")
+                    startForegroundCompat("MCP リレー設定エラー")
+                }
+                secretError != null -> {
+                    container.mcpRelayClient.failConfiguration("リレー設定エラー: $secretError")
+                    startForegroundCompat("MCP リレー設定エラー")
+                }
+                else -> {
+                    container.mcpRelayClient.start(url, secret, forceRetry = forceRelayRetry)
+                    startForegroundCompat("MCP リレー接続中: $url")
+                }
+            }
+            return
+        }
+        container.mcpRelayClient.stop()
         val netStatus = container.mcpNetworkMonitor.evaluate(settings.mcpBindMode)
         if (!netStatus.bindAllowed || netStatus.bindAddress == null) {
             container.mcpServer.stop(netStatus.warningMessage ?: "ネットワーク待機中")
@@ -108,6 +135,7 @@ class McpForegroundService : Service() {
     private fun stopServerAndService() {
         val container = (application as? SolisApplication)?.containerOrNull()
         container?.mcpServer?.stop("停止中")
+        container?.mcpRelayClient?.stop()
         serviceScope.launch {
             container?.preferences?.update { it.copy(mcpServerEnabled = false) }
         }
@@ -146,7 +174,9 @@ class McpForegroundService : Service() {
             runCatching { cm?.unregisterNetworkCallback(cb) }
         }
         networkCallback = null
-        (application as? SolisApplication)?.containerOrNull()?.mcpServer?.stop("停止中")
+        val container = (application as? SolisApplication)?.containerOrNull()
+        container?.mcpServer?.stop("停止中")
+        container?.mcpRelayClient?.stop()
         serviceScope.cancel()
         super.onDestroy()
     }

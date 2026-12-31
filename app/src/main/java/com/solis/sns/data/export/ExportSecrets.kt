@@ -247,6 +247,7 @@ data class ExportSettings(
     val debugMode: Boolean = false,
     val showBookmarkersInEngagement: Boolean = false,
     val themeMode: String = ThemeMode.SYSTEM.name,
+    val uiRefreshMode: Boolean = false,
     val globalSimulationPaused: Boolean = false,
     val activityPace: String = ActivityPace.NORMAL.name,
     val maxAiResidents: Int = 50,
@@ -279,6 +280,8 @@ data class ExportSettings(
     val mcpServerEnabled: Boolean = false,
     val mcpBindMode: String = McpBindMode.LOCALHOST_ONLY.name,
     val mcpPort: Int = 8765,
+    /** Relay URL only; the phone relay secret is device-local and never exported. */
+    val mcpRelayUrl: String = "",
     val settingsChatBudgetSeparated: Boolean = false,
     val settingsChatDailyCallLimit: Int = SolisSettings.DEFAULT_SETTINGS_CHAT_DAILY_CALL_LIMIT,
     val settingsChatModelConfigId: String? = null,
@@ -302,6 +305,7 @@ data class ExportSettings(
         debugMode = debugMode,
         showBookmarkersInEngagement = showBookmarkersInEngagement,
         themeMode = enumOrDefault(themeMode, ThemeMode.SYSTEM),
+        uiRefreshMode = uiRefreshMode,
         globalSimulationPaused = globalSimulationPaused,
         activityPace = enumOrDefault(activityPace, ActivityPace.NORMAL),
         maxAiResidents = maxAiResidents,
@@ -334,6 +338,7 @@ data class ExportSettings(
         mcpServerEnabled = mcpServerEnabled,
         mcpBindMode = enumOrDefault(mcpBindMode, McpBindMode.LOCALHOST_ONLY),
         mcpPort = mcpPort.coerceIn(1024, 65535),
+        mcpRelayUrl = mcpRelayUrl,
         settingsChatBudgetSeparated = settingsChatBudgetSeparated,
         settingsChatDailyCallLimit = if (settingsChatDailyCallLimit <= 0) {
             SolisSettings.DEFAULT_SETTINGS_CHAT_DAILY_CALL_LIMIT
@@ -363,6 +368,7 @@ data class ExportSettings(
             debugMode = settings.debugMode,
             showBookmarkersInEngagement = settings.showBookmarkersInEngagement,
             themeMode = settings.themeMode.name,
+            uiRefreshMode = settings.uiRefreshMode,
             globalSimulationPaused = settings.globalSimulationPaused,
             activityPace = settings.activityPace.name,
             maxAiResidents = settings.maxAiResidents,
@@ -395,6 +401,7 @@ data class ExportSettings(
             mcpServerEnabled = settings.mcpServerEnabled,
             mcpBindMode = settings.mcpBindMode.name,
             mcpPort = settings.mcpPort,
+            mcpRelayUrl = settings.mcpRelayUrl,
             settingsChatBudgetSeparated = settings.settingsChatBudgetSeparated,
             settingsChatDailyCallLimit = settings.settingsChatDailyCallLimit,
             settingsChatModelConfigId = settings.settingsChatModelConfigId,

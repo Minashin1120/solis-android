@@ -294,8 +294,10 @@ interface EngagementDao {
     fun observeNotificationsForOwner(ownerAccountId: String?, limit: Int = 200): Flow<List<NotificationEntity>>
 
     @Query(
-        "SELECT * FROM notifications WHERE recipientAccountId = :accountId OR " +
-            "(recipientAccountId IS NULL AND targetPostId IN (SELECT id FROM posts WHERE authorId = :accountId)) " +
+        "SELECT * FROM notifications WHERE (" +
+            "recipientAccountId = :accountId OR " +
+            "(recipientAccountId IS NULL AND targetPostId IN (SELECT id FROM posts WHERE authorId = :accountId))" +
+            ") AND NOT (type = 'REPLY' AND COALESCE(actorAccountId, '') = :accountId) " +
             "ORDER BY createdAt DESC LIMIT :limit",
     )
     suspend fun getNotificationsForAccount(accountId: String, limit: Int = 50): List<NotificationEntity>

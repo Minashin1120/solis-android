@@ -36,7 +36,7 @@ class MainActivity : ComponentActivity() {
                 }
             }
 
-            SolisTheme(themeMode = settings.themeMode) {
+            SolisTheme(themeMode = settings.themeMode, uiRefreshMode = settings.uiRefreshMode) {
                 if (!settings.onboardingCompleted || owner == null) {
                     OnboardingScreen(viewModel = viewModel)
                 } else {

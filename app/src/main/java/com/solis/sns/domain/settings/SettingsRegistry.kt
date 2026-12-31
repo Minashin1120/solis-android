@@ -7,6 +7,7 @@ import com.solis.sns.data.local.prefs.SearchTopicStrength
 import com.solis.sns.data.local.prefs.SolisSettings
 import com.solis.sns.data.local.prefs.SpiceMode
 import com.solis.sns.data.local.prefs.ThemeMode
+import com.solis.sns.mcp.McpRelayProtocol
 
 /** Kind of value a setting accepts. */
 enum class SettingType { BOOLEAN, INT, DOUBLE, ENUM, STRING, STRING_LIST }
@@ -62,6 +63,8 @@ data class SettingDescriptor(
     val apply: (SolisSettings, SettingValue) -> SolisSettings,
     /** SolisSettings field this descriptor covers (blacklist-coverage test). */
     val fieldName: String = key,
+    /** Optional extra validation for typed values (e.g. URL format). */
+    val valueError: ((SettingValue) -> String?)? = null,
 ) {
     fun format(settings: SolisSettings): String = formatValue(read(settings))
 
@@ -496,6 +499,14 @@ object SettingsRegistry {
             set = { s, v -> s.copy(themeMode = ThemeMode.valueOf(v)) },
         ))
         add(bool(
+            key = "uiRefreshMode",
+            category = SettingCategory.DISPLAY,
+            nameJa = "UI刷新モード",
+            descriptionJa = "初期値OFF。ONにするとホームのタイムライン・投稿カード・下部ナビゲーション・トップバー・テーマ色を、カード型で余白のあるモダンな見た目に切り替えます（機能・操作・データは変わりません）。OFFで従来UIに戻ります",
+            get = { it.uiRefreshMode },
+            set = { s, v -> s.copy(uiRefreshMode = v) },
+        ))
+        add(bool(
             key = "debugMode",
             category = SettingCategory.DISPLAY,
             nameJa = "デバッグモード（アルゴリズム可視化）",
@@ -533,10 +544,24 @@ object SettingsRegistry {
                     McpBindMode.VPN_ONLY -> "Tailnet/VPN内"
                     McpBindMode.LAN_WIFI -> "同じWi-Fi内"
                     McpBindMode.TAILNET_SIGNED -> "Tailnet署名認証"
+                    McpBindMode.RELAY -> "リレー中継 (WSS)"
                 }
             },
             get = { it.mcpBindMode.name },
             set = { s, v -> s.copy(mcpBindMode = McpBindMode.valueOf(v)) },
+        ))
+        add(SettingDescriptor(
+            key = "mcpRelayUrl",
+            category = SettingCategory.MCP,
+            nameJa = "MCPリレー URL",
+            descriptionJa = "MCPリレー方式で接続するリレーサーバーのURL。wss://必須で、userinfo・クエリ・フラグメントは使えません。スマホ用リレーシークレットは別に暗号化して端末内のみに保存し、設定アシスタントにもエクスポートにも含めません（URLのホスト変更時はクリアされます）",
+            type = SettingType.STRING,
+            danger = SettingDanger.CONFIRM,
+            read = { SettingValue.StringVal(it.mcpRelayUrl) },
+            apply = { s, v -> s.copy(mcpRelayUrl = (v as SettingValue.StringVal).value.trim()) },
+            valueError = { v ->
+                if (v is SettingValue.StringVal) McpRelayProtocol.validateRelayUrl(v.value) else null
+            },
         ))
         add(int(
             key = "mcpPort",

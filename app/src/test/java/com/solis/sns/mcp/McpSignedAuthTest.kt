@@ -133,6 +133,7 @@ class McpSignedAuthTest {
                 origin: String? = null,
                 headers: Map<String, String>,
                 bodyBytes: ByteArray = body,
+                transport: McpTransport = McpTransport.TAILNET,
             ): McpAuthResult = auth.authenticateSigned(
                 clientIp = clientIp,
                 localAddress = localAddress,
@@ -147,6 +148,7 @@ class McpSignedAuthTest {
                 signatureHeader = headers["signature"],
                 bodyBytes = bodyBytes,
                 expectedBoundHosts = setOf("100.64.0.2"),
+                transport = transport,
             )
 
             val nowSec = clock.nowMs() / 1000
@@ -199,6 +201,48 @@ class McpSignedAuthTest {
             )
             assertTrue(origin is McpAuthResult.Denied && origin.httpStatus == 403)
 
+            // 6b) RELAY transport exempts the tailnet IP lane and Host checks:
+            // a non-tailnet relay IP with null localAddress is accepted...
+            val relayHeaders = signedHeaders("nonce-relay-ok-1", nowSec)
+            val relayOk = attempt(
+                clientIp = "203.0.113.5",
+                localAddress = null,
+                headers = relayHeaders,
+                transport = McpTransport.RELAY,
+            )
+            assertTrue(relayOk is McpAuthResult.Authorized)
+            // ...but replay, tampered body, and Origin remain rejected.
+            val relayReplay = attempt(
+                clientIp = "203.0.113.5",
+                localAddress = null,
+                headers = relayHeaders,
+                transport = McpTransport.RELAY,
+            )
+            assertTrue(relayReplay is McpAuthResult.Denied && relayReplay.httpStatus == 401)
+            val relayTamper = attempt(
+                clientIp = "203.0.113.5",
+                localAddress = null,
+                headers = signedHeaders("nonce-relay-tamper-1", nowSec),
+                bodyBytes = """{"jsonrpc":"2.0","id":3,"method":"tools/list"}""".toByteArray(),
+                transport = McpTransport.RELAY,
+            )
+            assertTrue(relayTamper is McpAuthResult.Denied && relayTamper.httpStatus == 401)
+            val relayOrigin = attempt(
+                clientIp = "203.0.113.5",
+                localAddress = null,
+                origin = "https://evil.example.com",
+                headers = signedHeaders("nonce-relay-origin-1", nowSec),
+                transport = McpTransport.RELAY,
+            )
+            assertTrue(relayOrigin is McpAuthResult.Denied && relayOrigin.httpStatus == 403)
+            // The same non-tailnet addresses remain rejected on TAILNET transport.
+            val directNonTailnet = attempt(
+                clientIp = "203.0.113.6",
+                localAddress = null,
+                headers = signedHeaders("nonce-direct-non-tailnet-1", nowSec),
+            )
+            assertTrue(directNonTailnet is McpAuthResult.Denied && directNonTailnet.httpStatus == 403)
+
             // 7) Revoked key is rejected; the resident account and its posts remain.
             auth.revokeAgentKey(registered.entity.id)
             val revoked = attempt(
@@ -207,6 +251,97 @@ class McpSignedAuthTest {
             )
             assertTrue(revoked is McpAuthResult.Denied && revoked.httpStatus == 401)
             assertNotNull(accountDao.getById(registered.account.id))
+        } finally {
+            scope.cancel()
+        }
+    }
+
+    @Test
+    fun `relay signed auth lockout is isolated per agent id`() = runBlocking {
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+        try {
+            val clock = FakeClock(1_700_000_000_000L)
+            val prefs = makePrefs(scope)
+            val accountDao = McpServerTest.FakeAccountDao()
+            val mcpDao = McpServerTest.FakeMcpDao()
+            val auth = McpAuthManager(mcpDao, accountDao, prefs, clock)
+            val keyPairA = generateKeyPair()
+            val keyPairB = generateKeyPair()
+            val keyA = auth.registerAgentKey(
+                agentName = "Agent A",
+                handleInput = "agent_a",
+                bio = "",
+                publicKeyInput = Ed25519.encodeBase64Url(rawPublicKey(keyPairA)),
+                scopes = setOf("read"),
+            )
+            val keyB = auth.registerAgentKey(
+                agentName = "Agent B",
+                handleInput = "agent_b",
+                bio = "",
+                publicKeyInput = Ed25519.encodeBase64Url(rawPublicKey(keyPairB)),
+                scopes = setOf("read"),
+            )
+            val body = """{"jsonrpc":"2.0","id":1,"method":"tools/list"}""".toByteArray(Charsets.UTF_8)
+            val nowSec = clock.nowMs() / 1000
+
+            fun signedHeaders(keyId: String, keyPair: KeyPair, nonce: String, badSignature: Boolean = false): Map<String, String> {
+                val canonical = McpAuthManager.canonicalSignedString(
+                    method = "POST",
+                    path = "/mcp",
+                    instanceId = keyA.deviceInstanceId,
+                    agentId = keyId,
+                    timestampSec = nowSec,
+                    nonce = nonce,
+                    bodyBytes = body,
+                )
+                val signer = Signature.getInstance("Ed25519")
+                signer.initSign(keyPair.private)
+                signer.update(canonical.toByteArray(Charsets.UTF_8))
+                val signature = if (badSignature) ByteArray(64) else signer.sign()
+                return mapOf(
+                    "agent" to keyId,
+                    "timestamp" to nowSec.toString(),
+                    "nonce" to nonce,
+                    "signature" to Ed25519.encodeBase64Url(signature),
+                )
+            }
+
+            suspend fun attempt(keyId: String, headers: Map<String, String>): McpAuthResult =
+                auth.authenticateSigned(
+                    clientIp = McpRelayClient.RELAY_CLIENT_IP,
+                    localAddress = null,
+                    method = "POST",
+                    path = "/mcp",
+                    hostHeader = null,
+                    originHeader = null,
+                    instanceIdHeader = keyA.deviceInstanceId,
+                    agentIdHeader = headers["agent"] ?: keyId,
+                    timestampHeader = headers["timestamp"],
+                    nonceHeader = headers["nonce"],
+                    signatureHeader = headers["signature"],
+                    bodyBytes = body,
+                    expectedBoundHosts = emptySet(),
+                    transport = McpTransport.RELAY,
+                )
+
+            repeat(McpAuthManager.MAX_AUTH_FAILURES) { index ->
+                val denied = attempt(
+                    keyA.entity.id,
+                    signedHeaders(keyA.entity.id, keyPairA, "bad-a-$index-1234", badSignature = true),
+                )
+                assertTrue(denied is McpAuthResult.Denied && denied.httpStatus == 401)
+            }
+            // Agent A is locked out, but Agent B on the same relay pseudo-IP is unaffected.
+            val lockedA = attempt(
+                keyA.entity.id,
+                signedHeaders(keyA.entity.id, keyPairA, "valid-a-1234"),
+            )
+            assertTrue(lockedA is McpAuthResult.Denied && lockedA.httpStatus == 429)
+            val allowedB = attempt(
+                keyB.entity.id,
+                signedHeaders(keyB.entity.id, keyPairB, "valid-b-1234"),
+            )
+            assertTrue(allowedB is McpAuthResult.Authorized)
         } finally {
             scope.cancel()
         }

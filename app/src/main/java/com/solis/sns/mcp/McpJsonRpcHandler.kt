@@ -341,12 +341,16 @@ class McpJsonRpcHandler(
                 postAnalysisService?.let { runCatching { it.analyzePost(reply, settings) } }
 
                 val targetAuthor = accountDao.getById(target.authorId)
-                if (targetAuthor?.isHumanOwner == true && mentioned.none { it.isHumanOwner }) {
+                if (targetAuthor?.isHumanOwner == true &&
+                    targetAuthor.id != agent.id &&
+                    mentioned.none { it.isHumanOwner }
+                ) {
                     engagementDao.upsertNotification(
                         NotificationEntity(
                             id = "notif_${UUID.randomUUID()}",
                             type = "REPLY",
                             actorAccountId = agent.id,
+                            recipientAccountId = targetAuthor.id,
                             targetPostId = reply.id,
                             createdAt = now,
                         ),

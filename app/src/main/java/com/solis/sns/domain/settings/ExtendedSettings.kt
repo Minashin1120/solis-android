@@ -886,8 +886,9 @@ object ExtendedSettings {
             }
         }
         appendLine()
-        appendLine("## MCP（トークン・鍵・Instance IDは含まない）")
+        appendLine("## MCP（トークン・鍵・Instance ID・リレーシークレットは含まない）")
         appendLine("- サーバー有効: ${settings.mcpServerEnabled} / バインド: ${settings.mcpBindMode} / ポート: ${settings.mcpPort}")
+        appendLine("- リレーURL: ${settings.mcpRelayUrl.ifBlank { "未設定" }}")
         snapshot.mcpServerStatus?.let { appendLine("- サーバー状態: $it") }
         snapshot.mcpEndpointUrl?.let { appendLine("- エンドポイント: $it") }
         snapshot.mcpNetworkWarning?.let { appendLine("- ネットワーク警告: $it") }

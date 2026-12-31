@@ -14,6 +14,8 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -157,7 +159,13 @@ fun PostDetailScreen(
         },
         bottomBar = {
             if (post != null) {
-                Column {
+                // Edge-to-edge + adjustResize: without imePadding the reply
+                // bar stays behind the keyboard instead of moving with it.
+                Column(
+                    modifier = Modifier
+                        .navigationBarsPadding()
+                        .imePadding(),
+                ) {
                     HorizontalDivider()
                     if (mentionQuery != null && mentionCandidates.isNotEmpty()) {
                         Card(
@@ -260,7 +268,7 @@ fun PostDetailScreen(
                         OutlinedTextField(
                             value = quickReply,
                             onValueChange = { if (it.text.length <= 500) quickReply = it },
-                            placeholder = { Text("返信をポスト（@でメンション）") },
+                            placeholder = { Text("返信をポスト", maxLines = 1) },
                             singleLine = true,
                             modifier = Modifier.weight(1f),
                         )

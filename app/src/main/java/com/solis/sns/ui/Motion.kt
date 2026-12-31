@@ -18,12 +18,14 @@ import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.wrapContentSize
 import androidx.compose.foundation.lazy.LazyItemScope
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.TabPosition
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.unit.dp
 
 /**
@@ -67,7 +69,11 @@ object SolisMotion {
 }
 
 @Composable
-fun SolisTabIndicator(tabPositions: List<TabPosition>, selectedTabIndex: Int) {
+fun SolisTabIndicator(
+    tabPositions: List<TabPosition>,
+    selectedTabIndex: Int,
+    rounded: Boolean = false,
+) {
     val current = tabPositions.getOrNull(selectedTabIndex) ?: return
     val indicatorOffset by animateDpAsState(
         targetValue = current.left,
@@ -89,6 +95,7 @@ fun SolisTabIndicator(tabPositions: List<TabPosition>, selectedTabIndex: Int) {
                 .offset(x = indicatorOffset)
                 .width(indicatorWidth)
                 .height(3.dp)
+                .then(if (rounded) Modifier.clip(RoundedCornerShape(2.dp)) else Modifier)
                 .background(MaterialTheme.colorScheme.primary),
         )
     }

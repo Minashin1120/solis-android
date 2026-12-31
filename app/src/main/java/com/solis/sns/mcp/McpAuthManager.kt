@@ -69,6 +69,15 @@ data class RegisteredMcpAgentKey(
     val deviceInstanceId: String,
 )
 
+/** Transport path a signed request arrived on. */
+enum class McpTransport {
+    /** Direct Tailscale/LAN/local HTTP bind; tailnet source and destination required. */
+    TAILNET,
+
+    /** Relay-forwarded request; tailnet IP lane and Host checks are exempted. */
+    RELAY,
+}
+
 sealed class McpAuthResult {
     data class Authorized(
         val principal: McpPrincipal,
@@ -94,9 +103,13 @@ class McpAuthManager(
     private val preferences: AppPreferences,
     private val clock: Clock,
 ) {
-    private data class FailureRecord(val count: Int, val lockedUntilMs: Long)
+    private data class FailureRecord(
+        val count: Int,
+        val lockedUntilMs: Long,
+        val lastFailureMs: Long = 0L,
+    )
 
-    private val failuresByIp = ConcurrentHashMap<String, FailureRecord>()
+    private val failuresByKey = ConcurrentHashMap<String, FailureRecord>()
 
     /** Recently seen signed-request nonces ("<keyId>:<nonce>" -> expiry epoch ms). */
     private val seenNonces = ConcurrentHashMap<String, Long>()
@@ -290,7 +303,7 @@ class McpAuthManager(
         val now = clock.nowMs()
 
         // 1) Check temporary brute-force lockout
-        val existingFail = failuresByIp[clientIp]
+        val existingFail = failuresByKey[clientIp]
         if (existingFail != null && now < existingFail.lockedUntilMs) {
             return McpAuthResult.Denied(429, "Too many failed authentication attempts; temporarily locked out")
         }
@@ -356,16 +369,23 @@ class McpAuthManager(
         }
 
         // Success: clear failure counter and stamp last used
-        failuresByIp.remove(clientIp)
+        failuresByKey.remove(clientIp)
         mcpDao.updateLastUsed(tokenEntity.id, now)
         return McpAuthResult.Authorized(McpPrincipal.fromToken(tokenEntity), account)
     }
 
     /**
-     * Tailnet signed-request authentication. The request must arrive on the
-     * phone's tailnet address from a tailnet source address, carry no browser
-     * Origin, and present a valid Ed25519 signature over the canonical string
-     * (see [canonicalSignedString]) from a registered, non-revoked key.
+     * Signed-request authentication. On the default [McpTransport.TAILNET]
+     * path the request must arrive on the phone's tailnet address from a
+     * tailnet source address. [McpTransport.RELAY] exempts the tailnet
+     * source/destination IP checks and the Host header check (the relay
+     * terminates HTTP Host at the relay domain and Host is not part of the
+     * signed canonical string); every other check stays identical. The
+     * request must carry no browser Origin and present a valid Ed25519
+     * signature over the canonical string (see [canonicalSignedString]) from
+     * a registered, non-revoked key. Lockout buckets are per registered agent
+     * ID; unknown agents fall back to a per-IP bucket on tailnet or a shared
+     * unknown bucket on relay.
      * Bearer tokens are not accepted in this mode.
      */
     suspend fun authenticateSigned(
@@ -382,10 +402,13 @@ class McpAuthManager(
         signatureHeader: String?,
         bodyBytes: ByteArray,
         expectedBoundHosts: Set<String>,
+        transport: McpTransport = McpTransport.TAILNET,
     ): McpAuthResult {
         val now = clock.nowMs()
-
-        val existingFail = failuresByIp[clientIp]
+        val agentId = agentIdHeader?.trim().orEmpty()
+        val agentKeyEntity = if (agentId.length in 1..128) mcpDao.getAgentKeyById(agentId) else null
+        val failureKey = signedFailureKey(transport, clientIp, agentKeyEntity?.id)
+        val existingFail = failuresByKey[failureKey]
         if (existingFail != null && now < existingFail.lockedUntilMs) {
             return McpAuthResult.Denied(429, "Too many failed authentication attempts; temporarily locked out")
         }
@@ -395,14 +418,19 @@ class McpAuthManager(
             return McpAuthResult.Denied(403, "Forbidden Origin header")
         }
 
-        // Both ends must be tailnet addresses: this rejects LAN-destined and
-        // LAN-sourced requests even if a signature were somehow valid.
-        if (localAddress == null || !McpNetworkMonitor.isTailscaleCgnatIp(localAddress)) {
-            return McpAuthResult.Denied(403, "Signed mode requires a tailnet destination address")
-        }
-        if (!McpNetworkMonitor.isTailscaleCgnatIp(clientIp)) {
-            recordFailure(clientIp, now)
-            return McpAuthResult.Denied(403, "Signed mode requires a tailnet source address")
+        // Both ends must be tailnet addresses on direct transports: this
+        // rejects LAN-destined and LAN-sourced requests even if a signature
+        // were somehow valid. RELAY exempts this IP lane check and the Host
+        // check below; every other check (Origin, instance, key, timestamp,
+        // nonce, signature) remains enforced below.
+        if (transport == McpTransport.TAILNET) {
+            if (localAddress == null || !McpNetworkMonitor.isTailscaleCgnatIp(localAddress)) {
+                return McpAuthResult.Denied(403, "Signed mode requires a tailnet destination address")
+            }
+            if (!McpNetworkMonitor.isTailscaleCgnatIp(clientIp)) {
+                recordFailure(failureKey, now)
+                return McpAuthResult.Denied(403, "Signed mode requires a tailnet source address")
+            }
         }
 
         if (!hostHeader.isNullOrBlank() && expectedBoundHosts.isNotEmpty()) {
@@ -417,41 +445,40 @@ class McpAuthManager(
         if (instanceIdHeader.isNullOrBlank() ||
             !CryptoUtils.constantTimeEquals(instanceIdHeader.trim(), expectedInstanceId)
         ) {
-            recordFailure(clientIp, now)
+            recordFailure(failureKey, now)
             return McpAuthResult.Denied(401, "Missing or invalid X-Solis-Instance-Id")
         }
 
-        val agentId = agentIdHeader?.trim().orEmpty()
-        val keyEntity = if (agentId.isEmpty()) null else mcpDao.getAgentKeyById(agentId)
+        val keyEntity = agentKeyEntity
         if (keyEntity == null) {
-            recordFailure(clientIp, now)
+            recordFailure(failureKey, now)
             return McpAuthResult.Denied(401, "Unknown X-Solis-Agent-Id")
         }
         if (keyEntity.isRevoked) {
-            recordFailure(clientIp, now)
+            recordFailure(failureKey, now)
             return McpAuthResult.Denied(401, "MCP agent key has been revoked")
         }
         if (keyEntity.expiresAtEpochMs != null && now >= keyEntity.expiresAtEpochMs) {
-            recordFailure(clientIp, now)
+            recordFailure(failureKey, now)
             return McpAuthResult.Denied(401, "MCP agent key has expired")
         }
 
         val timestampSec = timestampHeader?.trim()?.toLongOrNull()
         if (timestampSec == null || kotlin.math.abs(now / 1000 - timestampSec) > MAX_CLOCK_SKEW_SEC) {
-            recordFailure(clientIp, now)
+            recordFailure(failureKey, now)
             return McpAuthResult.Denied(401, "Missing or stale X-Solis-Timestamp")
         }
 
         val nonce = nonceHeader?.trim().orEmpty()
         if (nonce.length !in 8..128) {
-            recordFailure(clientIp, now)
+            recordFailure(failureKey, now)
             return McpAuthResult.Denied(401, "Missing or invalid X-Solis-Nonce")
         }
 
         val signature = signatureHeader?.trim()?.let { Ed25519.decodeBase64Url(it) }
         val publicKey = Ed25519.decodeBase64Url(keyEntity.publicKeyEd25519)
         if (signature == null || publicKey == null) {
-            recordFailure(clientIp, now)
+            recordFailure(failureKey, now)
             return McpAuthResult.Denied(401, "Missing or malformed X-Solis-Signature")
         }
 
@@ -465,7 +492,7 @@ class McpAuthManager(
             bodyBytes = bodyBytes,
         )
         if (!Ed25519.verify(publicKey, canonical.toByteArray(Charsets.UTF_8), signature)) {
-            recordFailure(clientIp, now)
+            recordFailure(failureKey, now)
             return McpAuthResult.Denied(401, "Invalid Ed25519 signature")
         }
 
@@ -473,7 +500,7 @@ class McpAuthManager(
         pruneNonces(now)
         val nonceKey = "$agentId:$nonce"
         if (seenNonces.putIfAbsent(nonceKey, now + NONCE_RETENTION_MS) != null) {
-            recordFailure(clientIp, now)
+            recordFailure(failureKey, now)
             return McpAuthResult.Denied(401, "Nonce has already been used")
         }
 
@@ -486,7 +513,7 @@ class McpAuthManager(
             return McpAuthResult.Denied(403, "Bound agent account is blocked by owner")
         }
 
-        failuresByIp.remove(clientIp)
+        failuresByKey.remove(failureKey)
         mcpDao.updateAgentKeyLastUsed(keyEntity.id, now)
         return McpAuthResult.Authorized(McpPrincipal.fromKey(keyEntity), account)
     }
@@ -496,15 +523,35 @@ class McpAuthManager(
         seenNonces.entries.removeAll { it.value <= nowMs }
     }
 
-    private fun recordFailure(clientIp: String, nowMs: Long) {
-        val prev = failuresByIp[clientIp]
+    private fun signedFailureKey(
+        transport: McpTransport,
+        clientIp: String,
+        agentKeyId: String?,
+    ): String = when {
+        !agentKeyId.isNullOrBlank() -> "agent:$agentKeyId"
+        transport == McpTransport.RELAY -> "relay-agent:unknown"
+        else -> "ip:$clientIp"
+    }
+
+    private fun recordFailure(key: String, nowMs: Long) {
+        val prev = failuresByKey[key]
         val nextCount = if (prev != null && prev.lockedUntilMs > 0L && nowMs >= prev.lockedUntilMs) {
             1
         } else {
             (prev?.count ?: 0) + 1
         }
         val lockedUntil = if (nextCount >= MAX_AUTH_FAILURES) nowMs + LOCKOUT_DURATION_MS else 0L
-        failuresByIp[clientIp] = FailureRecord(nextCount, lockedUntil)
+        failuresByKey[key] = FailureRecord(nextCount, lockedUntil, nowMs)
+        if (failuresByKey.size > 2048) {
+            val staleBefore = nowMs - LOCKOUT_DURATION_MS
+            val staleKeys = failuresByKey.entries
+                .filter { (_, record) ->
+                    record.lastFailureMs <= staleBefore &&
+                        (record.lockedUntilMs == 0L || nowMs >= record.lockedUntilMs)
+                }
+                .map { it.key }
+            staleKeys.forEach { failuresByKey.remove(it) }
+        }
     }
 
     fun buildClientConfigSnippet(

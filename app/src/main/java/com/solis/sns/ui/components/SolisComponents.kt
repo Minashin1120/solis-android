@@ -60,6 +60,17 @@ import androidx.compose.ui.text.withLink
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import androidx.compose.foundation.gestures.rememberTransformableState
+import androidx.compose.foundation.gestures.transformable
+import androidx.compose.material.icons.filled.Close
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
 import coil.compose.AsyncImage
 import com.solis.sns.data.local.entity.AccountEntity
 import com.solis.sns.data.local.entity.LlmModelConfigEntity
@@ -71,6 +82,7 @@ import com.solis.sns.data.local.entity.PostEntity
 import com.solis.sns.data.local.entity.RoleFallbackPolicy
 import com.solis.sns.data.local.entity.RoleSelectionMode
 import com.solis.sns.domain.mention.MentionParser
+import com.solis.sns.ui.theme.LocalSolisUiTokens
 import kotlinx.serialization.json.Json
 import java.io.File
 
@@ -180,12 +192,37 @@ fun PostCard(
         if (list.isNotEmpty()) list else listOfNotNull(post.imageUri)
     }
 
-    Column(
-        modifier = modifier
+    val uiTokens = LocalSolisUiTokens.current
+    val cardShape = RoundedCornerShape(uiTokens.postCardCornerRadius)
+    val outerModifier = if (uiTokens.refresh) {
+        modifier
+            .fillMaxWidth()
+            .padding(
+                horizontal = uiTokens.timelineHorizontalMargin,
+                vertical = uiTokens.postCardVerticalMargin,
+            )
+    } else {
+        modifier.fillMaxWidth()
+    }
+    val innerModifier = if (uiTokens.refresh) {
+        Modifier
+            .fillMaxWidth()
+            .clip(cardShape)
+            .background(MaterialTheme.colorScheme.surface)
+            .border(1.dp, MaterialTheme.colorScheme.outlineVariant, cardShape)
+            .clickable { onPostClick() }
+            .padding(
+                horizontal = uiTokens.postCardHorizontalPadding,
+                vertical = uiTokens.postCardVerticalPadding,
+            )
+    } else {
+        Modifier
             .fillMaxWidth()
             .clickable { onPostClick() }
-            .padding(horizontal = 16.dp, vertical = 12.dp),
-    ) {
+            .padding(horizontal = 16.dp, vertical = 12.dp)
+    }
+    Column(modifier = outerModifier) {
+    Column(modifier = innerModifier) {
         if (replyToLabel != null) {
             Row(
                 verticalAlignment = Alignment.CenterVertically,
@@ -290,7 +327,7 @@ fun PostCard(
                     PostMediaGrid(mediaPaths = mediaPaths)
                 }
 
-                Spacer(Modifier.height(8.dp))
+                Spacer(Modifier.height(if (uiTokens.refresh) 10.dp else 8.dp))
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.SpaceBetween,
@@ -339,7 +376,10 @@ fun PostCard(
             }
         }
     }
-    HorizontalDivider(color = MaterialTheme.colorScheme.outline, thickness = 0.5.dp)
+    if (!uiTokens.refresh) {
+        HorizontalDivider(color = MaterialTheme.colorScheme.outline, thickness = 0.5.dp)
+    }
+    }
 }
 
 /** Post body with resolved `@handle` mentions rendered as profile links. */
@@ -385,36 +425,129 @@ fun MentionLinkedText(
 @Composable
 private fun PostMediaGrid(mediaPaths: List<String>) {
     val shown = mediaPaths.take(4)
+    var viewerIndex by remember { mutableIntStateOf(-1) }
     if (shown.size == 1) {
         AsyncImage(
             model = File(shown[0]),
-            contentDescription = "添付画像",
+            contentDescription = "添付画像（タップで拡大）",
             contentScale = ContentScale.Crop,
             modifier = Modifier
                 .fillMaxWidth()
                 .height(220.dp)
                 .clip(RoundedCornerShape(12.dp))
-                .border(0.5.dp, MaterialTheme.colorScheme.outline, RoundedCornerShape(12.dp)),
+                .border(0.5.dp, MaterialTheme.colorScheme.outline, RoundedCornerShape(12.dp))
+                .clickable { viewerIndex = 0 },
         )
     } else {
         Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-            shown.chunked(2).forEach { rowItems ->
+            shown.chunked(2).forEachIndexed { rowIndex, rowItems ->
                 Row(
                     horizontalArrangement = Arrangement.spacedBy(4.dp),
                     modifier = Modifier.fillMaxWidth(),
                 ) {
-                    rowItems.forEach { path ->
+                    rowItems.forEachIndexed { colIndex, path ->
                         AsyncImage(
                             model = File(path),
-                            contentDescription = "添付画像",
+                            contentDescription = "添付画像（タップで拡大）",
                             contentScale = ContentScale.Crop,
                             modifier = Modifier
                                 .weight(1f)
                                 .aspectRatio(1.25f)
                                 .clip(RoundedCornerShape(10.dp))
-                                .border(0.5.dp, MaterialTheme.colorScheme.outline, RoundedCornerShape(10.dp)),
+                                .border(0.5.dp, MaterialTheme.colorScheme.outline, RoundedCornerShape(10.dp))
+                                .clickable { viewerIndex = rowIndex * 2 + colIndex },
                         )
                     }
+                }
+            }
+        }
+    }
+    if (viewerIndex in shown.indices) {
+        ImageViewerDialog(
+            mediaPaths = shown,
+            initialIndex = viewerIndex,
+            onDismiss = { viewerIndex = -1 },
+        )
+    }
+}
+
+/** Full-screen image viewer: pinch to zoom, drag to pan, tap arrows for siblings. */
+@Composable
+private fun ImageViewerDialog(
+    mediaPaths: List<String>,
+    initialIndex: Int,
+    onDismiss: () -> Unit,
+) {
+    var index by remember { mutableIntStateOf(initialIndex) }
+    var scale by remember(index) { mutableFloatStateOf(1f) }
+    var offset by remember(index) { mutableStateOf(Offset.Zero) }
+    val transformState = rememberTransformableState { zoomChange, panChange, _ ->
+        scale = (scale * zoomChange).coerceIn(1f, 5f)
+        offset = if (scale > 1f) offset + panChange else Offset.Zero
+    }
+    Dialog(
+        onDismissRequest = onDismiss,
+        properties = DialogProperties(usePlatformDefaultWidth = false),
+    ) {
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(Color.Black)
+                .clickable { if (scale <= 1f) onDismiss() },
+            contentAlignment = Alignment.Center,
+        ) {
+            AsyncImage(
+                model = File(mediaPaths[index]),
+                contentDescription = "拡大画像",
+                contentScale = ContentScale.Fit,
+                modifier = Modifier
+                    .fillMaxSize()
+                    .graphicsLayer(
+                        scaleX = scale,
+                        scaleY = scale,
+                        translationX = offset.x,
+                        translationY = offset.y,
+                    )
+                    .transformable(transformState),
+            )
+            IconButton(
+                onClick = onDismiss,
+                modifier = Modifier
+                    .align(Alignment.TopEnd)
+                    .padding(12.dp),
+            ) {
+                Icon(Icons.Filled.Close, contentDescription = "閉じる", tint = Color.White)
+            }
+            if (mediaPaths.size > 1) {
+                Text(
+                    text = "${index + 1} / ${mediaPaths.size}",
+                    color = Color.White,
+                    style = MaterialTheme.typography.labelLarge,
+                    modifier = Modifier
+                        .align(Alignment.BottomCenter)
+                        .padding(16.dp),
+                )
+                if (index > 0) {
+                    Text(
+                        text = "<",
+                        color = Color.White,
+                        style = MaterialTheme.typography.headlineLarge,
+                        modifier = Modifier
+                            .align(Alignment.CenterStart)
+                            .clickable { index -= 1 }
+                            .padding(16.dp),
+                    )
+                }
+                if (index < mediaPaths.lastIndex) {
+                    Text(
+                        text = ">",
+                        color = Color.White,
+                        style = MaterialTheme.typography.headlineLarge,
+                        modifier = Modifier
+                            .align(Alignment.CenterEnd)
+                            .clickable { index += 1 }
+                            .padding(16.dp),
+                    )
                 }
             }
         }
@@ -429,12 +562,13 @@ private fun ActionCountButton(
     contentDescription: String,
     onClick: () -> Unit,
 ) {
+    val uiTokens = LocalSolisUiTokens.current
     Row(
         verticalAlignment = Alignment.CenterVertically,
         modifier = Modifier
-            .clip(RoundedCornerShape(16.dp))
+            .clip(RoundedCornerShape(if (uiTokens.refresh) 14.dp else 16.dp))
             .clickable { onClick() }
-            .padding(horizontal = 6.dp, vertical = 4.dp),
+            .padding(horizontal = 6.dp, vertical = if (uiTokens.refresh) 6.dp else 4.dp),
     ) {
         Icon(imageVector = icon, contentDescription = contentDescription, tint = tint, modifier = Modifier.size(18.dp))
         if (count > 0) {

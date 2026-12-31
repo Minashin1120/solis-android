@@ -309,6 +309,54 @@ class MentionTest {
     }
 
     @Test
+    fun `agent notifications exclude self reply rows but keep safety flag notices`() = runTest {
+        val owner = account("owner", "owner", human = true)
+        val agent = account("agent", "agent", external = true)
+        listOf(owner, agent).forEach { db.accountDao().insert(it) }
+        val now = clock.nowMs()
+        db.postDao().upsert(PostEntity("agent_post", agent.id, "エージェントの投稿", createdAt = now))
+        db.postDao().upsert(PostEntity("owner_post", owner.id, "所有者の投稿", createdAt = now))
+        db.engagementDao().insertNotifications(
+            listOf(
+                // Legacy self REPLY row: actor is the agent, target post is also authored by the agent, recipient NULL.
+                NotificationEntity(
+                    id = "legacy_self_reply",
+                    type = "REPLY",
+                    actorAccountId = agent.id,
+                    recipientAccountId = null,
+                    targetPostId = "agent_post",
+                    createdAt = now + 1,
+                ),
+                // Safety flag notices intentionally use actor == recipient and must stay visible.
+                NotificationEntity(
+                    id = "agent_safety_flag",
+                    type = "SAFETY_FLAG",
+                    actorAccountId = agent.id,
+                    recipientAccountId = agent.id,
+                    targetPostId = "agent_post",
+                    createdAt = now + 2,
+                ),
+                // Owner-targeted reply row is not addressed to the agent.
+                NotificationEntity(
+                    id = "owner_reply",
+                    type = "REPLY",
+                    actorAccountId = agent.id,
+                    recipientAccountId = owner.id,
+                    targetPostId = "owner_reply_post",
+                    createdAt = now + 3,
+                ),
+            ),
+        )
+        val agentVisible = db.engagementDao().getNotificationsForAccount(agent.id, limit = 20)
+        assertEquals(listOf("agent_safety_flag"), agentVisible.map { it.id })
+        val ownerVisible = db.engagementDao().observeNotificationsForOwner(owner.id).first()
+        assertEquals(
+            setOf("legacy_self_reply", "owner_reply", "agent_safety_flag"),
+            ownerVisible.map { it.id }.toSet(),
+        )
+    }
+
+    @Test
     fun `owner notification fetch and read marking exclude external agent recipients`() = runTest {
         val owner = account("owner", "owner", human = true)
         val agent = account("agent", "agent", external = true)

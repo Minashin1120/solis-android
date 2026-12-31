@@ -352,6 +352,75 @@ class McpServerTest {
         }
     }
 
+    @Test
+    fun `MCP reply notification is addressed to owner and not returned to the agent`() = runBlocking {
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+        try {
+            val clock = FakeClock(2_000_000L)
+            val prefs = makePrefs(scope)
+            val accountDao = FakeAccountDao()
+            val postDao = FakePostDao()
+            val postAnalysisDao = FakePostAnalysisDao()
+            val engagementDao = FakeEngagementDao()
+            val mcpDao = FakeMcpDao()
+            val mediaStorage = MediaStorage(File(tempFolder.root, "media_notify"))
+            val owner = AccountEntity("owner_n", "owner_n", "Owner", "bio", isHumanOwner = true, createdAt = 1L)
+            val agent = AccountEntity(
+                "agent_n",
+                "agent_n",
+                "Agent",
+                "bio",
+                isExternalAgent = true,
+                createdAt = 2L,
+            )
+            accountDao.upsert(owner)
+            accountDao.upsert(agent)
+            postDao.upsert(PostEntity("owner_post_n", owner.id, "人間の投稿です", createdAt = 100L))
+
+            val rpc = McpJsonRpcHandler(
+                accountDao = accountDao,
+                postDao = postDao,
+                postAnalysisDao = postAnalysisDao,
+                engagementDao = engagementDao,
+                mcpDao = mcpDao,
+                mediaStorage = mediaStorage,
+                router = null,
+                postAnalysisService = null,
+                feedRankingEngine = FeedRankingEngine(),
+                rateLimiter = McpRateLimiter(clock),
+                preferences = prefs,
+                notificationHelper = null,
+                clock = clock,
+            )
+            val principal = McpPrincipal(
+                id = "tok_n",
+                agentName = "Agent",
+                boundAccountId = agent.id,
+                scopes = setOf("read", "write"),
+                rateLimitPerMin = 60,
+                writeRateLimitPerMin = 10,
+                dailyPostLimit = 30,
+            )
+            val replyBody = """
+                {"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"solis_reply_post","arguments":{"post_id":"owner_post_n","content":"返信です"}}}
+            """.trimIndent()
+            val replyResponse = rpc.handleRequest(replyBody, principal, agent, "relay")
+            assertTrue(replyResponse.contains("replied"))
+
+            val replyNotification = engagementDao.getAllNotifications().single { it.type == "REPLY" }
+            assertEquals(agent.id, replyNotification.actorAccountId)
+            assertEquals(owner.id, replyNotification.recipientAccountId)
+
+            val notificationsBody = """
+                {"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"solis_get_my_notifications","arguments":{"limit":10}}}
+            """.trimIndent()
+            val mine = rpc.handleRequest(notificationsBody, principal, agent, "relay")
+            assertFalse(mine.contains(replyNotification.id))
+        } finally {
+            scope.cancel()
+        }
+    }
+
     private fun makePrefs(scope: CoroutineScope): AppPreferences {
         val file = File(tempFolder.root, "prefs_${System.nanoTime()}.preferences_pb")
         val ds = PreferenceDataStoreFactory.create(scope = scope) { file }
@@ -533,7 +602,10 @@ class McpServerTest {
             }
         override suspend fun getNotificationsForAccount(accountId: String, limit: Int) =
             notifications.value
-                .filter { it.recipientAccountId == accountId || it.recipientAccountId == null }
+                .filter {
+                    (it.recipientAccountId == accountId || it.recipientAccountId == null) &&
+                        !(it.type == "REPLY" && it.actorAccountId == accountId)
+                }
                 .sortedByDescending { it.createdAt }
                 .take(limit)
         override suspend fun getAllNotifications() = notifications.value

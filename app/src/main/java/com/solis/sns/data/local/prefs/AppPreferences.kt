@@ -23,7 +23,7 @@ enum class ThemeMode { SYSTEM, LIGHT, DARK }
 enum class SpiceMode { AUTO_POPULATION, OFF, LOW_10, STANDARD_18, CHAOS_30, CUSTOM }
 enum class ActivityPace { RELAXED, NORMAL, LIVELY, VERY_LIVELY, HYPER }
 enum class SearchTopicStrength { WEAK, MEDIUM, STRONG }
-enum class McpBindMode { LOCALHOST_ONLY, VPN_ONLY, LAN_WIFI, TAILNET_SIGNED }
+enum class McpBindMode { LOCALHOST_ONLY, VPN_ONLY, LAN_WIFI, TAILNET_SIGNED, RELAY }
 
 data class SolisSettings(
     val acceptedTosVersion: Int = 0,
@@ -33,6 +33,8 @@ data class SolisSettings(
     /** Show who bookmarked a post in its engagement list; off keeps bookmarks private. */
     val showBookmarkersInEngagement: Boolean = false,
     val themeMode: ThemeMode = ThemeMode.SYSTEM,
+    /** Visual-only modern card UI refresh; off keeps the classic X-like UI unchanged. */
+    val uiRefreshMode: Boolean = false,
     val globalSimulationPaused: Boolean = false,
     val activityPace: ActivityPace = ActivityPace.NORMAL,
     val maxAiResidents: Int = 50,
@@ -65,6 +67,8 @@ data class SolisSettings(
     val mcpServerEnabled: Boolean = false,
     val mcpBindMode: McpBindMode = McpBindMode.LOCALHOST_ONLY,
     val mcpPort: Int = 8765,
+    /** Relay server URL (`wss://...`); the phone relay secret lives encrypted outside SolisSettings. */
+    val mcpRelayUrl: String = "",
     val settingsChatBudgetSeparated: Boolean = false,
     val settingsChatDailyCallLimit: Int = DEFAULT_SETTINGS_CHAT_DAILY_CALL_LIMIT, // finite limit (only used when separated)
     val settingsChatModelConfigId: String? = null,
@@ -116,6 +120,7 @@ class AppPreferences(
             showBookmarkersInEngagement = prefs[KEY_SHOW_BOOKMARKERS] ?: false,
             themeMode = runCatching { ThemeMode.valueOf(prefs[KEY_THEME_MODE] ?: ThemeMode.SYSTEM.name) }
                 .getOrDefault(ThemeMode.SYSTEM),
+            uiRefreshMode = prefs[KEY_UI_REFRESH_MODE] ?: false,
             globalSimulationPaused = prefs[KEY_GLOBAL_PAUSED] ?: false,
             activityPace = runCatching { ActivityPace.valueOf(prefs[KEY_ACTIVITY_PACE] ?: ActivityPace.NORMAL.name) }
                 .getOrDefault(ActivityPace.NORMAL),
@@ -159,6 +164,7 @@ class AppPreferences(
                 McpBindMode.valueOf(prefs[KEY_MCP_BIND_MODE] ?: McpBindMode.LOCALHOST_ONLY.name)
             }.getOrDefault(McpBindMode.LOCALHOST_ONLY),
             mcpPort = (prefs[KEY_MCP_PORT] ?: 8765).coerceIn(1024, 65535),
+            mcpRelayUrl = prefs[KEY_MCP_RELAY_URL] ?: "",
             settingsChatBudgetSeparated = prefs[KEY_SETTINGS_CHAT_BUDGET_SEPARATED] ?: false,
             settingsChatDailyCallLimit = (prefs[KEY_SETTINGS_CHAT_DAILY_LIMIT]
                 ?: SolisSettings.DEFAULT_SETTINGS_CHAT_DAILY_CALL_LIMIT).let { raw ->
@@ -185,12 +191,19 @@ class AppPreferences(
     suspend fun update(transform: (SolisSettings) -> SolisSettings) {
         val updated = transform(current())
         dataStore.edit { prefs ->
+            val oldRelayUrl = prefs[KEY_MCP_RELAY_URL] ?: ""
+            if (relayOriginKey(oldRelayUrl) != relayOriginKey(updated.mcpRelayUrl)) {
+                // A stored relay secret is bound to its relay origin; never
+                // reuse it against a different host after a URL change.
+                prefs.remove(KEY_MCP_RELAY_SECRET_ENC)
+            }
             prefs[KEY_ACCEPTED_TOS] = updated.acceptedTosVersion
             prefs[KEY_AGE_18_PLUS] = updated.confirmedAge18Plus
             prefs[KEY_ONBOARDING_DONE] = updated.onboardingCompleted
             prefs[KEY_DEBUG_MODE] = updated.debugMode
             prefs[KEY_SHOW_BOOKMARKERS] = updated.showBookmarkersInEngagement
             prefs[KEY_THEME_MODE] = updated.themeMode.name
+            prefs[KEY_UI_REFRESH_MODE] = updated.uiRefreshMode
             prefs[KEY_GLOBAL_PAUSED] = updated.globalSimulationPaused
             prefs[KEY_ACTIVITY_PACE] = updated.activityPace.name
             prefs[KEY_MAX_AI_RESIDENTS] = updated.maxAiResidents
@@ -223,6 +236,7 @@ class AppPreferences(
             prefs[KEY_MCP_ENABLED] = updated.mcpServerEnabled
             prefs[KEY_MCP_BIND_MODE] = updated.mcpBindMode.name
             prefs[KEY_MCP_PORT] = updated.mcpPort
+            prefs[KEY_MCP_RELAY_URL] = updated.mcpRelayUrl
             prefs[KEY_SETTINGS_CHAT_BUDGET_SEPARATED] = updated.settingsChatBudgetSeparated
             prefs[KEY_SETTINGS_CHAT_DAILY_LIMIT] = updated.settingsChatDailyCallLimit
             val settingsChatModelId = updated.settingsChatModelConfigId
@@ -274,6 +288,48 @@ class AppPreferences(
         dataStore.edit { it[KEY_DEVICE_INSTANCE_ID_ENC] = cipher.encrypt(instanceId) }
     }
 
+    /**
+     * Phone-side relay secret. Stored only in the encrypted on-device preference
+     * (AndroidKeyStore cipher), never in SolisSettings and never exported
+     * (neither plain nor password-encrypted backups). It is bound to the relay
+     * URL origin and cleared when the host changes or settings are imported.
+     */
+    suspend fun getMcpRelaySecret(): String {
+        val encrypted = dataStore.data.first()[KEY_MCP_RELAY_SECRET_ENC] ?: return ""
+        if (encrypted.isBlank()) return ""
+        return runCatching { cipher.decrypt(encrypted) }.getOrDefault("")
+    }
+
+    suspend fun hasMcpRelaySecret(): Boolean = getMcpRelaySecret().isNotBlank()
+
+    suspend fun setMcpRelaySecret(secret: String) {
+        val trimmed = secret.trim()
+        if (trimmed.isEmpty()) {
+            clearMcpRelaySecret()
+            return
+        }
+        val encrypted = cipher.encrypt(trimmed)
+        dataStore.edit { it[KEY_MCP_RELAY_SECRET_ENC] = encrypted }
+    }
+
+    suspend fun clearMcpRelaySecret() {
+        dataStore.edit { it.remove(KEY_MCP_RELAY_SECRET_ENC) }
+    }
+
+    private fun relayOriginKey(raw: String): String? {
+        val trimmed = raw.trim()
+        if (trimmed.isEmpty()) return null
+        val uri = runCatching { java.net.URI(trimmed) }.getOrNull() ?: return trimmed
+        val scheme = uri.scheme?.lowercase() ?: return trimmed
+        val host = uri.host?.lowercase() ?: return trimmed
+        val port = when {
+            uri.port != -1 -> uri.port
+            scheme == "wss" -> 443
+            else -> -1
+        }
+        return "$scheme://$host:$port"
+    }
+
     suspend fun resetAllPreferences() {
         dataStore.edit { it.clear() }
     }
@@ -285,6 +341,7 @@ class AppPreferences(
         private val KEY_DEBUG_MODE = booleanPreferencesKey("debug_mode")
         private val KEY_SHOW_BOOKMARKERS = booleanPreferencesKey("show_bookmarkers_in_engagement")
         private val KEY_THEME_MODE = stringPreferencesKey("theme_mode")
+        private val KEY_UI_REFRESH_MODE = booleanPreferencesKey("ui_refresh_mode")
         private val KEY_GLOBAL_PAUSED = booleanPreferencesKey("global_simulation_paused")
         private val KEY_ACTIVITY_PACE = stringPreferencesKey("activity_pace")
         private val KEY_MAX_AI_RESIDENTS = intPreferencesKey("max_ai_residents")
@@ -328,6 +385,8 @@ class AppPreferences(
         private val KEY_APP_UPDATE_AUTO_CHECK = booleanPreferencesKey("app_update_auto_check")
         private val KEY_APP_UPDATE_LAST_NOTIFIED_VERSION = stringPreferencesKey("app_update_last_notified_version")
         private val KEY_DEVICE_INSTANCE_ID_ENC = stringPreferencesKey("device_instance_id_enc")
+        private val KEY_MCP_RELAY_URL = stringPreferencesKey("mcp_relay_url")
+        private val KEY_MCP_RELAY_SECRET_ENC = stringPreferencesKey("mcp_relay_secret_enc")
         private val KEY_LLM_EFFORT_GLOBAL = stringPreferencesKey("llm_effort_global")
         private val KEY_LLM_EFFORT_GENERATION = stringPreferencesKey("llm_effort_generation")
         private val KEY_LLM_EFFORT_ANALYSIS = stringPreferencesKey("llm_effort_analysis")

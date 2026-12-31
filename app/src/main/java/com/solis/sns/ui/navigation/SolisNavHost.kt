@@ -7,9 +7,12 @@ import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
+import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Home
 import androidx.compose.material.icons.filled.Notifications
@@ -18,6 +21,7 @@ import androidx.compose.material.icons.filled.Search
 import androidx.compose.material3.Badge
 import androidx.compose.material3.BadgedBox
 import androidx.compose.material3.Icon
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.NavigationBar
 import androidx.compose.material3.NavigationBarItem
 import androidx.compose.material3.Scaffold
@@ -30,6 +34,7 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.unit.dp
 import androidx.navigation.NavType
 import androidx.navigation.compose.NavHost
@@ -56,6 +61,7 @@ import com.solis.sns.ui.settings.ModerationHistoryScreen
 import com.solis.sns.ui.settings.SettingsChatScreen
 import com.solis.sns.ui.settings.SettingsScreen
 import com.solis.sns.ui.settings.TermsScreen
+import com.solis.sns.ui.theme.LocalSolisUiTokens
 
 private object Routes {
     const val HOME = "home"
@@ -83,6 +89,7 @@ fun SolisNavHost(
     viewModel: SolisViewModel,
 ) {
     val navController = rememberNavController()
+    val uiTokens = LocalSolisUiTokens.current
     val backStack by navController.currentBackStackEntryAsState()
     val currentRoute = backStack?.destination?.route
     val notifications by viewModel.ownerNotifications.collectAsState()
@@ -118,39 +125,31 @@ fun SolisNavHost(
                 exit = fadeOut(tween(110, easing = FastOutSlowInEasing)) +
                     slideOutVertically(tween(140, easing = FastOutSlowInEasing)) { it / 2 },
             ) {
-                NavigationBar {
-                    NavigationBarItem(
-                        selected = currentRoute == Routes.HOME,
-                        onClick = { navController.navigate(Routes.HOME) { launchSingleTop = true } },
-                        icon = { Icon(Icons.Filled.Home, contentDescription = "ホーム") },
-                        label = { Text("ホーム") },
-                    )
-                    NavigationBarItem(
-                        selected = currentRoute == Routes.EXPLORE,
-                        onClick = { navController.navigate(Routes.EXPLORE) { launchSingleTop = true } },
-                        icon = { Icon(Icons.Filled.Search, contentDescription = "検索") },
-                        label = { Text("検索") },
-                    )
-                    NavigationBarItem(
-                        selected = currentRoute == Routes.NOTIFICATIONS,
-                        onClick = { navController.navigate(Routes.NOTIFICATIONS) { launchSingleTop = true } },
-                        icon = {
-                            BadgedBox(
-                                badge = {
-                                    if (unreadCount > 0) Badge { Text(unreadCount.coerceAtMost(99).toString()) }
-                                },
-                            ) {
-                                Icon(Icons.Filled.Notifications, contentDescription = "通知")
-                            }
-                        },
-                        label = { Text("通知") },
-                    )
-                    NavigationBarItem(
-                        selected = currentRoute == Routes.MY_PROFILE,
-                        onClick = { navController.navigate(Routes.MY_PROFILE) { launchSingleTop = true } },
-                        icon = { Icon(Icons.Filled.Person, contentDescription = "プロフィール") },
-                        label = { Text("自分") },
-                    )
+                val navigateTopLevel: (String) -> Unit = { route ->
+                    navController.navigate(route) { launchSingleTop = true }
+                }
+                if (uiTokens.refresh) {
+                    NavigationBar(
+                        containerColor = MaterialTheme.colorScheme.surface,
+                        tonalElevation = 0.dp,
+                        modifier = Modifier
+                            .padding(
+                                horizontal = uiTokens.bottomNavHorizontalPadding,
+                                vertical = uiTokens.bottomNavVerticalPadding,
+                            )
+                            .clip(RoundedCornerShape(uiTokens.bottomNavCornerRadius))
+                            .border(
+                                1.dp,
+                                MaterialTheme.colorScheme.outlineVariant,
+                                RoundedCornerShape(uiTokens.bottomNavCornerRadius),
+                            ),
+                    ) {
+                        SolisBottomNavItems(currentRoute, unreadCount, navigateTopLevel)
+                    }
+                } else {
+                    NavigationBar {
+                        SolisBottomNavItems(currentRoute, unreadCount, navigateTopLevel)
+                    }
                 }
             }
         },
@@ -319,4 +318,44 @@ fun SolisNavHost(
             }
         }
     }
+}
+
+@Composable
+private fun RowScope.SolisBottomNavItems(
+    currentRoute: String?,
+    unreadCount: Int,
+    onNavigate: (String) -> Unit,
+) {
+    NavigationBarItem(
+        selected = currentRoute == Routes.HOME,
+        onClick = { onNavigate(Routes.HOME) },
+        icon = { Icon(Icons.Filled.Home, contentDescription = "ホーム") },
+        label = { Text("ホーム") },
+    )
+    NavigationBarItem(
+        selected = currentRoute == Routes.EXPLORE,
+        onClick = { onNavigate(Routes.EXPLORE) },
+        icon = { Icon(Icons.Filled.Search, contentDescription = "検索") },
+        label = { Text("検索") },
+    )
+    NavigationBarItem(
+        selected = currentRoute == Routes.NOTIFICATIONS,
+        onClick = { onNavigate(Routes.NOTIFICATIONS) },
+        icon = {
+            BadgedBox(
+                badge = {
+                    if (unreadCount > 0) Badge { Text(unreadCount.coerceAtMost(99).toString()) }
+                },
+            ) {
+                Icon(Icons.Filled.Notifications, contentDescription = "通知")
+            }
+        },
+        label = { Text("通知") },
+    )
+    NavigationBarItem(
+        selected = currentRoute == Routes.MY_PROFILE,
+        onClick = { onNavigate(Routes.MY_PROFILE) },
+        icon = { Icon(Icons.Filled.Person, contentDescription = "プロフィール") },
+        label = { Text("自分") },
+    )
 }

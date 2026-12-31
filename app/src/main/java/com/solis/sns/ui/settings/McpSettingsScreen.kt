@@ -8,6 +8,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -44,9 +45,14 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import com.solis.sns.data.local.prefs.McpBindMode
 import com.solis.sns.domain.settings.SettingValue
+import com.solis.sns.mcp.McpRelayPhase
+import com.solis.sns.mcp.McpRelayProtocol
+import com.solis.sns.mcp.McpRelayState
 import com.solis.sns.ui.SolisViewModel
 
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
@@ -58,6 +64,8 @@ fun McpSettingsScreen(
     val context = LocalContext.current
     val settings by viewModel.settings.collectAsState()
     val serverState by viewModel.mcpServerState.collectAsState()
+    val relayState by viewModel.mcpRelayState.collectAsState()
+    val relaySecretConfigured by viewModel.mcpRelaySecretConfigured.collectAsState()
     val netStatus by viewModel.mcpNetworkStatus.collectAsState()
     val instanceId by viewModel.deviceInstanceId.collectAsState()
     val tokens by viewModel.mcpTokens.collectAsState()
@@ -70,6 +78,9 @@ fun McpSettingsScreen(
     var showRegisterKeyDialog by remember { mutableStateOf(false) }
     var pendingServerEnabled by remember { mutableStateOf<Boolean?>(null) }
     var pendingBindMode by remember { mutableStateOf<McpBindMode?>(null) }
+    var relayUrlInput by remember(settings.mcpRelayUrl) { mutableStateOf(settings.mcpRelayUrl) }
+    var relaySecretInput by remember { mutableStateOf("") }
+    var relayInputError by remember { mutableStateOf<String?>(null) }
 
     LaunchedEffect(Unit) {
         viewModel.refreshMcpNetworkStatus()
@@ -113,7 +124,20 @@ fun McpSettingsScreen(
                     ) {
                         Column(modifier = Modifier.weight(1f)) {
                             Text("組み込み MCP サーバー", style = MaterialTheme.typography.titleSmall)
-                            Text(serverState.statusMessage, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            val statusMessage = if (settings.mcpBindMode == McpBindMode.RELAY) {
+                                relayStateLabel(relayState)
+                            } else {
+                                serverState.statusMessage
+                            }
+                            Text(
+                                statusMessage,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = if (relayState.phase == McpRelayPhase.FAILED && settings.mcpBindMode == McpBindMode.RELAY) {
+                                    MaterialTheme.colorScheme.error
+                                } else {
+                                    MaterialTheme.colorScheme.onSurfaceVariant
+                                },
+                            )
                         }
                         Switch(
                             checked = settings.mcpServerEnabled,
@@ -136,6 +160,7 @@ fun McpSettingsScreen(
                     McpBindMode.VPN_ONLY to "Tailscale / VPN 専用（4G/5G対応・推奨）",
                     McpBindMode.LAN_WIFI to "自宅暗号化 Wi-Fi LAN のみ",
                     McpBindMode.TAILNET_SIGNED to "tailnet署名認証（スマホ単体・トークン不要）",
+                    McpBindMode.RELAY to "リレー中継（WSS・VPN不要）",
                 ).forEach { (mode, label) ->
                     FilterChip(
                         selected = settings.mcpBindMode == mode,
@@ -145,10 +170,88 @@ fun McpSettingsScreen(
                 }
             }
             Text(
-                text = "検出IP — Tailscale/VPN: ${netStatus?.tailscaleIp ?: "未接続"} / LAN Wi-Fi: ${netStatus?.lanWifiIp ?: "未接続"}（ポート ${settings.mcpPort}）。未暗号化Wi-Fi（OPEN/WEP）やキャプティブポータル時は自動停止します。",
+                text = "検出IP — Tailscale/VPN: ${netStatus?.tailscaleIp ?: "未接続"} / LAN Wi-Fi: ${netStatus?.lanWifiIp ?: "未接続"}（ポート ${settings.mcpPort}）。未暗号化Wi-Fi（OPEN/WEP）やキャプティブポータル時は自動停止します。リレー中継は外向きWSS接続のためVPN不要で、Wi-Fi／モバイル回線のどちらでも動作します。",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
+
+            Card(
+                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant),
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text("MCPリレー（WSS・追加モード）", style = MaterialTheme.typography.titleSmall)
+                    Text(
+                        "スマホからリレーサーバーへ外向きWSS接続を張り、リレーがエージェントの署名付きMCPリクエストを中継します。ここにはスマホ用リレーシークレットを保存します（エージェントには別のエージェント用シークレットを配布し、X-Solis-Relay-Secretで送信します）。シークレットはAndroidKeyStoreで暗号化して端末内のみに保存し、エクスポートにも設定アシスタントにも含めません。リレーURLのホストを変更するとシークレットはクリアされるため再入力が必要です。",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    OutlinedTextField(
+                        value = relayUrlInput,
+                        onValueChange = {
+                            relayUrlInput = it
+                            relayInputError = null
+                        },
+                        label = { Text("リレーURL (wss://...)") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                    OutlinedTextField(
+                        value = relaySecretInput,
+                        onValueChange = { relaySecretInput = it },
+                        label = {
+                            Text(
+                                if (relaySecretConfigured) {
+                                    "スマホ用リレーシークレット（保存済み・変更する場合のみ入力）"
+                                } else {
+                                    "スマホ用リレーシークレット"
+                                },
+                            )
+                        },
+                        visualTransformation = PasswordVisualTransformation(),
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                    Text(
+                        text = "シークレット保存状態: ${if (relaySecretConfigured) "保存済み（暗号化・端末内のみ）" else "未設定"}",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    relayInputError?.let { err ->
+                        Text(err, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
+                    }
+                    if (settings.mcpBindMode == McpBindMode.RELAY && relayState.phase == McpRelayPhase.FAILED) {
+                        Text(
+                            relayState.message ?: "リレー接続エラー",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.error,
+                        )
+                    }
+                    Button(
+                        onClick = {
+                            val urlError = McpRelayProtocol.validateRelayUrl(relayUrlInput)
+                            val secretError = if (relaySecretInput.isNotBlank()) {
+                                McpRelayProtocol.validateRelaySecret(relaySecretInput)
+                            } else {
+                                null
+                            }
+                            if (urlError != null) {
+                                relayInputError = urlError
+                            } else if (secretError != null) {
+                                relayInputError = secretError
+                            } else {
+                                relayInputError = null
+                                viewModel.saveMcpRelaySettings(relayUrlInput, relaySecretInput)
+                                relaySecretInput = ""
+                            }
+                        },
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Text("リレー設定を保存")
+                    }
+                }
+            }
 
             Card(
                 colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant),
@@ -166,13 +269,24 @@ fun McpSettingsScreen(
 
             HorizontalDivider()
 
+            val usesSignedAuth = settings.mcpBindMode == McpBindMode.RELAY ||
+                settings.mcpBindMode == McpBindMode.TAILNET_SIGNED
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Text("許可済み外部エージェント (${tokens.size})", style = MaterialTheme.typography.titleMedium)
-                Button(onClick = { showCreateAgentDialog = true }) { Text("新規発行") }
+                if (!usesSignedAuth) {
+                    Button(onClick = { showCreateAgentDialog = true }) { Text("新規発行") }
+                }
+            }
+            if (usesSignedAuth) {
+                Text(
+                    "このモードはEd25519署名認証のみを受け付けます。Bearerトークンは使用できないため、下の「公開鍵を登録」からエージェントの公開鍵を登録してください。既存トークンは失効のみ可能です。",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
             }
 
             tokens.forEach { tok ->
@@ -213,7 +327,7 @@ fun McpSettingsScreen(
                 Button(onClick = { showRegisterKeyDialog = true }) { Text("公開鍵を登録") }
             }
             Text(
-                text = "tailnet署名認証モード用。エージェント側で生成したEd25519公開鍵を登録すると、Bearerトークンなしで署名付きリクエストだけを受け付けます。秘密鍵はSolisに入力しないでください。",
+                text = "tailnet署名認証モード・リレー中継モード用。エージェント側で生成したEd25519公開鍵を登録すると、Bearerトークンなしで署名付きリクエストだけを受け付けます。秘密鍵はSolisに入力しないでください。",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
@@ -320,7 +434,7 @@ fun McpSettingsScreen(
                     verticalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
                     Text(
-                        "エージェント側で生成した公開鍵だけを貼り付けてください。秘密鍵は入力しないでください。",
+                        "エージェント側で生成した公開鍵だけを貼り付けてください。秘密鍵は入力しないでください。tailnet署名認証モードとリレー中継モードの両方で使用します。",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.error,
                     )
@@ -470,4 +584,15 @@ fun McpSettingsScreen(
             },
         )
     }
+}
+
+private fun relayStateLabel(state: McpRelayState): String = when (state.phase) {
+    McpRelayPhase.STOPPED -> "リレー停止中"
+    McpRelayPhase.CONNECTING -> state.message ?: "リレーに接続中..."
+    McpRelayPhase.CONNECTED -> state.message ?: "リレー接続中"
+    McpRelayPhase.RECONNECTING -> {
+        val wait = ((state.reconnectDelayMs + 999) / 1000).coerceAtLeast(1)
+        "${state.message ?: "リレー再接続待機中"}（${state.retryAttempt}回目・約${wait}秒後）"
+    }
+    McpRelayPhase.FAILED -> state.message ?: "リレー接続エラー"
 }

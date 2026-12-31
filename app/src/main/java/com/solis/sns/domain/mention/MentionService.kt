@@ -55,6 +55,7 @@ class MentionService(
         queueRepliedToResident(post, author, mentioned, now)
 
         for (target in mentioned) {
+            if (target.id == author.id) continue
             if (!target.isHumanOwner && !target.isExternalAgent) continue
             engagementDao.upsertNotification(
                 NotificationEntity(

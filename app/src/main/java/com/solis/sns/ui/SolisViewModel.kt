@@ -76,6 +76,7 @@ import com.solis.sns.ui.settings.ReleaseHistoryUiState
 import com.solis.sns.mcp.IssuedMcpToken
 import com.solis.sns.mcp.McpForegroundService
 import com.solis.sns.mcp.McpNetworkStatus
+import com.solis.sns.mcp.McpRelayProtocol
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -211,6 +212,7 @@ class SolisViewModel(
         .stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
 
     val mcpServerState = container.mcpServer.state
+    val mcpRelayState = container.mcpRelayClient.state
 
     // Last computed home feed per tab, kept here so returning from
     // compose/reply shows the previous list immediately instead of a
@@ -257,9 +259,13 @@ class SolisViewModel(
     private val _mcpNetworkStatus = MutableStateFlow<McpNetworkStatus?>(null)
     val mcpNetworkStatus: StateFlow<McpNetworkStatus?> = _mcpNetworkStatus.asStateFlow()
 
+    private val _mcpRelaySecretConfigured = MutableStateFlow(false)
+    val mcpRelaySecretConfigured: StateFlow<Boolean> = _mcpRelaySecretConfigured.asStateFlow()
+
     init {
         viewModelScope.launch(Dispatchers.IO) {
             _deviceInstanceId.value = container.mcpAuthManager.getOrCreateInstanceId()
+            _mcpRelaySecretConfigured.value = container.preferences.hasMcpRelaySecret()
             refreshMcpNetworkStatus()
         }
         maybeAutoCheckForAppUpdateOnProcessStart()
@@ -283,6 +289,7 @@ class SolisViewModel(
             container.preferences.update(transform)
             val next = container.preferences.current()
             applySettingsSideEffects(prev, next)
+            _mcpRelaySecretConfigured.value = container.preferences.hasMcpRelaySecret()
         }
     }
 
@@ -301,9 +308,12 @@ class SolisViewModel(
             } else {
                 McpForegroundService.stop(container.appContext)
                 container.mcpServer.stop("停止中")
+                container.mcpRelayClient.stop()
             }
         }
-        val mcpEndpointChanged = prev.mcpBindMode != next.mcpBindMode || prev.mcpPort != next.mcpPort
+        val mcpEndpointChanged = prev.mcpBindMode != next.mcpBindMode ||
+            prev.mcpPort != next.mcpPort ||
+            prev.mcpRelayUrl != next.mcpRelayUrl
         if (prev.mcpServerEnabled == next.mcpServerEnabled && mcpEndpointChanged && next.mcpServerEnabled) {
             // Restart/reconfigure the running foreground service so the server rebinds to the new interface/port.
             McpForegroundService.start(container.appContext)
@@ -1769,10 +1779,60 @@ class SolisViewModel(
             } else {
                 McpForegroundService.stop(container.appContext)
                 container.mcpServer.stop("停止中")
+                container.mcpRelayClient.stop()
             }
             refreshMcpNetworkStatus()
         }
         return true
+    }
+
+    /**
+     * Saves the relay URL (plain setting) and, when supplied, the shared relay
+     * secret (encrypted on-device only). The secret is never included in
+     * exports or the settings assistant. Restarts the relay connection if the
+     * server is currently enabled in RELAY mode.
+     */
+    fun saveMcpRelaySettings(urlInput: String, secretInput: String) {
+        val trimmedUrl = urlInput.trim()
+        val urlError = McpRelayProtocol.validateRelayUrl(trimmedUrl)
+        if (urlError != null) {
+            showMessage(urlError)
+            return
+        }
+        val trimmedSecret = secretInput.trim()
+        if (trimmedSecret.isNotEmpty()) {
+            McpRelayProtocol.validateRelaySecret(trimmedSecret)?.let { error ->
+                showMessage(error)
+                return
+            }
+        }
+        viewModelScope.launch(Dispatchers.IO) {
+            val prefs = container.preferences
+            val hadSecret = prefs.hasMcpRelaySecret()
+            val prev = prefs.current()
+            // Update the URL first so AppPreferences can drop a secret bound to
+            // a different relay origin before a new secret is stored.
+            prefs.update { it.copy(mcpRelayUrl = trimmedUrl) }
+            if (trimmedSecret.isNotEmpty()) {
+                prefs.setMcpRelaySecret(trimmedSecret)
+            }
+            val next = prefs.current()
+            val secretCleared = trimmedSecret.isEmpty() &&
+                hadSecret &&
+                !prefs.hasMcpRelaySecret()
+            applySettingsSideEffects(prev, next)
+            _mcpRelaySecretConfigured.value = prefs.hasMcpRelaySecret()
+            if (next.mcpServerEnabled && next.mcpBindMode == McpBindMode.RELAY) {
+                McpForegroundService.start(container.appContext)
+            }
+            showMessage(
+                if (secretCleared) {
+                    "リレーURLを変更したため、リレーシークレットを再入力してください"
+                } else {
+                    "MCPリレー設定を保存しました"
+                },
+            )
+        }
     }
 
     fun regenerateDeviceInstanceId() {
@@ -1785,18 +1845,28 @@ class SolisViewModel(
     fun issueMcpAgentToken(agentName: String, handle: String, bio: String, expiresInDays: Int?) {
         viewModelScope.launch(Dispatchers.IO) {
             val s = container.preferences.current()
+            if (s.mcpBindMode == McpBindMode.RELAY || s.mcpBindMode == McpBindMode.TAILNET_SIGNED) {
+                showMessage("署名認証モードではBearerトークンを使用できません。Ed25519公開鍵を登録してください")
+                return@launch
+            }
             val net = container.mcpNetworkMonitor.evaluate(s.mcpBindMode)
-            val host = net.bindAddress ?: when (s.mcpBindMode) {
-                McpBindMode.LOCALHOST_ONLY -> "127.0.0.1"
-                McpBindMode.VPN_ONLY -> net.tailscaleIp ?: "<TAILSCALE_IP>"
-                McpBindMode.LAN_WIFI -> net.lanWifiIp ?: "<LAN_WIFI_IP>"
-                McpBindMode.TAILNET_SIGNED -> net.tailscaleIp ?: "<TAILSCALE_IP>"
+            val endpointUrl = if (s.mcpBindMode == McpBindMode.RELAY) {
+                McpRelayProtocol.agentEndpointUrl(s.mcpRelayUrl) ?: "<RELAY_ENDPOINT>/mcp"
+            } else {
+                val host = net.bindAddress ?: when (s.mcpBindMode) {
+                    McpBindMode.LOCALHOST_ONLY -> "127.0.0.1"
+                    McpBindMode.VPN_ONLY -> net.tailscaleIp ?: "<TAILSCALE_IP>"
+                    McpBindMode.LAN_WIFI -> net.lanWifiIp ?: "<LAN_WIFI_IP>"
+                    McpBindMode.TAILNET_SIGNED -> net.tailscaleIp ?: "<TAILSCALE_IP>"
+                    McpBindMode.RELAY -> "<RELAY_HOST>"
+                }
+                "http://$host:${s.mcpPort}/mcp"
             }
             val issued = container.mcpAuthManager.issueAgentToken(
                 agentName = agentName,
                 handleInput = handle,
                 bio = bio,
-                endpointUrlForSnippet = "http://$host:${s.mcpPort}/mcp",
+                endpointUrlForSnippet = endpointUrl,
                 expiresInDays = expiresInDays,
             )
             _lastIssuedMcpToken.value = issued
@@ -1970,11 +2040,13 @@ class SolisViewModel(
         viewModelScope.launch(Dispatchers.IO) {
             McpForegroundService.stop(container.appContext)
             container.mcpServer.stop("停止中")
+            container.mcpRelayClient.stop()
             db.resetSocialData(preserveProvidersAndKeys = false)
             container.mediaStorage.clearAllMedia()
             container.preferences.resetAllPreferences()
             clearSessionFeedState()
             _deviceInstanceId.value = container.mcpAuthManager.getOrCreateInstanceId()
+            _mcpRelaySecretConfigured.value = false
             showMessage("全データを完全初期化しました")
         }
     }

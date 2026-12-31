@@ -34,6 +34,7 @@ import com.solis.sns.mcp.McpAuthManager
 import com.solis.sns.mcp.McpJsonRpcHandler
 import com.solis.sns.mcp.McpNetworkMonitor
 import com.solis.sns.mcp.McpRateLimiter
+import com.solis.sns.mcp.McpRelayClient
 import com.solis.sns.mcp.SolisMcpHttpServer
 import okhttp3.OkHttpClient
 import java.util.concurrent.TimeUnit
@@ -231,6 +232,12 @@ class SolisAppContainer(
     )
 
     val mcpServer = SolisMcpHttpServer(
+        authManager = mcpAuthManager,
+        rpcHandler = mcpJsonRpcHandler,
+    )
+
+    val mcpRelayClient = McpRelayClient(
+        httpClient = httpClient,
         authManager = mcpAuthManager,
         rpcHandler = mcpJsonRpcHandler,
     )

@@ -138,6 +138,16 @@ class McpNetworkMonitor(
                 )
             }
 
+            McpBindMode.RELAY -> McpNetworkStatus(
+                bindAllowed = true,
+                bindAddress = null,
+                tailscaleIp = vpnIp,
+                lanWifiIp = lanIp,
+                isVpnActive = hasVpnTransport || vpnIp != null,
+                isWifiActive = hasWifiTransport,
+                isCellularOnly = hasCellular && !hasWifiTransport,
+            )
+
             McpBindMode.LOCALHOST_ONLY -> McpNetworkStatus(true, "127.0.0.1")
         }
     }

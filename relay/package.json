@@ -1,0 +1,18 @@
+{
+  "name": "solis-mcp-relay",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Solis MCP reverse-tunnel relay (shared-secret WSS phone link, signed MCP request forwarding)",
+  "main": "server.mjs",
+  "scripts": {
+    "start": "node server.mjs",
+    "test": "node --test test/"
+  },
+  "engines": {
+    "node": ">=20"
+  },
+  "dependencies": {
+    "ws": "^8.18.0"
+  }
+}

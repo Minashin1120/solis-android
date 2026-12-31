@@ -132,6 +132,9 @@ object SettingsChangeValidator {
         value: SettingValue,
         currentValue: SettingValue,
     ): ValidatedChange {
+        descriptor.valueError?.invoke(value)?.let { reason ->
+            return ValidatedChange.Rejected(key, reason)
+        }
         return when (value) {
         is SettingValue.Bool -> ValidatedChange.Proposed(descriptor, currentValue, value)
 

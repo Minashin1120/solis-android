@@ -39,6 +39,7 @@ import androidx.compose.material3.Tab
 import androidx.compose.material3.TabRow
 import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBar
+import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -52,7 +53,6 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import com.solis.sns.domain.algorithm.FeedPromptTuning
@@ -64,6 +64,7 @@ import com.solis.sns.ui.solisAnimateItem
 import com.solis.sns.ui.SolisViewModel
 import com.solis.sns.ui.components.PostCard
 import com.solis.sns.ui.settings.AppUpdateUiState
+import com.solis.sns.ui.theme.LocalSolisUiTokens
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.delay
@@ -83,6 +84,7 @@ fun HomeScreen(
     onSettingsClick: () -> Unit,
 ) {
     val settings by viewModel.settings.collectAsState()
+    val uiTokens = LocalSolisUiTokens.current
     val owner by viewModel.ownerAccount.collectAsState()
     val accounts by viewModel.accounts.collectAsState()
     val posts by viewModel.posts.collectAsState()
@@ -198,7 +200,15 @@ fun HomeScreen(
         topBar = {
             Column {
                 TopAppBar(
-                    title = { Text("Solis", fontWeight = FontWeight.Black) },
+                    title = { Text("Solis", fontWeight = uiTokens.topBarTitleWeight) },
+                    colors = if (uiTokens.refresh) {
+                        TopAppBarDefaults.topAppBarColors(
+                            containerColor = MaterialTheme.colorScheme.background,
+                            scrolledContainerColor = MaterialTheme.colorScheme.background,
+                        )
+                    } else {
+                        TopAppBarDefaults.topAppBarColors()
+                    },
                     actions = {
                         IconButton(
                             onClick = { viewModel.runSimulationCycleNow() },
@@ -231,13 +241,27 @@ fun HomeScreen(
                         }
                     },
                 )
-                TabRow(
-                    selectedTabIndex = selectedTab,
-                    indicator = { tabPositions -> SolisTabIndicator(tabPositions, selectedTab) },
-                ) {
-                    Tab(selected = selectedTab == 0, onClick = { selectedTab = 0 }, text = { Text("おすすめ") })
-                    Tab(selected = selectedTab == 1, onClick = { selectedTab = 1 }, text = { Text("フォロー中") })
-                    Tab(selected = selectedTab == 2, onClick = { selectedTab = 2 }, text = { Text("全体") })
+                if (uiTokens.refresh) {
+                    TabRow(
+                        selectedTabIndex = selectedTab,
+                        containerColor = MaterialTheme.colorScheme.background,
+                        indicator = { tabPositions ->
+                            SolisTabIndicator(tabPositions, selectedTab, rounded = true)
+                        },
+                    ) {
+                        Tab(selected = selectedTab == 0, onClick = { selectedTab = 0 }, text = { Text("おすすめ") })
+                        Tab(selected = selectedTab == 1, onClick = { selectedTab = 1 }, text = { Text("フォロー中") })
+                        Tab(selected = selectedTab == 2, onClick = { selectedTab = 2 }, text = { Text("全体") })
+                    }
+                } else {
+                    TabRow(
+                        selectedTabIndex = selectedTab,
+                        indicator = { tabPositions -> SolisTabIndicator(tabPositions, selectedTab) },
+                    ) {
+                        Tab(selected = selectedTab == 0, onClick = { selectedTab = 0 }, text = { Text("おすすめ") })
+                        Tab(selected = selectedTab == 1, onClick = { selectedTab = 1 }, text = { Text("フォロー中") })
+                        Tab(selected = selectedTab == 2, onClick = { selectedTab = 2 }, text = { Text("全体") })
+                    }
                 }
             }
         },

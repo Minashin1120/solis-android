@@ -158,14 +158,14 @@ abstract class SolisDatabase : RoomDatabase() {
     }
 
     companion object {
-        const val SCHEMA_VERSION = 9
+        const val SCHEMA_VERSION = 10
         private const val DB_NAME = "solis.db"
 
         fun create(context: Context): SolisDatabase {
             // NOTE: fallbackToDestructiveMigration() is intentionally NOT used.
             // Future schema changes must provide explicit Migration(from, to) definitions.
             return Room.databaseBuilder(context.applicationContext, SolisDatabase::class.java, DB_NAME)
-                .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7, MIGRATION_7_8, MIGRATION_8_9)
+                .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7, MIGRATION_7_8, MIGRATION_8_9, MIGRATION_9_10)
                 .addCallback(singleHumanOwnerTriggerCallback())
                 .build()
         }
@@ -400,6 +400,40 @@ abstract class SolisDatabase : RoomDatabase() {
                     "ALTER TABLE `post_mentions` ADD COLUMN `reactionAttempts` INTEGER NOT NULL DEFAULT 0",
                 )
                 db.execSQL("ALTER TABLE `post_mentions` ADD COLUMN `nextReactionAt` INTEGER")
+            }
+        }
+
+        /**
+         * v10: legacy MCP self-reply notifications. REPLY notifications for the
+         * human owner used to have a NULL recipient, which made the external
+         * agent's own reply show up as its own notification through the
+         * target-post fallback. Assign those human-targeted REPLY rows to the
+         * owner and drop any explicit self REPLY rows. Safety-flag notices
+         * (which intentionally use actor == recipient) are untouched.
+         */
+        val MIGRATION_9_10 = object : Migration(9, 10) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    """
+                    UPDATE `notifications`
+                    SET `recipientAccountId` = (
+                        SELECT `id` FROM `accounts` WHERE `isHumanOwner` = 1 LIMIT 1
+                    )
+                    WHERE `type` = 'REPLY'
+                      AND `recipientAccountId` IS NULL
+                      AND `actorAccountId` IS NOT NULL
+                      AND EXISTS (SELECT 1 FROM `accounts` WHERE `isHumanOwner` = 1)
+                      AND `targetPostId` IN (
+                          SELECT `id` FROM `posts`
+                          WHERE `id` = `notifications`.`targetPostId`
+                            AND `authorId` = `notifications`.`actorAccountId`
+                      )
+                    """.trimIndent(),
+                )
+                db.execSQL(
+                    "DELETE FROM `notifications` WHERE `type` = 'REPLY' " +
+                        "AND `actorAccountId` IS NOT NULL AND `recipientAccountId` = `actorAccountId`",
+                )
             }
         }
 

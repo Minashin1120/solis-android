@@ -530,6 +530,9 @@ class DataExportManager(
         if (secrets != null) {
             val prefs = requireNotNull(preferences)
             secrets.settings?.let { exported ->
+                // The relay secret is device-local and never exported; do not
+                // carry an existing device secret over to imported relay settings.
+                prefs.clearMcpRelaySecret()
                 prefs.update { exported.toSettings() }
             }
             secrets.deviceInstanceId?.takeIf { it.isNotBlank() }?.let { instanceId ->

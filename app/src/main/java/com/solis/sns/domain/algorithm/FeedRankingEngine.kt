@@ -49,6 +49,52 @@ class FeedRankingEngine(
         const val CATEGORY_AFFINITY_SHARE = 0.4
         const val COMPOSITE_AFFINITY_SHARE = 0.8
 
+
+        // For You selection: the tab shows algorithmically suitable posts
+        // only, not the whole candidate pool. Small pools pass through
+        // untouched so a young timeline never looks empty.
+        const val FOR_YOU_MIN_POOL = 20
+        const val FOR_YOU_KEEP_RATIO = 0.6
+        const val FOR_YOU_MAX_PER_AUTHOR = 3
+        const val FOR_YOU_MAX_AGE_MS = 7L * 24 * 60 * 60 * 1000
+
+        /**
+         * Selects the For You subset from score-sorted candidates:
+         * top [FOR_YOU_KEEP_RATIO] by score, at most
+         * [FOR_YOU_MAX_PER_AUTHOR] posts per author, and nothing older
+         * than [FOR_YOU_MAX_AGE_MS] unless the author is followed.
+         * If selection would leave fewer than [FOR_YOU_MIN_POOL] posts,
+         * the remainder is filled back in score order.
+         */
+        fun selectForYouCandidates(
+            scored: List<ScoredPost>,
+            followingIds: Set<String>,
+            nowMs: Long,
+        ): List<ScoredPost> {
+            if (scored.size <= FOR_YOU_MIN_POOL) return scored
+            val keepCount = (scored.size * FOR_YOU_KEEP_RATIO).toInt()
+                .coerceAtLeast(FOR_YOU_MIN_POOL)
+            val threshold = scored[keepCount - 1].score
+            val perAuthor = mutableMapOf<String, Int>()
+            val selected = mutableListOf<ScoredPost>()
+            for (candidate in scored) {
+                if (candidate.score < threshold) continue
+                val followed = candidate.post.authorId in followingIds
+                if (!followed && nowMs - candidate.post.createdAt > FOR_YOU_MAX_AGE_MS) continue
+                val authorCount = perAuthor[candidate.post.authorId] ?: 0
+                if (authorCount >= FOR_YOU_MAX_PER_AUTHOR) continue
+                perAuthor[candidate.post.authorId] = authorCount + 1
+                selected += candidate
+            }
+            if (selected.size >= FOR_YOU_MIN_POOL) return selected
+            val chosenIds = selected.mapTo(mutableSetOf()) { it.post.id }
+            for (candidate in scored) {
+                if (selected.size >= FOR_YOU_MIN_POOL) break
+                if (chosenIds.add(candidate.post.id)) selected += candidate
+            }
+            return selected.sortedByDescending { it.score }
+        }
+
         /** Extra exploration noise for posts with no learned affinity data yet. */
         const val COLD_EXPLORATION_MULTIPLIER = 1.5
     }
@@ -105,7 +151,8 @@ class FeedRankingEngine(
             ScoredPost(post, analysis, author, baseScore + inNetworkBoost + notInterestedPenalty, topics)
         }.sortedByDescending { it.score }
 
-        return applyDiversityRerank(mixInAndOutOfNetwork(rawScored, followingIds))
+        val selected = selectForYouCandidates(rawScored, followingIds, nowMs)
+        return applyDiversityRerank(mixInAndOutOfNetwork(selected, followingIds))
     }
 
     fun buildFollowingTimeline(

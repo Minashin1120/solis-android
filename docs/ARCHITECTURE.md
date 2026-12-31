@@ -63,7 +63,7 @@ flowchart TD
 - `domain/update/`: セマンティックバージョン比較、GitHub Releases JSON解析、SHA-256チェックサム解析・検証。
 - `domain/thread/`: 投稿詳細画面の祖先チェーン構築（ルート投稿からタップした投稿まで。安全非表示の祖先は開示せずそこで打ち切り）。
 - `mcp/`: Streamable HTTP JSON-RPC 2.0 サーバー、Bearerトークン認証とtailnet Ed25519署名認証、スコープ制御、レート制限、冪等キャッシュ、ネットワーク監視。
-- `ui/`: Jetpack Compose Material 3 によるモノクロX風ミニマルUIと各種カスタマイズ画面（カテゴリ別・検索対応の設定画面、モデル選択と差分確認付きの設定アシスタントチャットを含む）。
+- `ui/`: Jetpack Compose Material 3 によるモノクロX風ミニマルUIと各種カスタマイズ画面（カテゴリ別・検索対応の設定画面、モデル選択と差分確認付きの設定アシスタントチャットを含む）。`ui/theme/SolisTheme.kt` は通常テーマと、設定トグル `uiRefreshMode`（初期OFF）で切り替える視覚専用のモダン刷新テーマ（カード型タイムライン・角丸カード・余白・刷新パレット・`LocalSolisUiTokens` による条件付きmodifier）を提供し、OFFでは従来の表示・挙動を完全に維持します。
 
 ---
 
@@ -75,11 +75,11 @@ flowchart TD
 - アルゴリズム系: `user_interactions`, `user_topic_affinities`（自由トピック／固定カテゴリ／カテゴリ×トピック複合キー、正負証拠分離・信号種別回数付き）, `user_author_affinities`（同形式）, `not_interested_posts`（興味なし記録。露出減点とAI拡散低下に使用。v4→v5で追加）, `algorithm_weight_versions`
 - LLM・予算系: `llm_providers`, `llm_model_configs`, `model_role_assignments`, `api_usage_logs`（用途 `purpose` 別にSNS生成／設定チャット等を記録。v6でキャッシュ読取/書込・推論トークンとプロバイダ種別/名前スナップショットを追加。過去分は復元不可）
 - 設定アシスタント系: `settings_chat_messages`（設定チャットの会話履歴と未適用の変更案・アクションJSON。v3→v4マイグレーションで追加。旧形式の変更案配列も読める）
-- MCP連携系: `mcp_agent_tokens`, `mcp_agent_keys`（tailnet署名認証用の登録済みEd25519公開鍵・スコープ・失効状態。v1→v2マイグレーションで追加）, `mcp_audit_logs`, `mcp_idempotency_keys`
+- MCP連携系: `mcp_agent_tokens`, `mcp_agent_keys`（tailnet署名認証用の登録済みEd25519公開鍵・スコープ・失効状態。v1→v2マイグレーションで追加）, `mcp_audit_logs`, `mcp_idempotency_keys`。v9→v10マイグレーションでは外部MCPエージェントの自己返信通知（旧NULL宛先REPLY行）を所有者宛てへ整理し、明示的自己REPLY通知を削除します（通知読み取り時にも自己REPLYを除外）。
 
 ### 不変条件とマイグレーション原則
 1. **人間アカウント1名制約**: `accounts` テーブルに SQLite の `BEFORE INSERT` / `BEFORE UPDATE` トリガーを設置し、`isHumanOwner = 1` のレコードが2件以上登録されることをデータベース層で防止します。
-2. **非破壊マイグレーション**: Room の `exportSchema = true` を有効化し、`app/schemas/` へスキーマJSONを出力・管理します。`fallbackToDestructiveMigration()` は一切使用せず、バージョンアップ時は明示的な `Migration(from, to)` を記述します（v1→v2は `mcp_agent_keys` 追加、v2→v3は `post_mentions` 追加と `notifications.recipientAccountId` 追加、v3→v4は `settings_chat_messages` 追加、v4→v5は親和性テーブルへの正負証拠・信号回数カラム追加（既存のネットスコアから振り分け）と `not_interested_posts` 追加、v5→v6は `api_usage_logs` へのキャッシュ/推論トークンとプロバイダ種別・名前スナップショット追加、v6→v7は `safety_flags` 追加と `notifications.detail` / `notifications.safetyFlagId` 追加、v7→v8は `post_mentions.kind` 追加、v8→v9は `post_mentions` への再訪状態カラム追加の明示マイグレーション）。生成スキーマJSONはローカルで生成せず、CIがビルド時に再生成して同一ブランチへ自動コミットします。
+2. **非破壊マイグレーション**: Room の `exportSchema = true` を有効化し、`app/schemas/` へスキーマJSONを出力・管理します。`fallbackToDestructiveMigration()` は一切使用せず、バージョンアップ時は明示的な `Migration(from, to)` を記述します（v1→v2は `mcp_agent_keys` 追加、v2→v3は `post_mentions` 追加と `notifications.recipientAccountId` 追加、v3→v4は `settings_chat_messages` 追加、v4→v5は親和性テーブルへの正負証拠・信号回数カラム追加（既存のネットスコアから振り分け）と `not_interested_posts` 追加、v5→v6は `api_usage_logs` へのキャッシュ/推論トークンとプロバイダ種別・名前スナップショット追加、v6→v7は `safety_flags` 追加と `notifications.detail` / `notifications.safetyFlagId` 追加、v7→v8は `post_mentions.kind` 追加、v8→v9は `post_mentions` への再訪状態カラム追加、v9→v10は旧NULL宛先のMCP自己返信通知を所有者宛てへ整理し明示的自己REPLY通知を削除するデータマイグレーション）。生成スキーマJSONはローカルで生成せず、CIがビルド時に再生成して同一ブランチへ自動コミットします。
 3. **AIアカウント完全削除**: 非人間アカウントの削除時は Room トランザクション内で対象アカウントの投稿・分析孤立レコード・フォロー・いいね・通知・メンション・安全フラグ・MCPトークンを整合的に削除します（人間所有者のアカウント・投稿は保護されます）。SNSデータ初期化でも安全フラグ記録は削除されます。
 
 ---
