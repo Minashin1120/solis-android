@@ -130,8 +130,8 @@ class McpRelayTest {
     fun `reconnect backoff grows exponentially with jitter and caps at 60 seconds`() {
         assertEquals(500L, McpRelayProtocol.backoffDelayMs(attempt = 1, jitterFraction = 0.0))
         assertEquals(1500L, McpRelayProtocol.backoffDelayMs(attempt = 1, jitterFraction = 1.0))
-        assertEquals(2000L, McpRelayProtocol.backoffDelayMs(attempt = 2, jitterFraction = 0.0))
-        assertEquals(4000L, McpRelayProtocol.backoffDelayMs(attempt = 3, jitterFraction = 0.0))
+        assertEquals(1000L, McpRelayProtocol.backoffDelayMs(attempt = 2, jitterFraction = 0.0))
+        assertEquals(2000L, McpRelayProtocol.backoffDelayMs(attempt = 3, jitterFraction = 0.0))
         assertEquals(60_000L, McpRelayProtocol.backoffDelayMs(attempt = 20, jitterFraction = 1.0))
         assertEquals(30_000L, McpRelayProtocol.backoffDelayMs(attempt = 20, jitterFraction = 0.0))
         assertEquals(setOf(4001, 4003), McpRelayProtocol.FATAL_CLOSE_CODES)

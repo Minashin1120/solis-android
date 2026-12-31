@@ -73,7 +73,7 @@ data class SettingDescriptor(
         is SettingValue.IntVal -> "${value.value}$suffixJa"
         is SettingValue.DoubleVal -> "${value.value}$suffixJa"
         is SettingValue.EnumVal -> options.firstOrNull { it.value == value.value }?.labelJa ?: value.value
-        is SettingValue.StringVal -> value.value
+        is SettingValue.StringVal -> value.value.ifBlank { "未設定" }
         is SettingValue.StringListVal ->
             if (value.values.isEmpty()) "未選択"
             else value.values.joinToString("、") { v ->
