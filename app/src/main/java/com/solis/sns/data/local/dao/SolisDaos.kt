@@ -14,6 +14,7 @@ import com.solis.sns.data.local.entity.FollowEntity
 import com.solis.sns.data.local.entity.LikeEntity
 import com.solis.sns.data.local.entity.LlmModelConfigEntity
 import com.solis.sns.data.local.entity.LlmProviderEntity
+import com.solis.sns.data.local.entity.McpAgentKeyEntity
 import com.solis.sns.data.local.entity.McpAgentTokenEntity
 import com.solis.sns.data.local.entity.McpAuditLogEntity
 import com.solis.sns.data.local.entity.McpIdempotencyKeyEntity
@@ -478,6 +479,33 @@ interface McpDao {
 
     @Query("DELETE FROM mcp_agent_tokens WHERE boundAccountId = :accountId")
     suspend fun deleteTokensForAccount(accountId: String)
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertAgentKey(key: McpAgentKeyEntity)
+
+    @Query("SELECT * FROM mcp_agent_keys ORDER BY createdAt DESC")
+    fun observeAgentKeys(): Flow<List<McpAgentKeyEntity>>
+
+    @Query("SELECT * FROM mcp_agent_keys ORDER BY createdAt DESC")
+    suspend fun getAllAgentKeys(): List<McpAgentKeyEntity>
+
+    @Query("SELECT * FROM mcp_agent_keys WHERE id = :id LIMIT 1")
+    suspend fun getAgentKeyById(id: String): McpAgentKeyEntity?
+
+    @Query("SELECT * FROM mcp_agent_keys WHERE fingerprintSha256 = :fingerprint LIMIT 1")
+    suspend fun getAgentKeyByFingerprint(fingerprint: String): McpAgentKeyEntity?
+
+    @Query("UPDATE mcp_agent_keys SET isRevoked = 1 WHERE id = :id")
+    suspend fun revokeAgentKey(id: String)
+
+    @Query("UPDATE mcp_agent_keys SET lastUsedAtEpochMs = :usedAt WHERE id = :id")
+    suspend fun updateAgentKeyLastUsed(id: String, usedAt: Long)
+
+    @Query("DELETE FROM mcp_agent_keys WHERE boundAccountId = :accountId")
+    suspend fun deleteAgentKeysForAccount(accountId: String)
+
+    @Query("DELETE FROM mcp_agent_keys")
+    suspend fun deleteAllAgentKeys()
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun insertAuditLog(log: McpAuditLogEntity)

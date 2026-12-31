@@ -13,6 +13,7 @@ import android.os.IBinder
 import androidx.core.app.NotificationCompat
 import com.solis.sns.R
 import com.solis.sns.SolisApplication
+import com.solis.sns.data.local.prefs.McpBindMode
 import com.solis.sns.core.notification.SolisNotificationHelper
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -68,7 +69,15 @@ class McpForegroundService : Service() {
             return
         }
         runCatching {
-            container.mcpServer.start(netStatus.bindAddress, settings.mcpPort)
+            container.mcpServer.start(
+                netStatus.bindAddress,
+                settings.mcpPort,
+                authMode = if (settings.mcpBindMode == McpBindMode.TAILNET_SIGNED) {
+                    McpAuthMode.TAILNET_SIGNED
+                } else {
+                    McpAuthMode.TOKEN
+                },
+            )
             startForegroundCompat("稼働中: http://${netStatus.bindAddress}:${settings.mcpPort}/mcp")
         }.onFailure { err ->
             container.mcpServer.stop("起動エラー: ${err.message}")

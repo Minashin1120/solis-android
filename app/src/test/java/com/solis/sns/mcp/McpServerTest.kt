@@ -13,6 +13,7 @@ import com.solis.sns.data.local.entity.AccountEntity
 import com.solis.sns.data.local.entity.BookmarkEntity
 import com.solis.sns.data.local.entity.FollowEntity
 import com.solis.sns.data.local.entity.LikeEntity
+import com.solis.sns.data.local.entity.McpAgentKeyEntity
 import com.solis.sns.data.local.entity.McpAgentTokenEntity
 import com.solis.sns.data.local.entity.McpAuditLogEntity
 import com.solis.sns.data.local.entity.McpIdempotencyKeyEntity
@@ -146,7 +147,7 @@ class McpServerTest {
     }
 
     @Test
-    fun `End-to-end Streamable HTTP MCP supports 12 tools, idempotency, EXIF strip, own-only delete, and safety filter`() = runBlocking {
+    fun `End-to-end Streamable HTTP MCP supports 13 tools, idempotency, EXIF strip, own-only delete, and safety filter`() = runBlocking {
         val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
         val clock = FakeClock(2_000_000L)
         val prefs = makePrefs(scope)
@@ -210,11 +211,11 @@ class McpServerTest {
             val initObj = json.parseToJsonElement(initBody).jsonObject
             assertEquals("2026-07-28", initObj["result"]!!.jsonObject["protocolVersion"]!!.jsonPrimitive.content)
 
-            // 2) tools/list -> all 12 tools present
+            // 2) tools/list -> all 13 tools present
             val (listCode, listBody) = callMcp("""{"jsonrpc":"2.0","id":2,"method":"tools/list","params":{}}""")
             assertEquals(200, listCode)
             val tools = json.parseToJsonElement(listBody).jsonObject["result"]!!.jsonObject["tools"]!!.jsonArray
-            assertEquals(12, tools.size)
+            assertEquals(13, tools.size)
 
             // 3) solis_create_post with Base64 JPEG containing EXIF + idempotency_key
             val jpegWithExif = buildFakeJpegWithExif()
@@ -297,7 +298,7 @@ class McpServerTest {
         return out.toByteArray()
     }
 
-    private class FakeAccountDao : AccountDao {
+    internal class FakeAccountDao : AccountDao {
         private val items = MutableStateFlow<List<AccountEntity>>(emptyList())
         override suspend fun insert(account: AccountEntity) = upsert(account)
         override suspend fun upsert(account: AccountEntity) {
@@ -328,7 +329,7 @@ class McpServerTest {
         }
     }
 
-    private class FakePostDao : PostDao {
+    internal class FakePostDao : PostDao {
         private val items = MutableStateFlow<List<PostEntity>>(emptyList())
         override suspend fun upsert(post: PostEntity) {
             items.value = items.value.filterNot { it.id == post.id } + post
@@ -374,7 +375,7 @@ class McpServerTest {
         }
     }
 
-    private class FakePostAnalysisDao : PostAnalysisDao {
+    internal class FakePostAnalysisDao : PostAnalysisDao {
         private val items = MutableStateFlow<List<PostAnalysisEntity>>(emptyList())
         override suspend fun upsert(analysis: PostAnalysisEntity) {
             items.value = items.value.filterNot { it.postId == analysis.postId } + analysis
@@ -392,7 +393,7 @@ class McpServerTest {
         }
     }
 
-    private class FakeEngagementDao : EngagementDao {
+    internal class FakeEngagementDao : EngagementDao {
         private val follows = mutableListOf<FollowEntity>()
         private val likes = mutableListOf<LikeEntity>()
         private val bookmarks = mutableListOf<BookmarkEntity>()
@@ -465,8 +466,9 @@ class McpServerTest {
         }
     }
 
-    private class FakeMcpDao : McpDao {
+    internal class FakeMcpDao : McpDao {
         private val tokens = MutableStateFlow<List<McpAgentTokenEntity>>(emptyList())
+        private val agentKeys = MutableStateFlow<List<McpAgentKeyEntity>>(emptyList())
         private val audits = MutableStateFlow<List<McpAuditLogEntity>>(emptyList())
         private val idempotency = mutableMapOf<Pair<String, String>, McpIdempotencyKeyEntity>()
         override suspend fun upsertToken(token: McpAgentTokenEntity) {
@@ -496,6 +498,26 @@ class McpServerTest {
         override suspend fun getIdempotencyKey(tokenId: String, key: String) = idempotency[tokenId to key]
         override suspend fun purgeOldIdempotencyKeys(olderThanMs: Long) {
             idempotency.entries.removeAll { it.value.createdAt < olderThanMs }
+        }
+        override suspend fun upsertAgentKey(key: McpAgentKeyEntity) {
+            agentKeys.value = agentKeys.value.filterNot { it.id == key.id } + key
+        }
+        override fun observeAgentKeys() = agentKeys
+        override suspend fun getAllAgentKeys() = agentKeys.value
+        override suspend fun getAgentKeyById(id: String) = agentKeys.value.firstOrNull { it.id == id }
+        override suspend fun getAgentKeyByFingerprint(fingerprint: String) =
+            agentKeys.value.firstOrNull { it.fingerprintSha256 == fingerprint }
+        override suspend fun revokeAgentKey(id: String) {
+            agentKeys.value = agentKeys.value.map { if (it.id == id) it.copy(isRevoked = true) else it }
+        }
+        override suspend fun updateAgentKeyLastUsed(id: String, usedAt: Long) {
+            agentKeys.value = agentKeys.value.map { if (it.id == id) it.copy(lastUsedAtEpochMs = usedAt) else it }
+        }
+        override suspend fun deleteAgentKeysForAccount(accountId: String) {
+            agentKeys.value = agentKeys.value.filterNot { it.boundAccountId == accountId }
+        }
+        override suspend fun deleteAllAgentKeys() {
+            agentKeys.value = emptyList()
         }
         override suspend fun deleteAllTokens() {
             tokens.value = emptyList()

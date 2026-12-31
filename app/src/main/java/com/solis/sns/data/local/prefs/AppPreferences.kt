@@ -22,7 +22,7 @@ enum class ThemeMode { SYSTEM, LIGHT, DARK }
 enum class SpiceMode { AUTO_POPULATION, OFF, LOW_10, STANDARD_18, CHAOS_30, CUSTOM }
 enum class ActivityPace { RELAXED, NORMAL, LIVELY }
 enum class SearchTopicStrength { WEAK, MEDIUM, STRONG }
-enum class McpBindMode { LOCALHOST_ONLY, VPN_ONLY, LAN_WIFI }
+enum class McpBindMode { LOCALHOST_ONLY, VPN_ONLY, LAN_WIFI, TAILNET_SIGNED }
 
 data class SolisSettings(
     val acceptedTosVersion: Int = 0,

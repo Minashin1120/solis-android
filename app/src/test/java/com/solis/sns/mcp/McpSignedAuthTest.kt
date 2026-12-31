@@ -1,0 +1,226 @@
+package com.solis.sns.mcp
+
+import androidx.datastore.preferences.core.PreferenceDataStoreFactory
+import com.solis.sns.core.crypto.InMemorySecretCipher
+import com.solis.sns.core.time.FakeClock
+import com.solis.sns.data.local.prefs.AppPreferences
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.runBlocking
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Assert.fail
+import org.junit.Rule
+import org.junit.Test
+import org.junit.rules.TemporaryFolder
+import java.io.File
+import java.security.KeyPair
+import java.security.KeyPairGenerator
+import java.security.Signature
+import java.util.Base64
+
+class McpSignedAuthTest {
+
+    @get:Rule
+    val tempFolder = TemporaryFolder()
+
+    @Test
+    fun `Ed25519 verify matches RFC 8032 test vector and rejects tampering`() {
+        // RFC 8032, TEST 1 (empty message)
+        val publicKey = hex(
+            "d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a",
+        )
+        val signature = hex(
+            "e5564300c360ac729086e2cc806e828a84877f1eb8e5d974d873e06522490155" +
+                "5fb8821590a33bacc61e39701cf9b46bd25bf5f0595bbe24655141438e7a100b",
+        )
+        assertTrue(Ed25519.isValidPublicKey(publicKey))
+        assertTrue(Ed25519.verify(publicKey, ByteArray(0), signature))
+        assertFalse(Ed25519.verify(publicKey, "x".toByteArray(), signature))
+
+        val tampered = signature.copyOf().also { it[10] = (it[10].toInt() xor 1).toByte() }
+        assertFalse(Ed25519.verify(publicKey, ByteArray(0), tampered))
+        assertFalse(Ed25519.verify(publicKey, ByteArray(0), signature.copyOf(63)))
+        assertFalse(Ed25519.isValidPublicKey(ByteArray(32))) // identity-ish / small order
+    }
+
+    @Test
+    fun `parsePublicKey accepts raw base64url hex and SPKI forms`() {
+        val keyPair = generateKeyPair()
+        val raw = rawPublicKey(keyPair)
+        val spki = keyPair.public.encoded
+
+        assertTrue(raw.contentEquals(Ed25519.parsePublicKey(Ed25519.encodeBase64Url(raw))))
+        assertTrue(raw.contentEquals(Ed25519.parsePublicKey(Base64.getEncoder().encodeToString(raw))))
+        assertTrue(raw.contentEquals(Ed25519.parsePublicKey(raw.joinToString("") { "%02x".format(it) })))
+        assertTrue(raw.contentEquals(Ed25519.parsePublicKey(Base64.getEncoder().encodeToString(spki))))
+        assertNull(Ed25519.parsePublicKey("not a key"))
+        assertNull(Ed25519.parsePublicKey(""))
+        assertNotNull(Ed25519.fingerprintSha256(raw))
+    }
+
+    @Test
+    fun `tailnet signed auth accepts valid signature and rejects replay tamper LAN and revocation`() = runBlocking {
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+        try {
+            val clock = FakeClock(1_700_000_000_000L)
+            val prefs = makePrefs(scope)
+            val accountDao = McpServerTest.FakeAccountDao()
+            val mcpDao = McpServerTest.FakeMcpDao()
+            val auth = McpAuthManager(mcpDao, accountDao, prefs, clock)
+            val keyPair = generateKeyPair()
+            val body = """{"jsonrpc":"2.0","id":1,"method":"tools/list","params":{}}"""
+                .toByteArray(Charsets.UTF_8)
+
+            val registered = auth.registerAgentKey(
+                agentName = "Muse",
+                handleInput = "muse",
+                bio = "signed agent",
+                publicKeyInput = Ed25519.encodeBase64Url(rawPublicKey(keyPair)),
+                scopes = setOf("read", "write"),
+            )
+            assertEquals("muse", registered.account.handle)
+            assertTrue(registered.entity.id.startsWith("mcp_key_"))
+
+            // Duplicate registration of the same key is rejected.
+            try {
+                auth.registerAgentKey(
+                    agentName = "Copy",
+                    handleInput = "copy",
+                    bio = "",
+                    publicKeyInput = Ed25519.encodeBase64Url(rawPublicKey(keyPair)),
+                    scopes = setOf("read"),
+                )
+                fail("duplicate key registration must fail")
+            } catch (_: IllegalArgumentException) {
+                // expected
+            }
+
+            fun signedHeaders(nonce: String, timestampSec: Long, bodyBytes: ByteArray = body): Map<String, String> {
+                val canonical = McpAuthManager.canonicalSignedString(
+                    method = "POST",
+                    path = "/mcp",
+                    instanceId = registered.deviceInstanceId,
+                    agentId = registered.entity.id,
+                    timestampSec = timestampSec,
+                    nonce = nonce,
+                    bodyBytes = bodyBytes,
+                )
+                val signer = Signature.getInstance("Ed25519")
+                signer.initSign(keyPair.private)
+                signer.update(canonical.toByteArray(Charsets.UTF_8))
+                return mapOf(
+                    "agent" to registered.entity.id,
+                    "timestamp" to timestampSec.toString(),
+                    "nonce" to nonce,
+                    "signature" to Ed25519.encodeBase64Url(signer.sign()),
+                )
+            }
+
+            suspend fun attempt(
+                clientIp: String = "100.64.0.9",
+                localAddress: String? = "100.64.0.2",
+                origin: String? = null,
+                headers: Map<String, String>,
+                bodyBytes: ByteArray = body,
+            ): McpAuthResult = auth.authenticateSigned(
+                clientIp = clientIp,
+                localAddress = localAddress,
+                method = "POST",
+                path = "/mcp",
+                hostHeader = "100.64.0.2:8765",
+                originHeader = origin,
+                instanceIdHeader = registered.deviceInstanceId,
+                agentIdHeader = headers["agent"],
+                timestampHeader = headers["timestamp"],
+                nonceHeader = headers["nonce"],
+                signatureHeader = headers["signature"],
+                bodyBytes = bodyBytes,
+                expectedBoundHosts = setOf("100.64.0.2"),
+            )
+
+            val nowSec = clock.nowMs() / 1000
+
+            // 1) Valid signed request passes and yields a principal with scopes.
+            val okHeaders = signedHeaders("nonce-ok-1", nowSec)
+            val ok = attempt(headers = okHeaders)
+            assertTrue(ok is McpAuthResult.Authorized)
+            ok as McpAuthResult.Authorized
+            assertEquals(registered.entity.id, ok.principal.id)
+            assertTrue(ok.principal.hasScope("write"))
+
+            // 2) Exact replay (same nonce) is rejected.
+            val replay = attempt(clientIp = "100.64.0.10", headers = okHeaders)
+            assertTrue(replay is McpAuthResult.Denied && replay.httpStatus == 401)
+
+            // 3) Tampered body invalidates the signature.
+            val tampered = attempt(
+                clientIp = "100.64.0.11",
+                headers = signedHeaders("nonce-tamper-1", nowSec),
+                bodyBytes = """{"jsonrpc":"2.0","id":2,"method":"tools/call"}""".toByteArray(),
+            )
+            assertTrue(tampered is McpAuthResult.Denied && tampered.httpStatus == 401)
+
+            // 4) Stale timestamp is rejected.
+            val stale = attempt(
+                clientIp = "100.64.0.12",
+                headers = signedHeaders("nonce-stale-1", nowSec - 3600),
+            )
+            assertTrue(stale is McpAuthResult.Denied && stale.httpStatus == 401)
+
+            // 5) LAN destination / LAN source are rejected even with a valid signature.
+            val lanDest = attempt(
+                clientIp = "100.64.0.13",
+                localAddress = "192.168.1.20",
+                headers = signedHeaders("nonce-lan-1", nowSec),
+            )
+            assertTrue(lanDest is McpAuthResult.Denied && lanDest.httpStatus == 403)
+            val lanSource = attempt(
+                clientIp = "192.168.1.30",
+                headers = signedHeaders("nonce-lan-2", nowSec),
+            )
+            assertTrue(lanSource is McpAuthResult.Denied && lanSource.httpStatus == 403)
+
+            // 6) Browser Origin is rejected.
+            val origin = attempt(
+                clientIp = "100.64.0.14",
+                origin = "https://evil.example.com",
+                headers = signedHeaders("nonce-origin-1", nowSec),
+            )
+            assertTrue(origin is McpAuthResult.Denied && origin.httpStatus == 403)
+
+            // 7) Revoked key is rejected; the resident account and its posts remain.
+            auth.revokeAgentKey(registered.entity.id)
+            val revoked = attempt(
+                clientIp = "100.64.0.15",
+                headers = signedHeaders("nonce-revoked-1", nowSec),
+            )
+            assertTrue(revoked is McpAuthResult.Denied && revoked.httpStatus == 401)
+            assertNotNull(accountDao.getById(registered.account.id))
+        } finally {
+            scope.cancel()
+        }
+    }
+
+    private fun makePrefs(scope: CoroutineScope): AppPreferences {
+        val file = File(tempFolder.root, "prefs_${System.nanoTime()}.preferences_pb")
+        val ds = PreferenceDataStoreFactory.create(scope = scope) { file }
+        return AppPreferences(ds, InMemorySecretCipher())
+    }
+
+    private fun generateKeyPair(): KeyPair =
+        KeyPairGenerator.getInstance("Ed25519").generateKeyPair()
+
+    private fun rawPublicKey(keyPair: KeyPair): ByteArray {
+        val spki = keyPair.public.encoded
+        return spki.copyOfRange(spki.size - 32, spki.size)
+    }
+
+    private fun hex(value: String): ByteArray =
+        ByteArray(value.length / 2) { i -> value.substring(i * 2, i * 2 + 2).toInt(16).toByte() }
+}

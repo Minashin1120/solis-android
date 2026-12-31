@@ -60,10 +60,13 @@ fun McpSettingsScreen(
     val netStatus by viewModel.mcpNetworkStatus.collectAsState()
     val instanceId by viewModel.deviceInstanceId.collectAsState()
     val tokens by viewModel.mcpTokens.collectAsState()
+    val agentKeys by viewModel.mcpAgentKeys.collectAsState()
+    val accounts by viewModel.accounts.collectAsState()
     val audits by viewModel.mcpAuditLogs.collectAsState()
     val lastIssued by viewModel.lastIssuedMcpToken.collectAsState()
 
     var showCreateAgentDialog by remember { mutableStateOf(false) }
+    var showRegisterKeyDialog by remember { mutableStateOf(false) }
 
     LaunchedEffect(Unit) {
         viewModel.refreshMcpNetworkStatus()
@@ -129,6 +132,7 @@ fun McpSettingsScreen(
                     McpBindMode.LOCALHOST_ONLY to "Localhost のみ (127.0.0.1)",
                     McpBindMode.VPN_ONLY to "Tailscale / VPN 専用（4G/5G対応・推奨）",
                     McpBindMode.LAN_WIFI to "自宅暗号化 Wi-Fi LAN のみ",
+                    McpBindMode.TAILNET_SIGNED to "tailnet署名認証（スマホ単体・トークン不要）",
                 ).forEach { (mode, label) ->
                     FilterChip(
                         selected = settings.mcpBindMode == mode,
@@ -196,6 +200,62 @@ fun McpSettingsScreen(
             }
 
             HorizontalDivider()
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text("署名認証の公開鍵 (${agentKeys.size})", style = MaterialTheme.typography.titleMedium)
+                Button(onClick = { showRegisterKeyDialog = true }) { Text("公開鍵を登録") }
+            }
+            Text(
+                text = "tailnet署名認証モード用。エージェント側で生成したEd25519公開鍵を登録すると、Bearerトークンなしで署名付きリクエストだけを受け付けます。秘密鍵はSolisに入力しないでください。",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+
+            agentKeys.forEach { key ->
+                val boundHandle = accounts.firstOrNull { it.id == key.boundAccountId }?.handle
+                Card(
+                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant),
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    "${key.agentName}${boundHandle?.let { " (@$it)" } ?: ""}",
+                                    style = MaterialTheme.typography.titleSmall,
+                                )
+                                Text(
+                                    "${if (key.isRevoked) "失効済み" else "有効"} · ${key.scopesJson} · 書き込み${key.writeRateLimitPerMin}/分",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                            }
+                            if (!key.isRevoked) {
+                                TextButton(onClick = { viewModel.revokeMcpAgentKey(key.id) }) {
+                                    Text("失効", color = MaterialTheme.colorScheme.error)
+                                }
+                            }
+                        }
+                        Text("Agent ID: ${key.id}", style = MaterialTheme.typography.labelSmall)
+                        Text(
+                            "SHA-256: ${key.fingerprintSha256}",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                        OutlinedButton(onClick = { copyText("Agent ID", key.id) }) { Text("Agent IDをコピー") }
+                    }
+                }
+            }
+
+            HorizontalDivider()
             Text("監査ログ（直近 ${audits.size}件）", style = MaterialTheme.typography.titleSmall)
             audits.take(15).forEach { log ->
                 Text(
@@ -235,6 +295,88 @@ fun McpSettingsScreen(
             },
             dismissButton = {
                 TextButton(onClick = { showCreateAgentDialog = false }) { Text("キャンセル") }
+            },
+        )
+    }
+
+    if (showRegisterKeyDialog) {
+        var name by remember { mutableStateOf("") }
+        var handle by remember { mutableStateOf("") }
+        var bio by remember { mutableStateOf("") }
+        var publicKey by remember { mutableStateOf("") }
+        var expDays by remember { mutableStateOf("") }
+        var allowWrite by remember { mutableStateOf(true) }
+        var existingAccountId by remember { mutableStateOf<String?>(null) }
+        val externalAccounts = accounts.filter { it.isExternalAgent && !it.isHumanOwner }
+        AlertDialog(
+            onDismissRequest = { showRegisterKeyDialog = false },
+            title = { Text("Ed25519公開鍵の登録（署名認証）") },
+            text = {
+                Column(
+                    modifier = Modifier.verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Text(
+                        "エージェント側で生成した公開鍵だけを貼り付けてください。秘密鍵は入力しないでください。",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.error,
+                    )
+                    OutlinedTextField(value = name, onValueChange = { name = it }, label = { Text("エージェント名 (例: Muse)") }, singleLine = true)
+                    OutlinedTextField(
+                        value = publicKey,
+                        onValueChange = { publicKey = it },
+                        label = { Text("Ed25519公開鍵 (base64/base64url/hex/SPKI)") },
+                        maxLines = 4,
+                    )
+                    Text("紐付ける住民アカウント", style = MaterialTheme.typography.labelMedium)
+                    FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        FilterChip(
+                            selected = existingAccountId == null,
+                            onClick = { existingAccountId = null },
+                            label = { Text("新規作成", style = MaterialTheme.typography.labelSmall) },
+                        )
+                        externalAccounts.forEach { acct ->
+                            FilterChip(
+                                selected = existingAccountId == acct.id,
+                                onClick = { existingAccountId = acct.id },
+                                label = { Text("@${acct.handle}", style = MaterialTheme.typography.labelSmall) },
+                            )
+                        }
+                    }
+                    if (existingAccountId == null) {
+                        OutlinedTextField(value = handle, onValueChange = { handle = it }, label = { Text("ハンドル (例: muse)") }, singleLine = true)
+                        OutlinedTextField(value = bio, onValueChange = { bio = it }, label = { Text("プロフィールBio") }, maxLines = 2)
+                    }
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text("書き込み（投稿・反応等）を許可", style = MaterialTheme.typography.bodySmall)
+                        Switch(checked = allowWrite, onCheckedChange = { allowWrite = it })
+                    }
+                    OutlinedTextField(value = expDays, onValueChange = { expDays = it }, label = { Text("有効期限・日数（空欄=無期限）") }, singleLine = true)
+                }
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        viewModel.registerMcpAgentKey(
+                            agentName = name,
+                            handle = handle,
+                            bio = bio,
+                            publicKeyInput = publicKey,
+                            allowWrite = allowWrite,
+                            existingAccountId = existingAccountId,
+                            expiresInDays = expDays.toIntOrNull(),
+                        )
+                        showRegisterKeyDialog = false
+                    },
+                    enabled = name.isNotBlank() && publicKey.isNotBlank(),
+                ) { Text("登録") }
+            },
+            dismissButton = {
+                TextButton(onClick = { showRegisterKeyDialog = false }) { Text("キャンセル") }
             },
         )
     }
