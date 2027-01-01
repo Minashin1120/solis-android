@@ -2,6 +2,13 @@
 
 リリースノートはMarkdown形式で、絵文字は使わない。各リリースは次のテンプレートで記録する。
 
+## v1.0.19
+relay secret now round-trips in encrypted export
+
+### 詳細
+- test: relay secret now round-trips in encrypted export
+- feat: follow lists, persona-driven reactions, relay secret in encrypted export, tuning chat fixes
+
 ## v1.0.18
 guard placed in wrong function
 
