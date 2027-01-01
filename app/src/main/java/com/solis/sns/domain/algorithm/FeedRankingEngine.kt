@@ -36,6 +36,7 @@ class FeedRankingEngine(
 ) {
     companion object {
         const val IN_NETWORK_BOOST = 0.35
+        const val OWNER_POST_LIFT = 0.9
         const val NEGATIVE_AUTHOR_MULTIPLIER = 2.2
 
         /** Negative topic/category/composite evidence counts extra, like authors. */
@@ -478,6 +479,20 @@ class FeedRankingEngine(
                         // Spice / debate personas pay extra attention to high-controversy/conversational posts
                         if (isDebateOrSpice && analysis != null) {
                             score += analysis.controversy * 0.85 + analysis.conversational * 0.35
+                        }
+                        // Owner posts get a decaying visibility lift in
+                        // resident feeds: without it an owner post must
+                        // outrank every resident post on persona interest
+                        // alone before anyone reacts, so appeals to spread
+                        // die unseen. Full lift for 6h, gone by 48h.
+                        if (author.isHumanOwner) {
+                            val ageHours = (nowMs - post.createdAt)
+                                .coerceAtLeast(0L) / 3_600_000.0
+                            score += when {
+                                ageHours <= 6.0 -> OWNER_POST_LIFT
+                                ageHours >= 48.0 -> 0.0
+                                else -> OWNER_POST_LIFT * (48.0 - ageHours) / 42.0
+                            }
                         }
                         // Viral boost: posts already gathering reposts/replies cascade into more AIs' For You feeds
                         val eng = engagementScore(post)

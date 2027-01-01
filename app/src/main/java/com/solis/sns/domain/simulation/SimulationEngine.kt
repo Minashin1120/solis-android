@@ -237,7 +237,27 @@ class SimulationEngine(
             }
 
             // Action B: Algorithm-driven reactions (like / repost / reply / follow) on browsed posts
-            val topCandidate = browsedFeed.firstOrNull()
+            // Reaction target is a weighted pick from the top of the
+            // browsed feed, not strictly #1: with only #1 ever reacted
+            // to, anything ranked second or lower could never spread.
+            val topCandidate = run {
+                val head = browsedFeed.take(5)
+                if (head.isEmpty()) {
+                    null
+                } else {
+                    val weights = head.indices.map { 1.0 / (it + 1) }
+                    var roll = random.nextDouble() * weights.sum()
+                    var picked = head.last()
+                    for ((index, weight) in weights.withIndex()) {
+                        roll -= weight
+                        if (roll <= 0.0) {
+                            picked = head[index]
+                            break
+                        }
+                    }
+                    picked
+                }
+            }
             if (topCandidate != null) {
                 val targetPost = topCandidate.post
                 val targetAuthor = topCandidate.author
