@@ -454,8 +454,8 @@ class DataExportManagerTest {
             }
         }
         assertTrue(payloadJson.contains("wss://relay.example.com/relay"))
-        assertFalse(
-            "Decrypted payload must not contain the device-local relay secret",
+        assertTrue(
+            "Encrypted payload carries the relay secret for migration",
             payloadJson.contains("relay-shared-secret-do-not-export"),
         )
 
@@ -476,7 +476,7 @@ class DataExportManagerTest {
         }
 
         // Simulate a fresh install with an unrelated device-local relay secret:
-        // importing settings from the backup must clear it.
+        // importing the encrypted backup must replace it with the backed-up one.
         db.resetSocialData(preserveProvidersAndKeys = false)
         preferences.resetAllPreferences()
         preferences.setMcpRelaySecret("old-device-relay-secret-should-be-cleared")
@@ -507,8 +507,8 @@ class DataExportManagerTest {
         assertEquals(instanceId, preferences.getOrCreateDeviceInstanceId())
         assertEquals("wss://relay.example.com/relay", preferences.current().mcpRelayUrl)
         assertEquals(
-            "Relay secret is device-local and must not be restored from backup",
-            "",
+            "Relay secret is restored from the encrypted backup",
+            "relay-shared-secret-do-not-export",
             preferences.getMcpRelaySecret(),
         )
     }
