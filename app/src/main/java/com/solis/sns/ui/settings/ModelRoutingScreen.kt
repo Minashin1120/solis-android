@@ -14,7 +14,6 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
-import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -22,6 +21,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import com.solis.sns.ui.SolisViewModel
 import com.solis.sns.ui.components.ModelRoleAssignmentEditor
+import com.solis.sns.ui.components.SolisTopAppBar
+import com.solis.sns.ui.theme.LocalSolisUiTokens
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -33,10 +34,12 @@ fun ModelRoutingScreen(
     val providers by viewModel.providers.collectAsState()
     val models by viewModel.models.collectAsState()
 
+    val uiTokens = LocalSolisUiTokens.current
+
     Scaffold(
         topBar = {
-            TopAppBar(
-                title = { Text("用途別モデル割り当て") },
+            SolisTopAppBar(
+                title = { Text("用途別モデル割り当て", fontWeight = uiTokens.topBarTitleWeight) },
                 navigationIcon = {
                     IconButton(onClick = onBack) {
                         Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "戻る")

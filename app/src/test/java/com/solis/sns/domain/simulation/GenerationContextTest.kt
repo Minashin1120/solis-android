@@ -92,6 +92,13 @@ class GenerationContextTest {
         assertTrue(
             GenerationContext.timelineLine(post, null, 90).startsWith("- 他のユーザーさん:"),
         )
+        val quote = post.copy(content = "これ分かる", quoteOfPostId = "orig1", quoteCount = 2)
+        val quoteLine = GenerationContext.timelineLine(
+            quote, "住民", 90, quotedAuthorLabel = "他の人", quotedContent = "元の投稿",
+        )
+        assertTrue(quoteLine.contains("住民さんの引用投稿"))
+        assertTrue(quoteLine.contains("引用元: 他の人さん「元の投稿」"))
+        assertTrue(quoteLine.contains("引用2"))
     }
 
     @Test

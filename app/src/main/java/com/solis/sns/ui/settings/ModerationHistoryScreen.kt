@@ -24,7 +24,6 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
-import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -43,6 +42,8 @@ import com.solis.sns.domain.safety.SafetyAppealPolicy
 import com.solis.sns.domain.safety.SafetyBlockHistory
 import com.solis.sns.ui.SolisViewModel
 import com.solis.sns.ui.components.SolisAvatar
+import com.solis.sns.ui.components.SolisTopAppBar
+import com.solis.sns.ui.theme.LocalSolisUiTokens
 import kotlinx.serialization.json.Json
 import java.text.DateFormat
 import java.util.Date
@@ -82,10 +83,12 @@ fun ModerationHistoryScreen(
     }
     var expandedFlagId by remember { mutableStateOf<String?>(null) }
 
+    val uiTokens = LocalSolisUiTokens.current
+
     Scaffold(
         topBar = {
-            TopAppBar(
-                title = { Text("モデレーション履歴") },
+            SolisTopAppBar(
+                title = { Text("モデレーション履歴", fontWeight = uiTokens.topBarTitleWeight) },
                 navigationIcon = {
                     IconButton(onClick = onBack) {
                         Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "戻る")

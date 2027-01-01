@@ -502,6 +502,100 @@ class AiContentGenerator(
     }
 
     /**
+     * Generates a quote post: the resident's own comment attached to
+     * [targetPost] as an embedded original. Same budget/safety pipeline
+     * as replies; the quoted body is passed as `parentText` so the echo
+     * guard rejects copying it. One quote per resident per post.
+     */
+    suspend fun generateQuote(
+        author: AccountEntity,
+        targetPost: PostEntity,
+        settings: SolisSettings,
+    ): PostEntity? {
+        if (targetPost.isHiddenBySafety) return null
+        val targetAuthor = accountDao.getById(targetPost.authorId) ?: return null
+        if (postDao.countQuotesByAuthor(targetPost.id, author.id) > 0) return null
+        val ownRecent = postDao.getByAuthor(author.id, limit = 16)
+        val targetImages = postAnalysisService.extractImageUris(targetPost)
+            .take(settings.maxVisionImagesPerPost.coerceIn(1, 4))
+            .mapNotNull { path ->
+                mediaStorage.prepareForVisionBase64(path, maxDimension = 1024)
+                    ?.let { (m, b) -> LlmImageInput(m, b) }
+            }
+        val role = if (author.archetypeCategory.startsWith("SPICE_")) {
+            ModelRole.POST_GENERATION_SPICE
+        } else {
+            ModelRole.POST_GENERATION_GENERAL
+        }
+        val stylePlan = PostStylePlanner.plan(author.id, author.archetypeCategory, isReply = false, random = random)
+        val systemPrompt = buildString {
+            appendLine(SafetyConstitution.CORE_SYSTEM_CONSTITUTION)
+            appendLine("あなたのペルソナ情報: ${author.personaJson}")
+            appendLine(stylePlan.promptFragment())
+            appendLine(GenerationContext.ENGAGEMENT_VISIBILITY_NOTE)
+            appendLine("出力は日本語のSNS投稿本文のみ。これは返信ではなく、他人の投稿を引用して自分のタイムラインに流すコメントです。相手への直接の語りかけに寄りすぎず、自分の文脈で話してください。引用元の文面をコピーすることは禁止。")
+        }
+        val userPrompt = buildString {
+            appendLine(residentTimeLine(author))
+            appendLine("引用元: ${targetAuthor.displayName} (@${targetAuthor.handle})")
+            appendLine("引用元本文: ${targetPost.content.take(500)}")
+            val quotedOfTarget = targetPost.quoteOfPostId?.let { postDao.getById(it) }
+            if (quotedOfTarget != null && !quotedOfTarget.isHiddenBySafety) {
+                val qa = accountDao.getById(quotedOfTarget.authorId)
+                appendLine("引用元が引用している投稿 (${qa?.displayName ?: "ユーザー"}): ${quotedOfTarget.content.take(200)}")
+            }
+            appendLine("\nこの投稿を引用するコメントを1件作成してください。自分の直近投稿と同じ言い回しは繰り返さないでください。")
+        }
+        val generation = generateAndFilterText(
+            role = role,
+            author = author,
+            systemPrompt = systemPrompt,
+            userPrompt = userPrompt,
+            expectJson = false,
+            images = targetImages,
+            settings = settings,
+            recentTexts = ownRecent.map { it.content },
+            parentText = targetPost.content,
+            allowHashtag = stylePlan.allowHashtag,
+        )
+        val (safeText, modelLabel) = when (generation) {
+            is GenerationResult.Accepted -> generation.text to generation.modelLabel
+            is GenerationResult.Flagged -> {
+                recordFlaggedPost(
+                    post = PostEntity(
+                        id = "post_${UUID.randomUUID()}",
+                        authorId = author.id,
+                        content = generation.text,
+                        quoteOfPostId = targetPost.id,
+                        analysisStatus = AnalysisStatus.SKIPPED_SAFETY,
+                        isHiddenBySafety = true,
+                        generatedByModelLabel = generation.modelLabel,
+                        createdAt = clock.nowMs(),
+                    ),
+                    author = author,
+                    flagged = generation,
+                )
+                return null
+            }
+            GenerationResult.Failed -> return null
+        }
+        val quote = PostEntity(
+            id = "post_${UUID.randomUUID()}",
+            authorId = author.id,
+            content = safeText,
+            quoteOfPostId = targetPost.id,
+            analysisStatus = AnalysisStatus.PENDING,
+            generatedByModelLabel = modelLabel,
+            createdAt = clock.nowMs(),
+        )
+        postDao.upsert(quote)
+        mentionService?.recordMentions(quote, author, settings.snsOsNotificationsEnabled)
+        postDao.incrementQuoteCount(targetPost.id, 1)
+        postAnalysisService.analyzePost(quote, settings)
+        return quote
+    }
+
+    /**
      * Optional resident reaction to a safety-flag event. Only flag metadata
      * (flagged author, category, source, status) enters the prompt — never
      * the hidden post body. Whether and how the resident reacts is left to

@@ -1,5 +1,6 @@
 package com.solis.sns.ui.settings
 
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -37,6 +38,8 @@ import com.solis.sns.domain.analytics.ApiLimitStatusPresentation
 import com.solis.sns.domain.analytics.LimitUsageLevel
 import com.solis.sns.domain.analytics.ProviderLimitState
 import com.solis.sns.domain.analytics.ProviderLimitStatus
+import com.solis.sns.ui.theme.LocalSolisSemanticColors
+import com.solis.sns.ui.theme.LocalSolisUiTokens
 import java.text.NumberFormat
 import java.util.Locale
 import java.util.TimeZone
@@ -55,8 +58,18 @@ fun ApiLimitStatusCard(
     title: String = "今日の上限とプロバイダー予算",
     timeZone: TimeZone = TimeZone.getDefault(),
 ) {
+    val uiTokens = LocalSolisUiTokens.current
+    val semantic = LocalSolisSemanticColors.current
     Card(
-        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant),
+        shape = RoundedCornerShape(uiTokens.sectionCardCornerRadius),
+        colors = CardDefaults.cardColors(
+            containerColor = if (uiTokens.refresh) {
+                MaterialTheme.colorScheme.surface
+            } else {
+                MaterialTheme.colorScheme.surfaceVariant
+            },
+        ),
+        border = if (uiTokens.refresh) BorderStroke(1.dp, semantic.cardBorder) else null,
         modifier = modifier.fillMaxWidth(),
     ) {
         Column(
@@ -353,7 +366,7 @@ private fun LimitProgressBar(
 
 @Composable
 private fun usageBarColor(level: LimitUsageLevel): Color = when (level) {
-    LimitUsageLevel.WARNING -> MaterialTheme.colorScheme.error.copy(alpha = 0.65f)
+    LimitUsageLevel.WARNING -> LocalSolisSemanticColors.current.warning
     LimitUsageLevel.ERROR -> MaterialTheme.colorScheme.error
     LimitUsageLevel.NORMAL,
     LimitUsageLevel.UNLIMITED,
@@ -362,9 +375,8 @@ private fun usageBarColor(level: LimitUsageLevel): Color = when (level) {
 
 @Composable
 private fun usageTextColor(level: LimitUsageLevel): Color = when (level) {
-    LimitUsageLevel.WARNING,
-    LimitUsageLevel.ERROR,
-    -> MaterialTheme.colorScheme.error
+    LimitUsageLevel.WARNING -> LocalSolisSemanticColors.current.warning
+    LimitUsageLevel.ERROR -> MaterialTheme.colorScheme.error
     LimitUsageLevel.NORMAL,
     LimitUsageLevel.UNLIMITED,
     -> MaterialTheme.colorScheme.onSurfaceVariant

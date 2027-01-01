@@ -363,6 +363,9 @@ class SafetyFlagService(
     ) {
         val mentioned = mentionService?.recordMentions(post, author, osNotificationsEnabled)
             .orEmpty()
+        // Quote side effects held while flagged: count only (the QUOTE
+        // notification/queue already went through recordMentions above).
+        post.quoteOfPostId?.let { postDao.incrementQuoteCount(it, 1) }
         val parentId = post.replyToPostId ?: return
         postDao.incrementReplyCount(parentId, 1)
         val parent = postDao.getById(parentId) ?: return

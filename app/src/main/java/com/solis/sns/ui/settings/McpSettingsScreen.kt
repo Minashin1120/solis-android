@@ -34,7 +34,6 @@ import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
-import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
@@ -54,6 +53,8 @@ import com.solis.sns.mcp.McpRelayPhase
 import com.solis.sns.mcp.McpRelayProtocol
 import com.solis.sns.mcp.McpRelayState
 import com.solis.sns.ui.SolisViewModel
+import com.solis.sns.ui.components.SolisTopAppBar
+import com.solis.sns.ui.theme.LocalSolisUiTokens
 
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
@@ -92,10 +93,12 @@ fun McpSettingsScreen(
         viewModel.showMessage("$label をコピーしました")
     }
 
+    val uiTokens = LocalSolisUiTokens.current
+
     Scaffold(
         topBar = {
-            TopAppBar(
-                title = { Text("MCP 外部エージェント連携") },
+            SolisTopAppBar(
+                title = { Text("MCP 外部エージェント連携", fontWeight = uiTokens.topBarTitleWeight) },
                 navigationIcon = {
                     IconButton(onClick = onBack) {
                         Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "戻る")

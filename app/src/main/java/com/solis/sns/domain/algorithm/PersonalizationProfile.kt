@@ -42,6 +42,7 @@ object InterestSignals {
         InteractionEventType.LIKE -> 1.0
         InteractionEventType.REPLY -> 1.6
         InteractionEventType.REPOST -> 1.5
+        InteractionEventType.QUOTE -> 1.5
         InteractionEventType.BOOKMARK -> 1.35
         InteractionEventType.FOLLOW -> 1.25
         InteractionEventType.DETAIL_OPEN -> 0.45
@@ -70,6 +71,7 @@ object InterestSignals {
         InteractionEventType.BLOCK -> 0.45
         InteractionEventType.REPLY,
         InteractionEventType.REPOST,
+        InteractionEventType.QUOTE,
         InteractionEventType.FOLLOW -> 0.35
         InteractionEventType.LIKE,
         InteractionEventType.BOOKMARK -> 0.30

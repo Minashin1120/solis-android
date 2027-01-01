@@ -34,6 +34,7 @@ data class SimulationCycleReport(
     val postsCreated: Int = 0,
     val repliesCreated: Int = 0,
     val repostsCreated: Int = 0,
+    val quotesCreated: Int = 0,
     val likesCreated: Int = 0,
     val followsCreated: Int = 0,
     val pendingAnalyzed: Int = 0,
@@ -95,6 +96,7 @@ class SimulationEngine(
         var postsCreated = 0
         var repliesCreated = 0
         var repostsCreated = 0
+        var quotesCreated = 0
         var likesCreated = 0
         var followsCreated = 0
 
@@ -227,7 +229,7 @@ class SimulationEngine(
 
                 // Enforce delayed reaction for human posts (no instant reflex replies under 2 minutes unless manual cycle)
                 val delayedEnoughForHuman = !targetAuthor.isHumanOwner || manualTrigger || ageMs >= 120_000L
-                val passedHumanZeroGate = if (targetAuthor.isHumanOwner && targetPost.replyCount == 0 && targetPost.repostCount == 0) {
+                val passedHumanZeroGate = if (targetAuthor.isHumanOwner && targetPost.replyCount == 0 && targetPost.repostCount == 0 && targetPost.quoteCount == 0) {
                     // 0 reactions is the baseline; occasionally a random handful notice it (or buzz takes over once engagement > 0)
                     random.nextDouble() >= settings.humanPostZeroReactionBaseRate
                 } else {
@@ -268,14 +270,30 @@ class SimulationEngine(
                         }
                     }
 
-                    // Reply (bounded by viralMaxRepliesPerPost + thread depth + anti-stalking)
+                    // Text reaction: reply or quote, exclusive so one
+                    // resident never generates both for the same post.
+                    // Quote share is 1/3 of the text-reaction roll.
                     val canReply = targetPost.replyCount < settings.viralMaxRepliesPerPost
-                    if (canReply && random.nextDouble() < (0.35 + viralBoost) * diffusion) {
-                        val reply = contentGenerator.generateReply(ai, targetPost, settings)
-                        if (reply != null) {
-                            repliesCreated++
-                            if (targetAuthor.isHumanOwner && !mentionsAccount(reply, targetAuthor.id)) {
-                                notifyHuman(ai, "REPLY", reply.id, "${ai.displayName}: ${reply.content.take(60)}", settings, now)
+                    val canQuote = targetPost.quoteCount < settings.viralMaxRepliesPerPost &&
+                        targetPost.repostOfPostId == null &&
+                        postDao.countQuotesByAuthor(targetPost.id, ai.id) == 0
+                    if ((canReply || canQuote) &&
+                        random.nextDouble() < (0.35 + viralBoost) * diffusion
+                    ) {
+                        if (canQuote && random.nextDouble() < 1.0 / 3.0) {
+                            val quote = contentGenerator.generateQuote(ai, targetPost, settings)
+                            if (quote != null) {
+                                // QUOTE notification/queue is handled by
+                                // MentionService.recordMentions.
+                                quotesCreated++
+                            }
+                        } else if (canReply) {
+                            val reply = contentGenerator.generateReply(ai, targetPost, settings)
+                            if (reply != null) {
+                                repliesCreated++
+                                if (targetAuthor.isHumanOwner && !mentionsAccount(reply, targetAuthor.id)) {
+                                    notifyHuman(ai, "REPLY", reply.id, "${ai.displayName}: ${reply.content.take(60)}", settings, now)
+                                }
                             }
                         }
                     }
@@ -306,6 +324,7 @@ class SimulationEngine(
             postsCreated = postsCreated,
             repliesCreated = repliesCreated,
             repostsCreated = repostsCreated,
+            quotesCreated = quotesCreated,
             likesCreated = likesCreated,
             followsCreated = followsCreated,
             pendingAnalyzed = analyzed,
@@ -406,8 +425,8 @@ class SimulationEngine(
                     target,
                     post,
                     settings,
-                    isMentionReaction = mention.kind != "REPLY",
-                    isReplyReaction = mention.kind == "REPLY",
+                    isMentionReaction = mention.kind == "MENTION",
+                    isReplyReaction = mention.kind == "REPLY" || mention.kind == "QUOTE",
                 )
             } else {
                 null

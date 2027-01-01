@@ -1,22 +1,29 @@
 package com.solis.sns.ui.notifications
 
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Favorite
 import androidx.compose.material.icons.filled.Flag
 import androidx.compose.material.icons.filled.Gavel
 import androidx.compose.material.icons.outlined.ChatBubbleOutline
+import androidx.compose.material.icons.outlined.NotificationsNone
 import androidx.compose.material.icons.outlined.PersonAdd
 import androidx.compose.material.icons.outlined.Repeat
 import androidx.compose.material3.Button
@@ -25,9 +32,9 @@ import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
-import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
@@ -35,8 +42,9 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.solis.sns.data.local.entity.AccountEntity
 import com.solis.sns.data.local.entity.NotificationEntity
@@ -47,8 +55,11 @@ import com.solis.sns.domain.safety.SafetyAppealPolicy
 import com.solis.sns.ui.SolisViewModel
 import com.solis.sns.ui.components.PostCard
 import com.solis.sns.ui.components.SolisAvatar
+import com.solis.sns.ui.components.SolisTopAppBar
 import com.solis.sns.ui.components.formatRelativeTimeJa
 import com.solis.sns.ui.solisAnimateItem
+import com.solis.sns.ui.theme.LocalSolisSemanticColors
+import com.solis.sns.ui.theme.LocalSolisUiTokens
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -57,6 +68,7 @@ fun NotificationsScreen(
     onPostClick: (String) -> Unit,
     onProfileClick: (String) -> Unit,
     onReplyClick: (String) -> Unit,
+    onQuoteClick: (String) -> Unit = {},
 ) {
     val notifications by viewModel.ownerNotifications.collectAsState()
     val accounts by viewModel.accounts.collectAsState()
@@ -83,10 +95,12 @@ fun NotificationsScreen(
         viewModel.markNotificationsRead()
     }
 
+    val uiTokens = LocalSolisUiTokens.current
+
     Scaffold(
         topBar = {
-            TopAppBar(
-                title = { Text("通知") },
+            SolisTopAppBar(
+                title = { Text("通知", fontWeight = uiTokens.topBarTitleWeight) },
                 actions = {
                     if (notifications.isNotEmpty()) {
                         TextButton(onClick = { viewModel.markNotificationsRead() }) {
@@ -104,14 +118,29 @@ fun NotificationsScreen(
                     .padding(padding),
                 contentAlignment = Alignment.Center,
             ) {
-                Text(
-                    text = "まだ通知はありません",
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
+                Column(
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Icon(
+                        imageVector = Icons.Outlined.NotificationsNone,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.7f),
+                        modifier = Modifier.size(40.dp),
+                    )
+                    Text(
+                        text = "まだ通知はありません",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
             }
         } else {
             LazyColumn(
+                contentPadding = PaddingValues(
+                    top = if (uiTokens.refresh) 6.dp else 0.dp,
+                    bottom = 84.dp,
+                ),
                 modifier = Modifier
                     .fillMaxSize()
                     .padding(padding),
@@ -122,12 +151,13 @@ fun NotificationsScreen(
                     val displayPost = NotificationPresentation.displayPost(notif, postsById)
                     val postAuthor = displayPost?.let { accountsById[it.authorId] }
 
-                    Column(modifier = solisAnimateItem()) {
-                        NotificationTypeLabel(type = notif.type, actorName = actorName)
-                        if (NotificationPresentation.isSafetyNotification(notif.type)) {
-                            val flag = notif.safetyFlagId?.let { safetyFlagsById[it] }
-                                ?: safetyFlags.firstOrNull { it.postId == notif.targetPostId }
-                            val targetPost = notif.targetPostId?.let { postsById[it] }
+                    if (NotificationPresentation.isSafetyNotification(notif.type)) {
+                        val flag = notif.safetyFlagId?.let { safetyFlagsById[it] }
+                            ?: safetyFlags.firstOrNull { it.postId == notif.targetPostId }
+                        val targetPost = notif.targetPostId?.let { postsById[it] }
+                        NotificationCardShell(modifier = solisAnimateItem()) {
+                            NotificationTypeLabel(type = notif.type, actorName = actorName)
+                            Spacer(Modifier.height(6.dp))
                             SafetyNotificationCard(
                                 notification = notif,
                                 actor = actor,
@@ -141,35 +171,52 @@ fun NotificationsScreen(
                                 },
                                 onProfileClick = actor?.let { a -> ({ onProfileClick(a.id) }) },
                             )
-                        } else if (displayPost != null && postAuthor != null) {
-                            // Same post card UI as the timeline: avatar, name,
-                            // handle, time, body and the action row.
-                            PostCard(
-                                post = displayPost,
-                                author = postAuthor,
-                                analysis = analysesByPostId[displayPost.id],
-                                isLiked = displayPost.id in likedPostIds,
-                                isBookmarked = displayPost.id in bookmarkedIds,
-                                debugMode = settings.debugMode,
-                                onPostClick = { onPostClick(displayPost.id) },
-                                onAuthorClick = { onProfileClick(postAuthor.id) },
-                                onLikeClick = { viewModel.toggleLike(displayPost) },
-                                onReplyClick = { onReplyClick(displayPost.id) },
-                                onRepostClick = { viewModel.repostAsHuman(displayPost) },
-                                onBookmarkClick = { viewModel.toggleBookmark(displayPost) },
-                                mentionAccounts = accounts,
-                                onMentionClick = onProfileClick,
-                            )
-                        } else {
-                            // Follow, or the target post is gone / safety-hidden:
-                            // plain actor row, tap goes to the actor profile.
+                        }
+                        if (uiTokens.useCardDividers) {
+                            HorizontalDivider(color = MaterialTheme.colorScheme.outline, thickness = 0.5.dp)
+                        }
+                    } else if (displayPost != null && postAuthor != null) {
+                        // Same post card UI as the timeline, with the notification
+                        // type header embedded neatly inside the card frame.
+                        PostCard(
+                            post = displayPost,
+                            author = postAuthor,
+                            analysis = analysesByPostId[displayPost.id],
+                            isLiked = displayPost.id in likedPostIds,
+                            isBookmarked = displayPost.id in bookmarkedIds,
+                            debugMode = settings.debugMode,
+                            onPostClick = { onPostClick(displayPost.id) },
+                            onAuthorClick = { onProfileClick(postAuthor.id) },
+                            onLikeClick = { viewModel.toggleLike(displayPost) },
+                            onReplyClick = { onReplyClick(displayPost.id) },
+                            onRepostClick = { viewModel.repostAsHuman(displayPost) },
+                            quotedPost = displayPost.quoteOfPostId?.let { postsById[it] },
+                            quotedAuthor = displayPost.quoteOfPostId?.let { postsById[it] }?.let { accountsById[it.authorId] },
+                            onQuoteClick = { onQuoteClick(displayPost.id) },
+                            onQuotedPostClick = { displayPost.quoteOfPostId?.let(onPostClick) },
+                            onBookmarkClick = { viewModel.toggleBookmark(displayPost) },
+                            mentionAccounts = accounts,
+                            onMentionClick = onProfileClick,
+                            headerBanner = {
+                                NotificationTypeLabel(
+                                    type = notif.type,
+                                    actorName = actorName,
+                                    indented = true,
+                                )
+                            },
+                            modifier = solisAnimateItem(),
+                        )
+                    } else {
+                        // Follow, or the target post is gone / safety-hidden:
+                        // plain actor row, tap goes to the actor profile.
+                        NotificationCardShell(
+                            modifier = solisAnimateItem(),
+                            onClick = actor?.let { a -> ({ onProfileClick(a.id) }) },
+                        ) {
+                            NotificationTypeLabel(type = notif.type, actorName = actorName)
+                            Spacer(Modifier.height(6.dp))
                             Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .clickable(enabled = actor != null) {
-                                        actor?.let { onProfileClick(it.id) }
-                                    }
-                                    .padding(horizontal = 16.dp, vertical = 12.dp),
+                                modifier = Modifier.fillMaxWidth(),
                                 verticalAlignment = Alignment.CenterVertically,
                             ) {
                                 if (actor != null) {
@@ -198,8 +245,10 @@ fun NotificationsScreen(
                                 }
                             }
                         }
+                        if (uiTokens.useCardDividers) {
+                            HorizontalDivider(color = MaterialTheme.colorScheme.outline, thickness = 0.5.dp)
+                        }
                     }
-                    HorizontalDivider(color = MaterialTheme.colorScheme.outline, thickness = 0.5.dp)
                 }
             }
         }
@@ -207,25 +256,74 @@ fun NotificationsScreen(
 }
 
 @Composable
-private fun NotificationTypeLabel(type: String, actorName: String) {
+private fun NotificationCardShell(
+    modifier: Modifier = Modifier,
+    onClick: (() -> Unit)? = null,
+    content: @Composable () -> Unit,
+) {
+    val uiTokens = LocalSolisUiTokens.current
+    val semantic = LocalSolisSemanticColors.current
+    val cardShape = RoundedCornerShape(uiTokens.postCardCornerRadius)
+    if (uiTokens.refresh) {
+        Box(
+            modifier = modifier
+                .fillMaxWidth()
+                .padding(
+                    horizontal = uiTokens.timelineHorizontalMargin,
+                    vertical = uiTokens.postCardVerticalMargin,
+                ),
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(cardShape)
+                    .background(MaterialTheme.colorScheme.surface)
+                    .border(1.dp, semantic.cardBorder, cardShape)
+                    .then(if (onClick != null) Modifier.clickable { onClick() } else Modifier)
+                    .padding(
+                        horizontal = uiTokens.postCardHorizontalPadding,
+                        vertical = uiTokens.postCardVerticalPadding,
+                    ),
+            ) {
+                content()
+            }
+        }
+    } else {
+        Column(
+            modifier = modifier
+                .fillMaxWidth()
+                .then(if (onClick != null) Modifier.clickable { onClick() } else Modifier)
+                .padding(horizontal = 16.dp, vertical = 12.dp),
+        ) {
+            content()
+        }
+    }
+}
+
+@Composable
+private fun NotificationTypeLabel(
+    type: String,
+    actorName: String,
+    indented: Boolean = false,
+) {
+    val semantic = LocalSolisSemanticColors.current
     val icon: ImageVector = when (type) {
         "LIKE" -> Icons.Filled.Favorite
-        "REPOST" -> Icons.Outlined.Repeat
+        "REPOST", "QUOTE" -> Icons.Outlined.Repeat
         "FOLLOW" -> Icons.Outlined.PersonAdd
         "SAFETY_FLAG" -> Icons.Filled.Flag
         "SAFETY_APPEAL_RESULT" -> Icons.Filled.Gavel
         else -> Icons.Outlined.ChatBubbleOutline
     }
-    val tint = if (type == "LIKE") {
-        Color(0xFFF91880)
-    } else if (NotificationPresentation.isSafetyNotification(type)) {
-        MaterialTheme.colorScheme.error
-    } else {
-        MaterialTheme.colorScheme.onSurfaceVariant
+    val tint = when {
+        type == "LIKE" -> semantic.likeActive
+        type == "REPOST" || type == "QUOTE" -> semantic.repostActive
+        NotificationPresentation.isSafetyNotification(type) -> MaterialTheme.colorScheme.error
+        else -> MaterialTheme.colorScheme.onSurfaceVariant
     }
     Row(
         verticalAlignment = Alignment.CenterVertically,
-        modifier = Modifier.padding(start = 52.dp, top = 10.dp),
+        modifier = Modifier.padding(start = if (indented) 36.dp else 0.dp),
     ) {
         Icon(
             imageVector = icon,
@@ -258,11 +356,7 @@ private fun SafetyNotificationCard(
     onOpenPost: (() -> Unit)?,
     onProfileClick: (() -> Unit)?,
 ) {
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .padding(horizontal = 16.dp, vertical = 12.dp),
-    ) {
+    Row(modifier = Modifier.fillMaxWidth()) {
         if (actor != null) {
             Box(
                 modifier = Modifier.clickable(enabled = onProfileClick != null) {
@@ -273,11 +367,14 @@ private fun SafetyNotificationCard(
             }
             Spacer(Modifier.width(12.dp))
         }
-        Column(modifier = Modifier.weight(1f)) {
+        Column(
+            modifier = Modifier.weight(1f),
+            verticalArrangement = Arrangement.spacedBy(4.dp),
+        ) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Text(
                     text = actor?.displayName ?: "ユーザー",
-                    style = MaterialTheme.typography.bodyMedium,
+                    style = MaterialTheme.typography.titleSmall,
                 )
                 if (actor != null) {
                     Spacer(Modifier.width(6.dp))
@@ -289,7 +386,7 @@ private fun SafetyNotificationCard(
                 }
                 Spacer(Modifier.width(6.dp))
                 Text(
-                    text = formatRelativeTimeJa(notification.createdAt),
+                    text = "· ${formatRelativeTimeJa(notification.createdAt)}",
                     style = MaterialTheme.typography.labelSmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
@@ -302,6 +399,27 @@ private fun SafetyNotificationCard(
                 style = MaterialTheme.typography.bodyMedium,
             )
             if (flag != null) {
+                val isOverturned = flag.status == SafetyFlagStatus.OVERTURNED
+                Surface(
+                    shape = RoundedCornerShape(50),
+                    color = if (isOverturned) {
+                        MaterialTheme.colorScheme.tertiary.copy(alpha = 0.14f)
+                    } else {
+                        MaterialTheme.colorScheme.error.copy(alpha = 0.12f)
+                    },
+                    contentColor = if (isOverturned) {
+                        MaterialTheme.colorScheme.tertiary
+                    } else {
+                        MaterialTheme.colorScheme.error
+                    },
+                ) {
+                    Text(
+                        text = "${safetyFlagStatusLabel(flag.status)} · 異議申し立て ${flag.appealCount}/${SafetyAppealPolicy.MAX_APPEALS}回",
+                        style = MaterialTheme.typography.labelSmall,
+                        fontWeight = FontWeight.Medium,
+                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
+                    )
+                }
                 Text(
                     text = "カテゴリ: ${flag.category} / 判定経路: ${flag.source}",
                     style = MaterialTheme.typography.bodySmall,
@@ -309,12 +427,6 @@ private fun SafetyNotificationCard(
                 )
                 Text(
                     text = "理由: ${flag.reason}",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-                Text(
-                    text = "状態: ${safetyFlagStatusLabel(flag.status)} / " +
-                        "異議申し立て ${flag.appealCount}/${SafetyAppealPolicy.MAX_APPEALS}回",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
@@ -332,19 +444,22 @@ private fun SafetyNotificationCard(
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
             }
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                if (flag != null && SafetyAppealPolicy.canAppeal(flag)) {
-                    Button(
-                        onClick = onAppeal,
-                        enabled = !isAppealing,
-                    ) {
-                        Text(if (isAppealing) "再審査中..." else "異議申し立て")
+            if ((flag != null && SafetyAppealPolicy.canAppeal(flag)) || onOpenPost != null) {
+                Spacer(Modifier.height(2.dp))
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    if (flag != null && SafetyAppealPolicy.canAppeal(flag)) {
+                        Button(
+                            onClick = onAppeal,
+                            enabled = !isAppealing,
+                        ) {
+                            Text(if (isAppealing) "再審査中..." else "異議申し立て")
+                        }
+                        Spacer(Modifier.width(8.dp))
                     }
-                    Spacer(Modifier.width(8.dp))
-                }
-                if (onOpenPost != null) {
-                    TextButton(onClick = onOpenPost) {
-                        Text("投稿を見る")
+                    if (onOpenPost != null) {
+                        TextButton(onClick = onOpenPost) {
+                            Text("投稿を見る")
+                        }
                     }
                 }
             }

@@ -1,6 +1,9 @@
 package com.solis.sns.ui.onboarding
 
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
@@ -9,16 +12,17 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Button
-import androidx.compose.material3.Card
-import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
-import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
@@ -27,7 +31,6 @@ import androidx.compose.material3.Slider
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
-import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -37,6 +40,8 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import com.solis.sns.data.llm.ProviderPresets
@@ -45,6 +50,10 @@ import com.solis.sns.data.local.prefs.SpiceMode
 import com.solis.sns.domain.safety.TermsOfServiceText
 import com.solis.sns.ui.SolisViewModel
 import com.solis.sns.ui.components.ModelRoleAssignmentEditor
+import com.solis.sns.ui.components.SolisBrandMark
+import com.solis.sns.ui.components.SolisSectionCard
+import com.solis.sns.ui.components.SolisTopAppBar
+import com.solis.sns.ui.theme.LocalSolisUiTokens
 
 /**
  * 4-Step Onboarding Wizard:
@@ -80,10 +89,18 @@ fun OnboardingScreen(
     var customUrlInput by remember { mutableStateOf("") }
     var providerError by remember { mutableStateOf<String?>(null) }
 
+    val uiTokens = LocalSolisUiTokens.current
+
     Scaffold(
         topBar = {
-            TopAppBar(
-                title = { Text("Solis セットアップ ($step/4)") },
+            SolisTopAppBar(
+                title = {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        SolisBrandMark(size = 20.dp)
+                        Spacer(Modifier.width(8.dp))
+                        Text("Solis セットアップ ($step/4)", fontWeight = uiTokens.topBarTitleWeight)
+                    }
+                },
             )
         },
     ) { padding ->
@@ -91,14 +108,32 @@ fun OnboardingScreen(
             modifier = Modifier
                 .fillMaxSize()
                 .padding(padding)
+                .navigationBarsPadding()
+                .imePadding()
                 .padding(horizontal = 16.dp)
                 .verticalScroll(rememberScrollState()),
             verticalArrangement = Arrangement.spacedBy(14.dp),
         ) {
-            LinearProgressIndicator(
-                progress = { step / 4f },
+            Row(
                 modifier = Modifier.fillMaxWidth(),
-            )
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                for (i in 1..4) {
+                    Box(
+                        modifier = Modifier
+                            .weight(1f)
+                            .height(5.dp)
+                            .clip(RoundedCornerShape(50))
+                            .background(
+                                if (i <= step) {
+                                    MaterialTheme.colorScheme.primary
+                                } else {
+                                    MaterialTheme.colorScheme.outlineVariant
+                                },
+                            ),
+                    )
+                }
+            }
 
             when (step) {
                 1 -> {
@@ -108,23 +143,35 @@ fun OnboardingScreen(
                         style = MaterialTheme.typography.bodyMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
-                    Card(
-                        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant),
-                        modifier = Modifier.fillMaxWidth(),
-                    ) {
+                    SolisSectionCard {
                         Text(
                             text = TermsOfServiceText.SUMMARY_JP,
                             style = MaterialTheme.typography.bodySmall,
-                            modifier = Modifier.padding(12.dp),
                         )
                     }
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Checkbox(checked = agreedTos, onCheckedChange = { agreedTos = it })
-                        Text("Solis 利用規約に同意します", style = MaterialTheme.typography.bodyMedium)
-                    }
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Checkbox(checked = confirmed18, onCheckedChange = { confirmed18 = it })
-                        Text("私は18歳以上であることを確認します（各LLM規約要件）", style = MaterialTheme.typography.bodyMedium)
+                    SolisSectionCard {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable(role = Role.Checkbox) { agreedTos = !agreedTos }
+                                .padding(vertical = 4.dp),
+                        ) {
+                            Checkbox(checked = agreedTos, onCheckedChange = null)
+                            Spacer(Modifier.width(8.dp))
+                            Text("Solis 利用規約に同意します", style = MaterialTheme.typography.bodyMedium)
+                        }
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable(role = Role.Checkbox) { confirmed18 = !confirmed18 }
+                                .padding(vertical = 4.dp),
+                        ) {
+                            Checkbox(checked = confirmed18, onCheckedChange = null)
+                            Spacer(Modifier.width(8.dp))
+                            Text("私は18歳以上であることを確認します（各LLM規約要件）", style = MaterialTheme.typography.bodyMedium)
+                        }
                     }
                     Button(
                         onClick = {
@@ -212,53 +259,48 @@ fun OnboardingScreen(
                         }
                     }
 
-                    Card(
-                        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant),
-                        modifier = Modifier.fillMaxWidth(),
-                    ) {
-                        Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                            Text(selectedPreset.displayName, style = MaterialTheme.typography.titleSmall)
-                            Text(selectedPreset.policyNoticeJa, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    SolisSectionCard {
+                        Text(selectedPreset.displayName, style = MaterialTheme.typography.titleSmall)
+                        Text(selectedPreset.policyNoticeJa, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        OutlinedTextField(
+                            value = apiKeyInput,
+                            onValueChange = { apiKeyInput = it },
+                            label = { Text("API キー") },
+                            visualTransformation = PasswordVisualTransformation(),
+                            singleLine = true,
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                        if (selectedPreset.providerType == "OPENAI_COMPATIBLE" || selectedPreset.providerType == "ZAI_GLM") {
                             OutlinedTextField(
-                                value = apiKeyInput,
-                                onValueChange = { apiKeyInput = it },
-                                label = { Text("API キー") },
-                                visualTransformation = PasswordVisualTransformation(),
+                                value = customUrlInput.ifBlank { selectedPreset.defaultBaseUrl },
+                                onValueChange = { customUrlInput = it },
+                                label = { Text("ベース URL (HTTPS)") },
                                 singleLine = true,
                                 modifier = Modifier.fillMaxWidth(),
                             )
-                            if (selectedPreset.providerType == "OPENAI_COMPATIBLE" || selectedPreset.providerType == "ZAI_GLM") {
-                                OutlinedTextField(
-                                    value = customUrlInput.ifBlank { selectedPreset.defaultBaseUrl },
-                                    onValueChange = { customUrlInput = it },
-                                    label = { Text("ベース URL (HTTPS)") },
-                                    singleLine = true,
-                                    modifier = Modifier.fillMaxWidth(),
-                                )
-                            }
-                            if (providerError != null) {
-                                Text(providerError!!, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
-                            }
-                            Button(
-                                onClick = {
-                                    viewModel.saveProviderFromPreset(
-                                        preset = selectedPreset,
-                                        apiKeyPlain = apiKeyInput,
-                                        customBaseUrl = customUrlInput.takeIf { it.isNotBlank() },
-                                    ) { ok, msg ->
-                                        if (ok) {
-                                            apiKeyInput = ""
-                                            providerError = null
-                                        } else {
-                                            providerError = msg
-                                        }
+                        }
+                        if (providerError != null) {
+                            Text(providerError!!, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
+                        }
+                        Button(
+                            onClick = {
+                                viewModel.saveProviderFromPreset(
+                                    preset = selectedPreset,
+                                    apiKeyPlain = apiKeyInput,
+                                    customBaseUrl = customUrlInput.takeIf { it.isNotBlank() },
+                                ) { ok, msg ->
+                                    if (ok) {
+                                        apiKeyInput = ""
+                                        providerError = null
+                                    } else {
+                                        providerError = msg
                                     }
-                                },
-                                enabled = apiKeyInput.isNotBlank(),
-                                modifier = Modifier.fillMaxWidth(),
-                            ) {
-                                Text("このプロバイダーを追加")
-                            }
+                                }
+                            },
+                            enabled = apiKeyInput.isNotBlank(),
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            Text("このプロバイダーを追加")
                         }
                     }
 
@@ -290,64 +332,59 @@ fun OnboardingScreen(
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
 
-                    Card(
-                        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant),
-                        modifier = Modifier.fillMaxWidth(),
-                    ) {
-                        Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                            Text("AI住人の最大人数: ${settings.maxAiResidents}人", style = MaterialTheme.typography.titleSmall)
-                            Slider(
-                                value = settings.maxAiResidents.toFloat(),
-                                onValueChange = { v -> viewModel.updateSettings { it.copy(maxAiResidents = v.toInt()) } },
-                                valueRange = 10f..150f,
-                            )
-                            Text("活動ペース", style = MaterialTheme.typography.titleSmall)
-                            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                                ActivityPace.entries.forEach { pace ->
-                                    FilterChip(
-                                        selected = settings.activityPace == pace,
-                                        onClick = { viewModel.updateSettings { it.copy(activityPace = pace) } },
-                                        label = {
-                                            Text(
-                                                when (pace) {
-                                                    ActivityPace.RELAXED -> "ゆったり"
-                                                    ActivityPace.NORMAL -> "標準"
-                                                    ActivityPace.LIVELY -> "にぎやか"
-                                                    ActivityPace.VERY_LIVELY -> "かなり活発"
-                                                    ActivityPace.HYPER -> "最大"
-                                                },
-                                            )
-                                        },
-                                    )
-                                }
-                            }
-                            Text("スパイス住人（クセ強キャラ）の出現", style = MaterialTheme.typography.titleSmall)
-                            FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                                listOf(
-                                    SpiceMode.AUTO_POPULATION to "人口連動（おすすめ）",
-                                    SpiceMode.OFF to "OFF",
-                                    SpiceMode.LOW_10 to "10%",
-                                    SpiceMode.STANDARD_18 to "18%",
-                                    SpiceMode.CHAOS_30 to "30%",
-                                ).forEach { (mode, label) ->
-                                    FilterChip(
-                                        selected = settings.spiceMode == mode,
-                                        onClick = { viewModel.updateSettings { it.copy(spiceMode = mode) } },
-                                        label = { Text(label, style = MaterialTheme.typography.labelSmall) },
-                                    )
-                                }
-                            }
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                                verticalAlignment = Alignment.CenterVertically,
-                            ) {
-                                Text("AI画像投稿を有効にする（Grok Imagine等）", style = MaterialTheme.typography.bodyMedium)
-                                Switch(
-                                    checked = settings.aiImagePostEnabled,
-                                    onCheckedChange = { on -> viewModel.updateSettings { it.copy(aiImagePostEnabled = on) } },
+                    SolisSectionCard {
+                        Text("AI住人の最大人数: ${settings.maxAiResidents}人", style = MaterialTheme.typography.titleSmall)
+                        Slider(
+                            value = settings.maxAiResidents.toFloat(),
+                            onValueChange = { v -> viewModel.updateSettings { it.copy(maxAiResidents = v.toInt()) } },
+                            valueRange = 10f..150f,
+                        )
+                        Text("活動ペース", style = MaterialTheme.typography.titleSmall)
+                        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                            ActivityPace.entries.forEach { pace ->
+                                FilterChip(
+                                    selected = settings.activityPace == pace,
+                                    onClick = { viewModel.updateSettings { it.copy(activityPace = pace) } },
+                                    label = {
+                                        Text(
+                                            when (pace) {
+                                                ActivityPace.RELAXED -> "ゆったり"
+                                                ActivityPace.NORMAL -> "標準"
+                                                ActivityPace.LIVELY -> "にぎやか"
+                                                ActivityPace.VERY_LIVELY -> "かなり活発"
+                                                ActivityPace.HYPER -> "最大"
+                                            },
+                                        )
+                                    },
                                 )
                             }
+                        }
+                        Text("スパイス住人（クセ強キャラ）の出現", style = MaterialTheme.typography.titleSmall)
+                        FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            listOf(
+                                SpiceMode.AUTO_POPULATION to "人口連動（おすすめ）",
+                                SpiceMode.OFF to "OFF",
+                                SpiceMode.LOW_10 to "10%",
+                                SpiceMode.STANDARD_18 to "18%",
+                                SpiceMode.CHAOS_30 to "30%",
+                            ).forEach { (mode, label) ->
+                                FilterChip(
+                                    selected = settings.spiceMode == mode,
+                                    onClick = { viewModel.updateSettings { it.copy(spiceMode = mode) } },
+                                    label = { Text(label, style = MaterialTheme.typography.labelSmall) },
+                                )
+                            }
+                        }
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Text("AI画像投稿を有効にする（Grok Imagine等）", style = MaterialTheme.typography.bodyMedium)
+                            Switch(
+                                checked = settings.aiImagePostEnabled,
+                                onCheckedChange = { on -> viewModel.updateSettings { it.copy(aiImagePostEnabled = on) } },
+                            )
                         }
                     }
 

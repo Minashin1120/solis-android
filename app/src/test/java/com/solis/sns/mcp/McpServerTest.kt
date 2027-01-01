@@ -150,7 +150,7 @@ class McpServerTest {
     }
 
     @Test
-    fun `End-to-end Streamable HTTP MCP supports 14 tools, idempotency, EXIF strip, own-only delete, and safety flags`() = runBlocking {
+    fun `End-to-end Streamable HTTP MCP supports 15 tools, idempotency, EXIF strip, own-only delete, and safety flags`() = runBlocking {
         val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
         val clock = FakeClock(2_000_000L)
         val prefs = makePrefs(scope)
@@ -227,11 +227,11 @@ class McpServerTest {
             val initObj = json.parseToJsonElement(initBody).jsonObject
             assertEquals("2026-07-28", initObj["result"]!!.jsonObject["protocolVersion"]!!.jsonPrimitive.content)
 
-            // 2) tools/list -> all 14 tools present
+            // 2) tools/list -> all 15 tools present
             val (listCode, listBody) = callMcp("""{"jsonrpc":"2.0","id":2,"method":"tools/list","params":{}}""")
             assertEquals(200, listCode)
             val tools = json.parseToJsonElement(listBody).jsonObject["result"]!!.jsonObject["tools"]!!.jsonArray
-            assertEquals(14, tools.size)
+            assertEquals(15, tools.size)
 
             // 3) solis_create_post with Base64 JPEG containing EXIF + idempotency_key
             val jpegWithExif = buildFakeJpegWithExif()
@@ -343,6 +343,15 @@ class McpServerTest {
             assertFalse(json.parseToJsonElement(delFlaggedBody).jsonObject["result"]!!.jsonObject["isError"]!!.jsonPrimitive.boolean)
             assertEquals(1, postDao.getAll().size)
             assertTrue(safetyFlagDao.getAll().isEmpty())
+
+            // Quote: own comment + embedded original, quoteCount increments.
+            val (_, quoteBody) = callMcp(
+                """{"jsonrpc":"2.0","id":7,"method":"tools/call","params":{"name":"solis_quote_post","arguments":{"post_id":"owner_post_1","content":"これ引用テスト"}}}""",
+            )
+            assertFalse(json.parseToJsonElement(quoteBody).jsonObject["result"]!!.jsonObject["isError"]!!.jsonPrimitive.boolean)
+            val quotePost = postDao.getAll().single { it.quoteOfPostId != null }
+            assertEquals("owner_post_1", quotePost.quoteOfPostId)
+            assertEquals(1, postDao.getById("owner_post_1")!!.quoteCount)
 
             // 6) Audit logs recorded
             assertTrue(mcpDao.getRecentAuditLogs().size >= 6)
@@ -504,6 +513,11 @@ class McpServerTest {
             items.value.count { it.replyToPostId == postId && it.authorId == authorId }
         override suspend fun countRepostsByAuthor(postId: String, authorId: String) =
             items.value.count { it.repostOfPostId == postId && it.authorId == authorId }
+        override suspend fun incrementQuoteCount(postId: String, delta: Int) {
+            items.value = items.value.map { if (it.id == postId) it.copy(quoteCount = (it.quoteCount + delta).coerceAtLeast(0)) else it }
+        }
+        override suspend fun countQuotesByAuthor(postId: String, authorId: String) =
+            items.value.count { it.quoteOfPostId == postId && it.authorId == authorId && !it.isHiddenBySafety }
         override suspend fun getRepostsOfPosts(postIds: List<String>) =
             items.value.filter { it.repostOfPostId in postIds && !it.isHiddenBySafety }
                 .sortedByDescending { it.createdAt }

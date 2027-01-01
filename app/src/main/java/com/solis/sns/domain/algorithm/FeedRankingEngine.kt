@@ -293,6 +293,21 @@ class FeedRankingEngine(
                     return@filter false
                 }
             }
+            // A quote whose original is hidden/blocked/muted must not enter
+            // generation context (the embedded body would leak).
+            if (p.quoteOfPostId != null) {
+                val quoted = postsById[p.quoteOfPostId]
+                if (quoted != null) {
+                    if (quoted.isHiddenBySafety) return@filter false
+                    val quotedAuthor = accountsById[quoted.authorId]
+                    if (quotedAuthor?.isMuted == true || quotedAuthor?.isBlocked == true) {
+                        return@filter false
+                    }
+                    if (analysesByPostId[quoted.id]?.safetyStatus == SafetyStatus.BLOCKED) {
+                        return@filter false
+                    }
+                }
+            }
             true
         }
 
@@ -395,7 +410,7 @@ class FeedRankingEngine(
     }
 
     fun engagementScore(post: PostEntity): Double =
-        post.likeCount + 2.0 * post.replyCount + 2.5 * post.repostCount
+        post.likeCount + 2.0 * post.replyCount + 2.5 * post.repostCount + 2.0 * post.quoteCount
 
     private fun computeBaseScore(
         post: PostEntity,

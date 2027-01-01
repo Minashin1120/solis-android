@@ -7,10 +7,12 @@ import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
-import androidx.compose.foundation.border
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -18,6 +20,10 @@ import androidx.compose.material.icons.filled.Home
 import androidx.compose.material.icons.filled.Notifications
 import androidx.compose.material.icons.filled.Person
 import androidx.compose.material.icons.filled.Search
+import androidx.compose.material.icons.outlined.Home
+import androidx.compose.material.icons.outlined.Notifications
+import androidx.compose.material.icons.outlined.Person
+import androidx.compose.material.icons.outlined.Search
 import androidx.compose.material3.Badge
 import androidx.compose.material3.BadgedBox
 import androidx.compose.material3.Icon
@@ -27,6 +33,7 @@ import androidx.compose.material3.NavigationBarItem
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -34,7 +41,7 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.unit.dp
 import androidx.navigation.NavType
 import androidx.navigation.compose.NavHost
@@ -61,6 +68,7 @@ import com.solis.sns.ui.settings.ModerationHistoryScreen
 import com.solis.sns.ui.settings.SettingsChatScreen
 import com.solis.sns.ui.settings.SettingsScreen
 import com.solis.sns.ui.settings.TermsScreen
+import com.solis.sns.ui.theme.LocalSolisSemanticColors
 import com.solis.sns.ui.theme.LocalSolisUiTokens
 
 private object Routes {
@@ -70,6 +78,7 @@ private object Routes {
     const val MY_PROFILE = "my_profile"
     const val COMPOSE = "compose"
     const val REPLY = "reply/{postId}"
+    const val QUOTE = "quote/{postId}"
     const val POST_DETAIL = "post/{postId}"
     const val PROFILE = "profile/{accountId}"
     const val SETTINGS = "settings"
@@ -129,22 +138,32 @@ fun SolisNavHost(
                     navController.navigate(route) { launchSingleTop = true }
                 }
                 if (uiTokens.refresh) {
-                    NavigationBar(
-                        containerColor = MaterialTheme.colorScheme.surface,
-                        tonalElevation = 0.dp,
+                    val semantic = LocalSolisSemanticColors.current
+                    Box(
                         modifier = Modifier
+                            .fillMaxWidth()
+                            .navigationBarsPadding()
                             .padding(
                                 horizontal = uiTokens.bottomNavHorizontalPadding,
                                 vertical = uiTokens.bottomNavVerticalPadding,
-                            )
-                            .clip(RoundedCornerShape(uiTokens.bottomNavCornerRadius))
-                            .border(
-                                1.dp,
-                                MaterialTheme.colorScheme.outlineVariant,
-                                RoundedCornerShape(uiTokens.bottomNavCornerRadius),
                             ),
                     ) {
-                        SolisBottomNavItems(currentRoute, unreadCount, navigateTopLevel)
+                        Surface(
+                            shape = RoundedCornerShape(uiTokens.bottomNavCornerRadius),
+                            color = MaterialTheme.colorScheme.surface,
+                            tonalElevation = 0.dp,
+                            shadowElevation = 4.dp,
+                            border = BorderStroke(1.dp, semantic.cardBorder),
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            NavigationBar(
+                                containerColor = Color.Transparent,
+                                tonalElevation = 0.dp,
+                                windowInsets = WindowInsets(0.dp),
+                            ) {
+                                SolisBottomNavItems(currentRoute, unreadCount, navigateTopLevel)
+                            }
+                        }
                     }
                 } else {
                     NavigationBar {
@@ -191,6 +210,7 @@ fun SolisNavHost(
                         onComposeClick = { navController.navigate(Routes.COMPOSE) },
                         onPostClick = { id -> navController.navigate("post/$id") },
                         onReplyClick = { id -> navController.navigate("reply/$id") },
+                        onQuoteClick = { id -> navController.navigate("quote/$id") },
                         onProfileClick = { id -> navController.navigate("profile/$id") },
                         onSettingsClick = { navController.navigate(Routes.SETTINGS) },
                     )
@@ -200,6 +220,7 @@ fun SolisNavHost(
                         viewModel = viewModel,
                         onPostClick = { id -> navController.navigate("post/$id") },
                         onReplyClick = { id -> navController.navigate("reply/$id") },
+                        onQuoteClick = { id -> navController.navigate("quote/$id") },
                         onProfileClick = { id -> navController.navigate("profile/$id") },
                     )
                 }
@@ -209,6 +230,7 @@ fun SolisNavHost(
                         onPostClick = { id -> navController.navigate("post/$id") },
                         onProfileClick = { id -> navController.navigate("profile/$id") },
                         onReplyClick = { id -> navController.navigate("reply/$id") },
+                        onQuoteClick = { id -> navController.navigate("quote/$id") },
                     )
                 }
                 composable(Routes.MY_PROFILE) {
@@ -219,6 +241,7 @@ fun SolisNavHost(
                         onBack = {},
                         onPostClick = { id -> navController.navigate("post/$id") },
                         onReplyClick = { id -> navController.navigate("reply/$id") },
+                        onQuoteClick = { id -> navController.navigate("quote/$id") },
                         onProfileClick = { id -> navController.navigate("profile/$id") },
                     )
                 }
@@ -240,6 +263,16 @@ fun SolisNavHost(
                     )
                 }
                 composable(
+                    route = Routes.QUOTE,
+                    arguments = listOf(navArgument("postId") { type = NavType.StringType }),
+                ) { entry ->
+                    ComposePostScreen(
+                        viewModel = viewModel,
+                        quoteOfPostId = entry.arguments?.getString("postId"),
+                        onBack = { navController.popBackStack() },
+                    )
+                }
+                composable(
                     route = Routes.POST_DETAIL,
                     arguments = listOf(navArgument("postId") { type = NavType.StringType }),
                 ) { entry ->
@@ -249,6 +282,7 @@ fun SolisNavHost(
                         onBack = { navController.popBackStack() },
                         onPostClick = { id -> navController.navigate("post/$id") },
                         onReplyClick = { id -> navController.navigate("reply/$id") },
+                        onQuoteClick = { id -> navController.navigate("quote/$id") },
                         onProfileClick = { id -> navController.navigate("profile/$id") },
                     )
                 }
@@ -263,6 +297,7 @@ fun SolisNavHost(
                         onBack = { navController.popBackStack() },
                         onPostClick = { id -> navController.navigate("post/$id") },
                         onReplyClick = { id -> navController.navigate("reply/$id") },
+                        onQuoteClick = { id -> navController.navigate("quote/$id") },
                         onProfileClick = { id -> navController.navigate("profile/$id") },
                     )
                 }
@@ -326,20 +361,34 @@ private fun RowScope.SolisBottomNavItems(
     unreadCount: Int,
     onNavigate: (String) -> Unit,
 ) {
+    val homeSelected = currentRoute == Routes.HOME
+    val exploreSelected = currentRoute == Routes.EXPLORE
+    val notifSelected = currentRoute == Routes.NOTIFICATIONS
+    val profileSelected = currentRoute == Routes.MY_PROFILE
     NavigationBarItem(
-        selected = currentRoute == Routes.HOME,
+        selected = homeSelected,
         onClick = { onNavigate(Routes.HOME) },
-        icon = { Icon(Icons.Filled.Home, contentDescription = "ホーム") },
+        icon = {
+            Icon(
+                imageVector = if (homeSelected) Icons.Filled.Home else Icons.Outlined.Home,
+                contentDescription = "ホーム",
+            )
+        },
         label = { Text("ホーム") },
     )
     NavigationBarItem(
-        selected = currentRoute == Routes.EXPLORE,
+        selected = exploreSelected,
         onClick = { onNavigate(Routes.EXPLORE) },
-        icon = { Icon(Icons.Filled.Search, contentDescription = "検索") },
+        icon = {
+            Icon(
+                imageVector = if (exploreSelected) Icons.Filled.Search else Icons.Outlined.Search,
+                contentDescription = "検索",
+            )
+        },
         label = { Text("検索") },
     )
     NavigationBarItem(
-        selected = currentRoute == Routes.NOTIFICATIONS,
+        selected = notifSelected,
         onClick = { onNavigate(Routes.NOTIFICATIONS) },
         icon = {
             BadgedBox(
@@ -347,15 +396,23 @@ private fun RowScope.SolisBottomNavItems(
                     if (unreadCount > 0) Badge { Text(unreadCount.coerceAtMost(99).toString()) }
                 },
             ) {
-                Icon(Icons.Filled.Notifications, contentDescription = "通知")
+                Icon(
+                    imageVector = if (notifSelected) Icons.Filled.Notifications else Icons.Outlined.Notifications,
+                    contentDescription = "通知",
+                )
             }
         },
         label = { Text("通知") },
     )
     NavigationBarItem(
-        selected = currentRoute == Routes.MY_PROFILE,
+        selected = profileSelected,
         onClick = { onNavigate(Routes.MY_PROFILE) },
-        icon = { Icon(Icons.Filled.Person, contentDescription = "プロフィール") },
+        icon = {
+            Icon(
+                imageVector = if (profileSelected) Icons.Filled.Person else Icons.Outlined.Person,
+                contentDescription = "プロフィール",
+            )
+        },
         label = { Text("自分") },
     )
 }

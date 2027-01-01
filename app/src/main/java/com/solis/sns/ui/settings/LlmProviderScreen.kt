@@ -31,7 +31,6 @@ import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
-import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -46,6 +45,8 @@ import com.solis.sns.data.llm.ProviderPresets
 import com.solis.sns.data.llm.ProviderType
 import com.solis.sns.data.local.entity.LlmProviderEntity
 import com.solis.sns.ui.SolisViewModel
+import com.solis.sns.ui.components.SolisTopAppBar
+import com.solis.sns.ui.theme.LocalSolisUiTokens
 
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
@@ -73,10 +74,12 @@ fun LlmProviderScreen(
     var editingBudgetProvider by remember { mutableStateOf<LlmProviderEntity?>(null) }
     var addingModelProvider by remember { mutableStateOf<LlmProviderEntity?>(null) }
 
+    val uiTokens = LocalSolisUiTokens.current
+
     Scaffold(
         topBar = {
-            TopAppBar(
-                title = { Text("AI プロバイダー・予算") },
+            SolisTopAppBar(
+                title = { Text("AI プロバイダー・予算", fontWeight = uiTokens.topBarTitleWeight) },
                 navigationIcon = {
                     IconButton(onClick = onBack) {
                         Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "戻る")

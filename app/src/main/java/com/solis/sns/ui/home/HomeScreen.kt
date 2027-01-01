@@ -3,12 +3,15 @@ package com.solis.sns.ui.home
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.items
@@ -38,7 +41,6 @@ import androidx.compose.material3.SnackbarResult
 import androidx.compose.material3.Tab
 import androidx.compose.material3.TabRow
 import androidx.compose.material3.Text
-import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
@@ -53,6 +55,7 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import com.solis.sns.domain.algorithm.FeedPromptTuning
@@ -63,6 +66,8 @@ import com.solis.sns.ui.SolisTabIndicator
 import com.solis.sns.ui.solisAnimateItem
 import com.solis.sns.ui.SolisViewModel
 import com.solis.sns.ui.components.PostCard
+import com.solis.sns.ui.components.SolisBrandMark
+import com.solis.sns.ui.components.SolisTopAppBar
 import com.solis.sns.ui.settings.AppUpdateUiState
 import com.solis.sns.ui.theme.LocalSolisUiTokens
 import kotlinx.coroutines.Dispatchers
@@ -80,6 +85,7 @@ fun HomeScreen(
     onComposeClick: () -> Unit,
     onPostClick: (String) -> Unit,
     onReplyClick: (String) -> Unit,
+    onQuoteClick: (String) -> Unit = {},
     onProfileClick: (String) -> Unit,
     onSettingsClick: () -> Unit,
 ) {
@@ -195,20 +201,29 @@ fun HomeScreen(
         viewModel.homeFeedCache = feedCache
     }
 
+    val topBarScrollBehavior = TopAppBarDefaults.enterAlwaysScrollBehavior()
+
     Scaffold(
+        modifier = Modifier.nestedScroll(topBarScrollBehavior.nestedScrollConnection),
         snackbarHost = { SnackbarHost(snackbarHostState) },
         topBar = {
             Column {
-                TopAppBar(
-                    title = { Text("Solis", fontWeight = uiTokens.topBarTitleWeight) },
-                    colors = if (uiTokens.refresh) {
-                        TopAppBarDefaults.topAppBarColors(
-                            containerColor = MaterialTheme.colorScheme.background,
-                            scrolledContainerColor = MaterialTheme.colorScheme.background,
-                        )
-                    } else {
-                        TopAppBarDefaults.topAppBarColors()
+                SolisTopAppBar(
+                    title = {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            SolisBrandMark(
+                                size = 20.dp,
+                                color = if (uiTokens.refresh) {
+                                    MaterialTheme.colorScheme.primary
+                                } else {
+                                    MaterialTheme.colorScheme.onBackground
+                                },
+                            )
+                            Spacer(Modifier.width(8.dp))
+                            Text("Solis", fontWeight = uiTokens.topBarTitleWeight)
+                        }
                     },
+                    scrollBehavior = topBarScrollBehavior,
                     actions = {
                         IconButton(
                             onClick = { viewModel.runSimulationCycleNow() },
@@ -293,6 +308,11 @@ fun HomeScreen(
                 contentAlignment = Alignment.Center,
             ) {
                 Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    SolisBrandMark(
+                        size = 42.dp,
+                        color = MaterialTheme.colorScheme.primary.copy(alpha = 0.85f),
+                    )
+                    Spacer(Modifier.height(4.dp))
                     Text(
                         text = if (selectedTab == 1) "フォロー中の投稿がありません" else "まだ投稿がありません",
                         style = MaterialTheme.typography.titleMedium,
@@ -303,10 +323,18 @@ fun HomeScreen(
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         textAlign = TextAlign.Center,
                     )
-                    Button(onClick = { viewModel.runSimulationCycleNow() }, enabled = !isRunningCycle) {
+                    Spacer(Modifier.height(4.dp))
+                    Button(
+                        onClick = { viewModel.runSimulationCycleNow() },
+                        enabled = !isRunningCycle,
+                        modifier = Modifier.fillMaxWidth(0.75f),
+                    ) {
                         Text(if (isRunningCycle) "AIサイクル実行中..." else "今すぐAIサイクル実行")
                     }
-                    OutlinedButton(onClick = onComposeClick) {
+                    OutlinedButton(
+                        onClick = onComposeClick,
+                        modifier = Modifier.fillMaxWidth(0.75f),
+                    ) {
                         Text("最初の投稿を書く")
                     }
                 }
@@ -314,6 +342,10 @@ fun HomeScreen(
         } else {
             LazyColumn(
                 state = listStates[selectedTab],
+                contentPadding = PaddingValues(
+                    top = if (uiTokens.refresh) 6.dp else 0.dp,
+                    bottom = 88.dp,
+                ),
                 modifier = Modifier
                     .fillMaxSize()
                     .padding(padding),
@@ -353,6 +385,10 @@ fun HomeScreen(
                         onLikeClick = { viewModel.toggleLike(originalPost) },
                         onReplyClick = { onReplyClick(originalPost.id) },
                         onRepostClick = { viewModel.repostAsHuman(originalPost) },
+                        quotedPost = originalPost.quoteOfPostId?.let { postsById[it] },
+                        quotedAuthor = originalPost.quoteOfPostId?.let { postsById[it] }?.let { accountsById[it.authorId] },
+                        onQuoteClick = { onQuoteClick(originalPost.id) },
+                        onQuotedPostClick = { originalPost.quoteOfPostId?.let(onPostClick) },
                         onBookmarkClick = { viewModel.toggleBookmark(originalPost) },
                         onNotInterestedClick = if (selectedTab == 0 && displayAuthor.id != owner?.id) {
                             {
@@ -376,7 +412,6 @@ fun HomeScreen(
                         modifier = solisAnimateItem(),
                     )
                 }
-                item { Spacer(Modifier.height(80.dp)) }
             }
         }
     if (showFeedPromptDialog) {

@@ -28,7 +28,6 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
-import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -43,6 +42,8 @@ import com.solis.sns.domain.algorithm.PersonalizationProfile
 import com.solis.sns.domain.algorithm.RankingWeights
 import com.solis.sns.domain.safety.SafetyBlockHistory
 import com.solis.sns.ui.SolisViewModel
+import com.solis.sns.ui.components.SolisTopAppBar
+import com.solis.sns.ui.theme.LocalSolisUiTokens
 import kotlinx.serialization.json.Json
 
 private val insightJson = Json { ignoreUnknownKeys = true }
@@ -91,10 +92,12 @@ fun AlgorithmInsightScreen(
         SafetyBlockHistory.summarize(safetyFlags, usageLogs)
     }
 
+    val uiTokens = LocalSolisUiTokens.current
+
     Scaffold(
         topBar = {
-            TopAppBar(
-                title = { Text("アルゴリズム解析・統計") },
+            SolisTopAppBar(
+                title = { Text("アルゴリズム解析・統計", fontWeight = uiTokens.topBarTitleWeight) },
                 navigationIcon = {
                     IconButton(onClick = onBack) {
                         Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "戻る")

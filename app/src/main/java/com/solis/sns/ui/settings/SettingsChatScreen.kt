@@ -9,6 +9,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
@@ -25,16 +26,18 @@ import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FilledIconButton
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
-import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
@@ -44,6 +47,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.solis.sns.data.local.entity.ModelCapability
@@ -58,7 +62,10 @@ import com.solis.sns.domain.settings.SettingsRegistry
 import com.solis.sns.domain.settings.SettingsSnapshot
 import com.solis.sns.domain.settings.ValidatedChange
 import com.solis.sns.ui.SolisViewModel
+import com.solis.sns.ui.components.SolisTopAppBar
 import com.solis.sns.ui.solisAnimateItem
+import com.solis.sns.ui.theme.LocalSolisSemanticColors
+import com.solis.sns.ui.theme.LocalSolisUiTokens
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -121,10 +128,13 @@ fun SettingsChatScreen(
         }
     }
 
+    val uiTokens = LocalSolisUiTokens.current
+    val semantic = LocalSolisSemanticColors.current
+
     Scaffold(
         topBar = {
-            TopAppBar(
-                title = { Text("設定アシスタント") },
+            SolisTopAppBar(
+                title = { Text("設定アシスタント", fontWeight = uiTokens.topBarTitleWeight) },
                 navigationIcon = {
                     IconButton(onClick = onBack) {
                         Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "戻る")
@@ -144,6 +154,7 @@ fun SettingsChatScreen(
             modifier = Modifier
                 .fillMaxSize()
                 .padding(padding)
+                .navigationBarsPadding()
                 .imePadding(),
         ) {
             // Model selector (persisted in SolisSettings.settingsChatModelConfigId)
@@ -246,38 +257,52 @@ fun SettingsChatScreen(
                 }
             }
 
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 12.dp, vertical = 8.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            Surface(
+                color = MaterialTheme.colorScheme.surface,
+                tonalElevation = 0.dp,
             ) {
-                OutlinedTextField(
-                    value = input,
-                    onValueChange = { input = it },
-                    modifier = Modifier.weight(1f),
-                    placeholder = { Text("設定について質問・相談する") },
-                    maxLines = 4,
-                )
-                IconButton(
-                    onClick = {
-                        val text = input
-                        input = ""
-                        viewModel.sendSettingsChatMessage(text)
-                    },
-                    enabled = !isSending && input.isNotBlank(),
-                ) {
-                    Icon(Icons.AutoMirrored.Filled.Send, contentDescription = "送信")
+                Column(modifier = Modifier.fillMaxWidth()) {
+                    HorizontalDivider(color = semantic.cardBorder)
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 12.dp, vertical = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        OutlinedTextField(
+                            value = input,
+                            onValueChange = { input = it },
+                            modifier = Modifier.weight(1f),
+                            placeholder = { Text("設定について質問・相談する") },
+                            maxLines = 4,
+                            shape = RoundedCornerShape(24.dp),
+                            colors = OutlinedTextFieldDefaults.colors(
+                                focusedContainerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f),
+                                unfocusedContainerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
+                                unfocusedBorderColor = Color.Transparent,
+                            ),
+                        )
+                        FilledIconButton(
+                            onClick = {
+                                val text = input
+                                input = ""
+                                viewModel.sendSettingsChatMessage(text)
+                            },
+                            enabled = !isSending && input.isNotBlank(),
+                        ) {
+                            Icon(Icons.AutoMirrored.Filled.Send, contentDescription = "送信")
+                        }
+                    }
+                    if (isSending) {
+                        Text(
+                            text = "応答を生成中...",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.padding(start = 16.dp, bottom = 8.dp),
+                        )
+                    }
                 }
-            }
-            if (isSending) {
-                Text(
-                    text = "応答を生成中...",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.padding(start = 16.dp, bottom = 8.dp),
-                )
             }
         }
     }
@@ -341,7 +366,12 @@ private fun SettingsChatMessageRow(
             horizontalAlignment = if (isUser) Alignment.End else Alignment.Start,
         ) {
             Surface(
-                shape = RoundedCornerShape(14.dp),
+                shape = RoundedCornerShape(
+                    topStart = 18.dp,
+                    topEnd = 18.dp,
+                    bottomStart = if (isUser) 18.dp else 4.dp,
+                    bottomEnd = if (isUser) 4.dp else 18.dp,
+                ),
                 color = if (isUser) {
                     MaterialTheme.colorScheme.primaryContainer
                 } else {

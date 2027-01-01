@@ -36,6 +36,7 @@ class NotificationPresentationTest {
         assertEquals("メンション", NotificationPresentation.label("MENTION", "はるのぶ"))
         assertEquals("はるのぶ さんがいいね", NotificationPresentation.label("LIKE", "はるのぶ"))
         assertEquals("はるのぶ さんがリポスト", NotificationPresentation.label("REPOST", "はるのぶ"))
+        assertEquals("はるのぶ さんが引用", NotificationPresentation.label("QUOTE", "はるのぶ"))
         assertEquals("フォロー", NotificationPresentation.label("FOLLOW", "はるのぶ"))
         assertEquals("安全フラグ", NotificationPresentation.label("SAFETY_FLAG", "はるのぶ"))
         assertEquals("異議申し立て結果", NotificationPresentation.label("SAFETY_APPEAL_RESULT", "はるのぶ"))

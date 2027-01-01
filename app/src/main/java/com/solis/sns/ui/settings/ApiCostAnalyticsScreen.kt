@@ -23,7 +23,6 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
-import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -40,6 +39,8 @@ import androidx.compose.ui.unit.dp
 import com.solis.sns.domain.analytics.ApiUsageAnalytics
 import com.solis.sns.domain.analytics.ApiUsageBucket
 import com.solis.sns.ui.SolisViewModel
+import com.solis.sns.ui.components.SolisTopAppBar
+import com.solis.sns.ui.theme.LocalSolisUiTokens
 import java.text.NumberFormat
 import java.util.Locale
 
@@ -70,10 +71,12 @@ fun ApiCostAnalyticsScreen(
         )
     }
 
+    val uiTokens = LocalSolisUiTokens.current
+
     Scaffold(
         topBar = {
-            TopAppBar(
-                title = { Text("API費用アナリティクス") },
+            SolisTopAppBar(
+                title = { Text("API費用アナリティクス", fontWeight = uiTokens.topBarTitleWeight) },
                 navigationIcon = {
                     IconButton(onClick = onBack) {
                         Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "戻る")

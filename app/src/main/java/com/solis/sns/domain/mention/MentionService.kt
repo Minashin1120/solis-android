@@ -53,6 +53,7 @@ class MentionService(
             )
         }
         queueRepliedToResident(post, author, mentioned, now)
+        recordQuoteNotification(post, author, mentioned, now, osNotificationsEnabled)
 
         for (target in mentioned) {
             if (target.id == author.id) continue
@@ -77,6 +78,57 @@ class MentionService(
             }
         }
         return mentioned
+    }
+
+    /**
+     * A quote notifies the quoted author (human owner / external agent) or
+     * queues an autonomous AI resident for a priority reaction
+     * (kind `QUOTE`), unless they were already explicitly mentioned.
+     * Self-quotes never notify.
+     */
+    private suspend fun recordQuoteNotification(
+        post: PostEntity,
+        author: AccountEntity,
+        mentioned: List<AccountEntity>,
+        now: Long,
+        osNotificationsEnabled: Boolean,
+    ) {
+        val quotedId = post.quoteOfPostId ?: return
+        val quoted = postDao.getById(quotedId) ?: return
+        if (quoted.isHiddenBySafety || quoted.authorId == author.id) return
+        if (mentioned.any { it.id == quoted.authorId }) return
+        val quotedAuthor = accountDao.getById(quoted.authorId) ?: return
+        if (quotedAuthor.isHumanOwner || quotedAuthor.isExternalAgent) {
+            engagementDao.upsertNotification(
+                NotificationEntity(
+                    id = "notif_${UUID.randomUUID()}",
+                    type = "QUOTE",
+                    actorAccountId = author.id,
+                    recipientAccountId = quotedAuthor.id,
+                    targetPostId = post.id,
+                    isRead = false,
+                    createdAt = now,
+                ),
+            )
+            if (quotedAuthor.isHumanOwner) {
+                notificationHelper?.notifySnsEvent(
+                    title = "Solis",
+                    body = "${author.displayName}があなたの投稿を引用しました: ${post.content.take(60)}",
+                    enabled = osNotificationsEnabled,
+                )
+            }
+        } else if (!quotedAuthor.isBlocked && !quotedAuthor.isMuted) {
+            mentionDao.insertAllIgnore(
+                listOf(
+                    MentionEntity(
+                        postId = post.id,
+                        mentionedAccountId = quotedAuthor.id,
+                        kind = "QUOTE",
+                        createdAt = now,
+                    ),
+                ),
+            )
+        }
     }
 
     /**

@@ -8,20 +8,23 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.filled.Chat
+import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -32,14 +35,16 @@ import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.ListItem
+import androidx.compose.material3.ListItemDefaults
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
-import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -48,6 +53,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
@@ -62,6 +68,9 @@ import com.solis.sns.domain.settings.SettingType
 import com.solis.sns.domain.settings.SettingValue
 import com.solis.sns.domain.settings.SettingsRegistry
 import com.solis.sns.ui.SolisViewModel
+import com.solis.sns.ui.components.SolisSectionCard
+import com.solis.sns.ui.components.SolisTopAppBar
+import com.solis.sns.ui.theme.LocalSolisUiTokens
 
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
@@ -145,10 +154,12 @@ fun SettingsScreen(
         }
     }
 
+    val uiTokens = LocalSolisUiTokens.current
+
     Scaffold(
         topBar = {
-            TopAppBar(
-                title = { Text("設定") },
+            SolisTopAppBar(
+                title = { Text("設定", fontWeight = uiTokens.topBarTitleWeight) },
                 navigationIcon = {
                     IconButton(onClick = onBack) {
                         Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "戻る")
@@ -167,21 +178,67 @@ fun SettingsScreen(
                 .fillMaxSize()
                 .padding(padding)
                 .verticalScroll(rememberScrollState()),
+            verticalArrangement = Arrangement.spacedBy(if (uiTokens.refresh) 12.dp else 4.dp),
         ) {
-            Column(modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp)) {
+            Column(
+                modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
                 OutlinedTextField(
                     value = searchQuery,
                     onValueChange = { searchQuery = it },
                     modifier = Modifier.fillMaxWidth(),
                     singleLine = true,
+                    shape = RoundedCornerShape(28.dp),
+                    colors = OutlinedTextFieldDefaults.colors(
+                        focusedContainerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.7f),
+                        unfocusedContainerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f),
+                        unfocusedBorderColor = Color.Transparent,
+                    ),
                     leadingIcon = { Icon(Icons.Filled.Search, contentDescription = null) },
+                    trailingIcon = {
+                        if (searchQuery.isNotEmpty()) {
+                            IconButton(onClick = { searchQuery = "" }) {
+                                Icon(Icons.Filled.Close, contentDescription = "クリア")
+                            }
+                        }
+                    },
                     placeholder = { Text("設定を検索（名前・説明）") },
                 )
-                Spacer(Modifier.height(4.dp))
-                TextButton(onClick = onOpenSettingsChat) {
-                    Icon(Icons.Filled.Chat, contentDescription = null)
-                    Spacer(Modifier.width(6.dp))
-                    Text("設定アシスタントに相談する")
+                Surface(
+                    shape = RoundedCornerShape(uiTokens.sectionCardCornerRadius),
+                    color = MaterialTheme.colorScheme.primaryContainer,
+                    contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clickable { onOpenSettingsChat() },
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Filled.Chat,
+                            contentDescription = null,
+                            modifier = Modifier.size(22.dp),
+                        )
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "設定アシスタントに相談する",
+                                style = MaterialTheme.typography.titleSmall,
+                            )
+                            Text(
+                                text = "言葉で質問・設定提案・API費用の確認ができます",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.8f),
+                            )
+                        }
+                        Icon(
+                            imageVector = Icons.AutoMirrored.Filled.KeyboardArrowRight,
+                            contentDescription = null,
+                        )
+                    }
                 }
             }
 
@@ -202,21 +259,10 @@ fun SettingsScreen(
                 val showUpdateHere = category == SettingCategory.UPDATE && showUpdateSection
                 if (descriptors.isEmpty() && navItems.isEmpty() && !showDataHere && !showUpdateHere) return@forEach
 
-                HorizontalDivider()
-                Column(
-                    modifier = Modifier.padding(vertical = 8.dp),
-                    verticalArrangement = Arrangement.spacedBy(2.dp),
-                ) {
-                    Text(
-                        text = category.labelJa,
-                        style = MaterialTheme.typography.titleSmall,
-                        color = MaterialTheme.colorScheme.primary,
-                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp),
-                    )
-
+                val sectionContent: @Composable () -> Unit = {
                     if (category == SettingCategory.SIMULATION) {
                         Column(
-                            modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp),
+                            modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp),
                         ) {
                             Button(
                                 onClick = { viewModel.runSimulationCycleNow() },
@@ -238,7 +284,13 @@ fun SettingsScreen(
                         AppUpdateSection(viewModel = viewModel)
                     }
 
-                    descriptors.forEach { descriptor ->
+                    descriptors.forEachIndexed { idx, descriptor ->
+                        if (idx > 0 && uiTokens.refresh) {
+                            HorizontalDivider(
+                                color = MaterialTheme.colorScheme.outlineVariant,
+                                modifier = Modifier.padding(horizontal = 16.dp),
+                            )
+                        }
                         SettingControlRow(
                             descriptor = descriptor,
                             settings = settings,
@@ -252,10 +304,17 @@ fun SettingsScreen(
                         )
                     }
 
-                    navItems.forEach { item ->
+                    navItems.forEachIndexed { idx, item ->
+                        if ((idx > 0 || descriptors.isNotEmpty()) && uiTokens.refresh) {
+                            HorizontalDivider(
+                                color = MaterialTheme.colorScheme.outlineVariant,
+                                modifier = Modifier.padding(horizontal = 16.dp),
+                            )
+                        }
                         SettingsNavRow(
                             title = item.nameJa,
                             subtitle = item.descriptionJa,
+                            showBottomDivider = !uiTokens.refresh,
                             onClick = navCallback(item.key),
                         )
                     }
@@ -267,6 +326,39 @@ fun SettingsScreen(
                             onResetSocial = { showResetSocialConfirm = true },
                             onFactoryReset = { showFactoryResetConfirm = true },
                         )
+                    }
+                }
+
+                if (uiTokens.refresh) {
+                    Column(
+                        modifier = Modifier.padding(horizontal = uiTokens.timelineHorizontalMargin),
+                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        Text(
+                            text = category.labelJa,
+                            style = MaterialTheme.typography.labelLarge,
+                            color = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.padding(horizontal = 6.dp),
+                        )
+                        SolisSectionCard(
+                            contentPadding = PaddingValues(vertical = 6.dp),
+                        ) {
+                            sectionContent()
+                        }
+                    }
+                } else {
+                    HorizontalDivider()
+                    Column(
+                        modifier = Modifier.padding(vertical = 8.dp),
+                        verticalArrangement = Arrangement.spacedBy(2.dp),
+                    ) {
+                        Text(
+                            text = category.labelJa,
+                            style = MaterialTheme.typography.titleSmall,
+                            color = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp),
+                        )
+                        sectionContent()
                     }
                 }
             }
@@ -489,18 +581,27 @@ private fun SettingControlRow(
             verticalAlignment = Alignment.Top,
         ) {
             Column(modifier = Modifier.weight(1f)) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
                     Text(
                         text = descriptor.nameJa,
                         style = MaterialTheme.typography.bodyMedium,
                         fontWeight = FontWeight.Medium,
                     )
                     if (descriptor.danger != SettingDanger.NORMAL) {
-                        Text(
-                            text = if (descriptor.danger == SettingDanger.DANGEROUS) " 危険" else " 要確認",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.error,
-                        )
+                        Surface(
+                            shape = RoundedCornerShape(50),
+                            color = MaterialTheme.colorScheme.error.copy(alpha = 0.12f),
+                            contentColor = MaterialTheme.colorScheme.error,
+                        ) {
+                            Text(
+                                text = if (descriptor.danger == SettingDanger.DANGEROUS) "危険" else "要確認",
+                                style = MaterialTheme.typography.labelSmall,
+                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
+                            )
+                        }
                     }
                 }
                 Text(
@@ -718,13 +819,17 @@ private fun DataSection(
 private fun SettingsNavRow(
     title: String,
     subtitle: String,
+    showBottomDivider: Boolean = true,
     onClick: () -> Unit,
 ) {
     ListItem(
+        colors = ListItemDefaults.colors(containerColor = Color.Transparent),
         headlineContent = { Text(title, style = MaterialTheme.typography.titleSmall) },
         supportingContent = { Text(subtitle, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant) },
         trailingContent = { Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, contentDescription = null) },
         modifier = Modifier.clickable { onClick() },
     )
-    HorizontalDivider(color = MaterialTheme.colorScheme.outline, thickness = 0.5.dp)
+    if (showBottomDivider) {
+        HorizontalDivider(color = MaterialTheme.colorScheme.outline, thickness = 0.5.dp)
+    }
 }

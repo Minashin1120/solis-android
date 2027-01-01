@@ -24,7 +24,7 @@ object GenerationContext {
      * manufactures a reason to look at it.
      */
     const val ENGAGEMENT_VISIBILITY_NOTE =
-        "投稿に付く反応（いいね・リポストした人など）は、あなたにも見えています。"
+        "投稿に付く反応（いいね・リポスト・引用した人など）は、あなたにも見えています。"
 
     /**
      * How much of the timeline a resident model sees per generation.
@@ -96,6 +96,7 @@ object GenerationContext {
         if (post.repostCount > 0 || reposterLabels.isNotEmpty()) {
             parts += "リポスト${named(maxOf(post.repostCount, reposterLabels.size), reposterLabels)}"
         }
+        if (post.quoteCount > 0) parts += "引用${post.quoteCount}"
         if (bookmarkerLabels.isNotEmpty()) {
             parts += "ブックマーク${named(bookmarkerLabels.size, bookmarkerLabels)}"
         }
@@ -122,6 +123,7 @@ object GenerationContext {
         contentLimit: Int,
         originalAuthorLabel: (PostEntity) -> String?,
         engagementLabel: (PostEntity) -> String? = { null },
+        quotedLabel: (PostEntity) -> String? = { null },
         nowMs: Long? = null,
     ): String = buildString {
         fun age(post: PostEntity): String =
@@ -132,7 +134,13 @@ object GenerationContext {
             appendLine("あなたの直近の投稿（あなた自身が書いたもの。内容が重複しないようにしてください）:")
             own.forEach { post ->
                 val reactions = engagementLabel(post)?.let { "（反応: $it）" } ?: ""
-                appendLine("- ${post.content.take(contentLimit)}${age(post)}$reactions")
+                val quoteNote = if (post.quoteOfPostId != null) {
+                    quotedLabel(post)?.let { "（${it}さんの投稿を引用したコメント）" }
+                        ?: "（他人の投稿を引用したコメント）"
+                } else {
+                    ""
+                }
+                appendLine("- $quoteNote${post.content.take(contentLimit)}${age(post)}$reactions")
             }
         }
         val reposts = ownReposts(recentByAccount, repostLimit)
@@ -160,15 +168,24 @@ object GenerationContext {
         contentLimit: Int,
         nowMs: Long? = null,
         engagementLabel: String? = null,
+        quotedAuthorLabel: String? = null,
+        quotedContent: String? = null,
     ): String {
         val label = authorLabel?.takeIf { it.isNotBlank() } ?: "他のユーザー"
         val head = when {
             post.repostOfPostId != null -> "- ${label}さんがリポストした投稿"
+            post.quoteOfPostId != null -> "- ${label}さんの引用投稿"
             post.replyToPostId != null -> "- ${label}さんの返信"
             else -> "- ${label}さん"
         }
         val age = nowMs?.let { "（${TimeContext.relativeAgeLabel(post.createdAt, it)}）" } ?: ""
         val reactions = (engagementLabel ?: engagementSummary(post))?.let { "（$it）" } ?: ""
-        return "$head$age: ${post.content.take(contentLimit)}$reactions"
+        val quotePart = if (post.quoteOfPostId != null && !quotedContent.isNullOrBlank()) {
+            val qa = quotedAuthorLabel?.takeIf { it.isNotBlank() } ?: "他のユーザー"
+            "（引用元: ${qa}さん「${quotedContent.take(120)}」）"
+        } else {
+            ""
+        }
+        return "$head$age$quotePart: ${post.content.take(contentLimit)}$reactions"
     }
 }

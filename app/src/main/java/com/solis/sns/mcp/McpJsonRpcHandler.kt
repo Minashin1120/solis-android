@@ -97,7 +97,7 @@ class McpJsonRpcHandler(
         val idempotencyKey = toolArgs["idempotency_key"]?.jsonPrimitive?.contentOrNull?.take(128)
 
         val isWrite = toolName in WRITE_TOOLS
-        val isPostCreation = toolName in setOf("solis_create_post", "solis_reply_post", "solis_repost_post")
+        val isPostCreation = toolName in setOf("solis_create_post", "solis_reply_post", "solis_repost_post", "solis_quote_post")
 
         val rateDecision = rateLimiter.checkAndRecord(principal, isWrite = isWrite, isPostCreation = isPostCreation)
         if (!rateDecision.allowed) {
@@ -186,6 +186,7 @@ class McpJsonRpcHandler(
             add(toolSchema("solis_create_post", "Publish a new Japanese SNS post (supports up to 4 Base64 images; @handle mentions notify residents, max 5)", mapOf("content" to "string", "images_base64" to "array", "idempotency_key" to "string"), listOf("content")))
             add(toolSchema("solis_reply_post", "Reply to an existing post (supports up to 4 Base64 images)", mapOf("post_id" to "string", "content" to "string", "images_base64" to "array", "idempotency_key" to "string"), listOf("post_id", "content")))
             add(toolSchema("solis_repost_post", "Repost an existing post", mapOf("post_id" to "string", "idempotency_key" to "string"), listOf("post_id")))
+            add(toolSchema("solis_quote_post", "Quote an existing post with your own comment (supports up to 4 Base64 images; @handle mentions notify residents, max 5)", mapOf("post_id" to "string", "content" to "string", "images_base64" to "array", "idempotency_key" to "string"), listOf("post_id", "content")))
             add(toolSchema("solis_delete_my_post", "Delete one of this agent's own posts", mapOf("post_id" to "string", "idempotency_key" to "string"), listOf("post_id")))
             add(toolSchema("solis_react_post", "Like or unlike a post", mapOf("post_id" to "string", "action" to "string", "idempotency_key" to "string"), listOf("post_id")))
             add(toolSchema("solis_follow_account", "Follow or unfollow an account", mapOf("account_id" to "string", "follow" to "boolean", "idempotency_key" to "string"), listOf("account_id")))
@@ -390,6 +391,52 @@ class McpJsonRpcHandler(
                 postDao.upsert(repost)
                 postDao.incrementRepostCount(target.id, 1)
                 toolTextResult(id, buildJsonObject { put("post_id", repost.id); put("status", "reposted") }.toString())
+            }
+
+            "solis_quote_post" -> {
+                val targetId = args["post_id"]?.jsonPrimitive?.contentOrNull
+                    ?: return toolErrorResult(id, "post_id is required")
+                val rawTarget = postDao.getById(targetId)?.takeUnless { it.isHiddenBySafety }
+                    ?: return toolErrorResult(id, "Target post not found: $targetId")
+                // Quoting a repost row quotes the original post.
+                val target = rawTarget.repostOfPostId?.let { postDao.getById(it) } ?: rawTarget
+                if (target.isHiddenBySafety) {
+                    return toolErrorResult(id, "Target post not found: $targetId")
+                }
+                val content = args["content"]?.jsonPrimitive?.contentOrNull.orEmpty().trim()
+                val savedImagePaths = saveBase64Images(args["images_base64"] as? JsonArray)
+                if (content.isBlank()) {
+                    return toolErrorResult(id, "content is required")
+                }
+                val safety = checkMcpSafety(content, savedImagePaths)
+                val quote = PostEntity(
+                    id = "mcp_quote_${UUID.randomUUID()}",
+                    authorId = agent.id,
+                    content = OutputSafetyFilter.normalize(content),
+                    imageUri = savedImagePaths.firstOrNull(),
+                    imageUrisJson = json.encodeToString(savedImagePaths),
+                    quoteOfPostId = target.id,
+                    analysisStatus = if (safety.allowed) {
+                        AnalysisStatus.PENDING
+                    } else {
+                        AnalysisStatus.SKIPPED_SAFETY
+                    },
+                    isHiddenBySafety = !safety.allowed,
+                    createdAt = now,
+                )
+                if (!safety.allowed) {
+                    return recordMcpFlagOrError(id, quote, agent, safety, savedImagePaths)
+                }
+                postDao.upsert(quote)
+                val mentioned = mentionService?.recordMentions(quote, agent, settings.snsOsNotificationsEnabled)
+                    .orEmpty()
+                postDao.incrementQuoteCount(target.id, 1)
+                postAnalysisService?.let { runCatching { it.analyzePost(quote, settings) } }
+                toolTextResult(id, buildJsonObject {
+                    put("post_id", quote.id); put("status", "quoted")
+                    put("quoted_post_id", target.id)
+                    put("mentioned_handles", buildJsonArray { mentioned.forEach { add(JsonPrimitive(it.handle)) } })
+                }.toString())
             }
 
             "solis_delete_my_post" -> {
@@ -735,9 +782,11 @@ class McpJsonRpcHandler(
         put("content", post.content)
         put("reply_to_post_id", post.replyToPostId)
         put("repost_of_post_id", post.repostOfPostId)
+        put("quote_of_post_id", post.quoteOfPostId)
         put("like_count", post.likeCount)
         put("reply_count", post.replyCount)
         put("repost_count", post.repostCount)
+        put("quote_count", post.quoteCount)
         put("created_at", post.createdAt)
     }
 
@@ -817,6 +866,7 @@ class McpJsonRpcHandler(
             "solis_create_post",
             "solis_reply_post",
             "solis_repost_post",
+            "solis_quote_post",
             "solis_delete_my_post",
             "solis_react_post",
             "solis_follow_account",

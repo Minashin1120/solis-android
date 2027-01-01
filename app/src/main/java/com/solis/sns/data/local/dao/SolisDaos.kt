@@ -159,6 +159,12 @@ interface PostDao {
     @Query("UPDATE posts SET repostCount = repostCount + :delta WHERE id = :postId")
     suspend fun incrementRepostCount(postId: String, delta: Int)
 
+    @Query("UPDATE posts SET quoteCount = quoteCount + :delta WHERE id = :postId")
+    suspend fun incrementQuoteCount(postId: String, delta: Int)
+
+    @Query("SELECT COUNT(*) FROM posts WHERE quoteOfPostId = :postId AND authorId = :authorId AND isHiddenBySafety = 0")
+    suspend fun countQuotesByAuthor(postId: String, authorId: String): Int
+
     @Query("SELECT COUNT(*) FROM posts WHERE replyToPostId = :postId AND authorId = :authorId")
     suspend fun countRepliesByAuthorToPost(postId: String, authorId: String): Int
 

@@ -16,6 +16,7 @@ object InteractionEventType {
     const val LIKE = "LIKE"
     const val REPLY = "REPLY"
     const val REPOST = "REPOST"
+    const val QUOTE = "QUOTE"
     const val BOOKMARK = "BOOKMARK"
     const val FOLLOW = "FOLLOW"
     const val DETAIL_OPEN = "DETAIL_OPEN"

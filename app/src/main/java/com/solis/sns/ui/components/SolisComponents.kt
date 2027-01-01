@@ -1,37 +1,53 @@
 package com.solis.sns.ui.components
 
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.gestures.rememberTransformableState
+import androidx.compose.foundation.gestures.transformable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.KeyboardArrowLeft
+import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.filled.Bookmark
+import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Favorite
 import androidx.compose.material.icons.outlined.BookmarkBorder
 import androidx.compose.material.icons.outlined.ChatBubbleOutline
 import androidx.compose.material.icons.outlined.FavoriteBorder
+import androidx.compose.material.icons.outlined.Info
 import androidx.compose.material.icons.outlined.Repeat
 import androidx.compose.material.icons.outlined.ThumbDown
 import androidx.compose.material3.AssistChip
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.Checkbox
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -40,15 +56,28 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TopAppBar
+import androidx.compose.material3.TopAppBarDefaults
+import androidx.compose.material3.TopAppBarScrollBehavior
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.LinkAnnotation
 import androidx.compose.ui.text.SpanStyle
@@ -56,19 +85,10 @@ import androidx.compose.ui.text.TextLinkStyles
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextDecoration
-import androidx.compose.ui.text.withLink
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.text.withLink
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
-import androidx.compose.foundation.gestures.rememberTransformableState
-import androidx.compose.foundation.gestures.transformable
-import androidx.compose.material.icons.filled.Close
-import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableFloatStateOf
-import androidx.compose.runtime.mutableIntStateOf
-import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.setValue
-import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import coil.compose.AsyncImage
@@ -82,6 +102,7 @@ import com.solis.sns.data.local.entity.PostEntity
 import com.solis.sns.data.local.entity.RoleFallbackPolicy
 import com.solis.sns.data.local.entity.RoleSelectionMode
 import com.solis.sns.domain.mention.MentionParser
+import com.solis.sns.ui.theme.LocalSolisSemanticColors
 import com.solis.sns.ui.theme.LocalSolisUiTokens
 import kotlinx.serialization.json.Json
 import java.io.File
@@ -98,6 +119,161 @@ fun formatRelativeTimeJa(epochMs: Long, nowMs: Long = System.currentTimeMillis()
         diffSec < 3600L -> "${diffSec / 60L}分"
         diffSec < 86400L -> "${diffSec / 3600L}時間"
         else -> "${diffSec / 86400L}日"
+    }
+}
+
+/** Minimal ring-and-dot brand emblem matching the launcher icon and SplashOverlay. */
+@Composable
+fun SolisBrandMark(
+    modifier: Modifier = Modifier,
+    size: Dp = 20.dp,
+    color: Color = MaterialTheme.colorScheme.primary,
+) {
+    Canvas(modifier = modifier.size(size)) {
+        val strokeWidth = this.size.minDimension * 0.14f
+        val ringSize = Size(this.size.width - strokeWidth, this.size.height - strokeWidth)
+        val topLeft = Offset(strokeWidth / 2f, strokeWidth / 2f)
+        drawArc(
+            color = color,
+            startAngle = -90f,
+            sweepAngle = 360f,
+            useCenter = false,
+            topLeft = topLeft,
+            size = ringSize,
+            style = Stroke(width = strokeWidth, cap = StrokeCap.Round),
+        )
+        drawCircle(
+            color = color,
+            radius = this.size.minDimension * 0.12f,
+            center = center,
+        )
+    }
+}
+
+/** Theme-consistent TopAppBar that matches background in UI refresh mode. */
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun SolisTopAppBar(
+    title: @Composable () -> Unit,
+    modifier: Modifier = Modifier,
+    navigationIcon: @Composable () -> Unit = {},
+    actions: @Composable RowScope.() -> Unit = {},
+    scrollBehavior: TopAppBarScrollBehavior? = null,
+) {
+    val uiTokens = LocalSolisUiTokens.current
+    val colors = if (uiTokens.topBarMatchesBackground) {
+        TopAppBarDefaults.topAppBarColors(
+            containerColor = MaterialTheme.colorScheme.background,
+            scrolledContainerColor = MaterialTheme.colorScheme.background,
+        )
+    } else {
+        TopAppBarDefaults.topAppBarColors()
+    }
+    TopAppBar(
+        title = title,
+        modifier = modifier,
+        navigationIcon = navigationIcon,
+        actions = actions,
+        colors = colors,
+        scrollBehavior = scrollBehavior,
+    )
+}
+
+/** Reusable section card that adapts corner radius and surface treatment to the active UI mode. */
+@Composable
+fun SolisSectionCard(
+    modifier: Modifier = Modifier,
+    containerColor: Color? = null,
+    contentPadding: PaddingValues = PaddingValues(14.dp),
+    content: @Composable ColumnScope.() -> Unit,
+) {
+    val uiTokens = LocalSolisUiTokens.current
+    val semantic = LocalSolisSemanticColors.current
+    val shape = RoundedCornerShape(uiTokens.sectionCardCornerRadius)
+    val bg = containerColor ?: if (uiTokens.refresh) {
+        MaterialTheme.colorScheme.surface
+    } else {
+        MaterialTheme.colorScheme.surfaceVariant
+    }
+    val border = if (uiTokens.refresh) {
+        BorderStroke(1.dp, semantic.cardBorder)
+    } else {
+        null
+    }
+    Surface(
+        shape = shape,
+        color = bg,
+        border = border,
+        modifier = modifier.fillMaxWidth(),
+    ) {
+        Column(
+            modifier = Modifier.padding(contentPadding),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+            content = content,
+        )
+    }
+}
+
+/** Zero-API-cost geometric header banner derived from an account's avatar color and pattern. */
+@Composable
+fun SolisAvatarBanner(
+    account: AccountEntity,
+    modifier: Modifier = Modifier,
+    height: Dp = 88.dp,
+) {
+    val baseColor = remember(account.avatarColorHex) { parseColorHex(account.avatarColorHex) }
+    val surfaceBg = MaterialTheme.colorScheme.background
+    Box(
+        modifier = modifier
+            .fillMaxWidth()
+            .height(height)
+            .background(
+                Brush.linearGradient(
+                    colors = listOf(
+                        baseColor.copy(alpha = 0.85f),
+                        baseColor.copy(alpha = 0.45f),
+                        surfaceBg.copy(alpha = 0.25f),
+                    ),
+                ),
+            ),
+    ) {
+        Canvas(modifier = Modifier.fillMaxSize()) {
+            val accent = Color.White.copy(alpha = 0.16f)
+            when (account.avatarPattern) {
+                "RING" -> {
+                    drawCircle(accent, radius = size.height * 0.72f, center = Offset(size.width * 0.82f, size.height * 0.5f), style = Stroke(width = 8f))
+                    drawCircle(accent, radius = size.height * 0.36f, center = Offset(size.width * 0.18f, size.height * 0.2f), style = Stroke(width = 5f))
+                }
+                "DIAMOND" -> {
+                    val cx = size.width * 0.8f
+                    val cy = size.height * 0.5f
+                    val r = size.height * 0.55f
+                    val path = Path().apply {
+                        moveTo(cx, cy - r)
+                        lineTo(cx + r, cy)
+                        lineTo(cx, cy + r)
+                        lineTo(cx - r, cy)
+                        close()
+                    }
+                    drawPath(path, color = accent)
+                }
+                "GRID" -> {
+                    for (i in 1..4) {
+                        val x = size.width * (i / 5f)
+                        drawLine(accent, Offset(x, 0f), Offset(x, size.height), 2f)
+                    }
+                    drawLine(accent, Offset(0f, size.height * 0.5f), Offset(size.width, size.height * 0.5f), 2f)
+                }
+                "WAVE" -> {
+                    drawCircle(accent, radius = size.height * 0.9f, center = Offset(size.width * 0.75f, size.height * 1.15f))
+                    drawCircle(accent, radius = size.height * 0.55f, center = Offset(size.width * 0.25f, size.height * 1.05f))
+                }
+                else -> {
+                    drawCircle(accent, radius = size.height * 0.6f, center = Offset(size.width * 0.85f, size.height * 0.2f))
+                    drawCircle(accent, radius = size.height * 0.28f, center = Offset(size.width * 0.72f, size.height * 0.78f))
+                }
+            }
+        }
     }
 }
 
@@ -180,11 +356,21 @@ fun PostCard(
     onLikeClick: () -> Unit,
     onReplyClick: () -> Unit,
     onRepostClick: () -> Unit,
+    quotedPost: PostEntity? = null,
+    quotedAuthor: AccountEntity? = null,
+    onQuoteClick: (() -> Unit)? = null,
+    onQuotedPostClick: (() -> Unit)? = null,
     onBookmarkClick: () -> Unit,
     /** When non-null, shows the not-interested (thumb-down) action. For You feed only. */
     onNotInterestedClick: (() -> Unit)? = null,
     mentionAccounts: List<AccountEntity> = emptyList(),
     onMentionClick: (String) -> Unit = {},
+    /** Optional header row rendered inside the card (e.g., notification type label). */
+    headerBanner: (@Composable () -> Unit)? = null,
+    /** Visual emphasis for the focused post in PostDetailScreen without breaking card corners. */
+    highlighted: Boolean = false,
+    /** When false, suppresses the bottom hairline divider in classic mode (e.g., thread ancestors). */
+    showDivider: Boolean = true,
     modifier: Modifier = Modifier,
 ) {
     val mediaPaths = remember(post.imageUrisJson, post.imageUri) {
@@ -193,6 +379,7 @@ fun PostCard(
     }
 
     val uiTokens = LocalSolisUiTokens.current
+    val semantic = LocalSolisSemanticColors.current
     val cardShape = RoundedCornerShape(uiTokens.postCardCornerRadius)
     val outerModifier = if (uiTokens.refresh) {
         modifier
@@ -204,12 +391,23 @@ fun PostCard(
     } else {
         modifier.fillMaxWidth()
     }
+    val cardBackground = when {
+        uiTokens.refresh && highlighted -> MaterialTheme.colorScheme.surface
+        uiTokens.refresh -> MaterialTheme.colorScheme.surface
+        highlighted -> MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.65f)
+        else -> Color.Transparent
+    }
+    val cardBorderColor = if (highlighted) {
+        MaterialTheme.colorScheme.primary.copy(alpha = 0.45f)
+    } else {
+        semantic.cardBorder
+    }
     val innerModifier = if (uiTokens.refresh) {
         Modifier
             .fillMaxWidth()
             .clip(cardShape)
-            .background(MaterialTheme.colorScheme.surface)
-            .border(1.dp, MaterialTheme.colorScheme.outlineVariant, cardShape)
+            .background(cardBackground)
+            .border(if (highlighted) 1.5.dp else 1.dp, cardBorderColor, cardShape)
             .clickable { onPostClick() }
             .padding(
                 horizontal = uiTokens.postCardHorizontalPadding,
@@ -218,11 +416,17 @@ fun PostCard(
     } else {
         Modifier
             .fillMaxWidth()
+            .background(cardBackground)
             .clickable { onPostClick() }
             .padding(horizontal = 16.dp, vertical = 12.dp)
     }
     Column(modifier = outerModifier) {
     Column(modifier = innerModifier) {
+        if (headerBanner != null) {
+            Box(modifier = Modifier.padding(bottom = 6.dp)) {
+                headerBanner()
+            }
+        }
         if (replyToLabel != null) {
             Row(
                 verticalAlignment = Alignment.CenterVertically,
@@ -271,6 +475,7 @@ fun PostCard(
             Spacer(Modifier.width(12.dp))
             Column(modifier = Modifier.weight(1f)) {
                 Row(
+                    modifier = Modifier.fillMaxWidth(),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(4.dp),
                 ) {
@@ -279,7 +484,9 @@ fun PostCard(
                         style = MaterialTheme.typography.titleSmall,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.clickable { onAuthorClick() },
+                        modifier = Modifier
+                            .weight(1.2f, fill = false)
+                            .clickable { onAuthorClick() },
                     )
                     Text(
                         text = "@${author.handle}",
@@ -287,11 +494,14 @@ fun PostCard(
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f, fill = false),
                     )
                     Text(
                         text = "· ${formatRelativeTimeJa(post.createdAt)}",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        softWrap = false,
                     )
                 }
 
@@ -327,7 +537,16 @@ fun PostCard(
                     PostMediaGrid(mediaPaths = mediaPaths)
                 }
 
-                Spacer(Modifier.height(if (uiTokens.refresh) 10.dp else 8.dp))
+                if (post.quoteOfPostId != null) {
+                    Spacer(Modifier.height(8.dp))
+                    QuotedPostCard(
+                        quotedPost = quotedPost,
+                        quotedAuthor = quotedAuthor,
+                        onClick = onQuotedPostClick,
+                    )
+                }
+
+                Spacer(Modifier.height(if (uiTokens.refresh) 8.dp else 6.dp))
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.SpaceBetween,
@@ -340,45 +559,168 @@ fun PostCard(
                         contentDescription = "返信",
                         onClick = onReplyClick,
                     )
-                    ActionCountButton(
-                        icon = Icons.Outlined.Repeat,
-                        count = post.repostCount,
-                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                        contentDescription = "リポスト",
-                        onClick = onRepostClick,
-                    )
+                    Box {
+                        var repostMenuOpen by remember { mutableStateOf(false) }
+                        ActionCountButton(
+                            icon = Icons.Outlined.Repeat,
+                            count = post.repostCount + post.quoteCount,
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                            contentDescription = "リポスト",
+                            onClick = {
+                                if (onQuoteClick != null) repostMenuOpen = true else onRepostClick()
+                            },
+                        )
+                        DropdownMenu(
+                            expanded = repostMenuOpen,
+                            onDismissRequest = { repostMenuOpen = false },
+                        ) {
+                            DropdownMenuItem(
+                                text = { Text("リポスト") },
+                                onClick = { repostMenuOpen = false; onRepostClick() },
+                            )
+                            DropdownMenuItem(
+                                text = { Text("引用") },
+                                onClick = { repostMenuOpen = false; onQuoteClick?.invoke() },
+                            )
+                        }
+                    }
                     ActionCountButton(
                         icon = if (isLiked) Icons.Filled.Favorite else Icons.Outlined.FavoriteBorder,
                         count = post.likeCount,
-                        tint = if (isLiked) Color(0xFFF91880) else MaterialTheme.colorScheme.onSurfaceVariant,
+                        tint = if (isLiked) semantic.likeActive else MaterialTheme.colorScheme.onSurfaceVariant,
                         contentDescription = "いいね",
                         onClick = onLikeClick,
                     )
-                    IconButton(onClick = onBookmarkClick, modifier = Modifier.size(32.dp)) {
-                        Icon(
-                            imageVector = if (isBookmarked) Icons.Filled.Bookmark else Icons.Outlined.BookmarkBorder,
-                            contentDescription = "ブックマーク",
-                            tint = if (isBookmarked) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier.size(18.dp),
-                        )
-                    }
-                    if (onNotInterestedClick != null) {
-                        IconButton(onClick = onNotInterestedClick, modifier = Modifier.size(32.dp)) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(2.dp),
+                    ) {
+                        IconButton(onClick = onBookmarkClick, modifier = Modifier.size(38.dp)) {
                             Icon(
-                                imageVector = Icons.Outlined.ThumbDown,
-                                contentDescription = "興味なし",
-                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                imageVector = if (isBookmarked) Icons.Filled.Bookmark else Icons.Outlined.BookmarkBorder,
+                                contentDescription = "ブックマーク",
+                                tint = if (isBookmarked) semantic.bookmarkActive else MaterialTheme.colorScheme.onSurfaceVariant,
                                 modifier = Modifier.size(18.dp),
                             )
+                        }
+                        if (onNotInterestedClick != null) {
+                            IconButton(onClick = onNotInterestedClick, modifier = Modifier.size(38.dp)) {
+                                Icon(
+                                    imageVector = Icons.Outlined.ThumbDown,
+                                    contentDescription = "興味なし",
+                                    tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.72f),
+                                    modifier = Modifier.size(17.dp),
+                                )
+                            }
                         }
                     }
                 }
             }
         }
     }
-    if (!uiTokens.refresh) {
+    if (uiTokens.useCardDividers && showDivider) {
         HorizontalDivider(color = MaterialTheme.colorScheme.outline, thickness = 0.5.dp)
     }
+    }
+}
+
+/** Embedded original post shown inside a quote post. Hidden/missing originals show no body. */
+@Composable
+fun QuotedPostCard(
+    quotedPost: PostEntity?,
+    quotedAuthor: AccountEntity?,
+    onClick: (() -> Unit)? = null,
+    modifier: Modifier = Modifier,
+) {
+    val uiTokens = LocalSolisUiTokens.current
+    val semantic = LocalSolisSemanticColors.current
+    val shape = RoundedCornerShape(uiTokens.quotedCardCornerRadius)
+    Column(
+        modifier = modifier
+            .fillMaxWidth()
+            .clip(shape)
+            .background(semantic.subtleSurface)
+            .border(1.dp, semantic.cardBorder, shape)
+            .then(
+                if (onClick != null && quotedPost != null && !quotedPost.isHiddenBySafety) {
+                    Modifier.clickable { onClick() }
+                } else {
+                    Modifier
+                },
+            )
+            .padding(12.dp),
+    ) {
+        if (quotedPost == null || quotedPost.isHiddenBySafety) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                Icon(
+                    imageVector = Icons.Outlined.Info,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.size(16.dp),
+                )
+                Text(
+                    text = "引用元の投稿は表示できません",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+        } else {
+            if (quotedAuthor != null) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    SolisAvatar(account = quotedAuthor, size = 20.dp)
+                    Spacer(Modifier.width(6.dp))
+                    Text(
+                        text = quotedAuthor.displayName,
+                        style = MaterialTheme.typography.labelLarge,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1.2f, fill = false),
+                    )
+                    Spacer(Modifier.width(4.dp))
+                    Text(
+                        text = "@${quotedAuthor.handle}",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f, fill = false),
+                    )
+                    Spacer(Modifier.width(4.dp))
+                    Text(
+                        text = "· ${formatRelativeTimeJa(quotedPost.createdAt)}",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        softWrap = false,
+                    )
+                }
+            }
+            if (quotedPost.content.isNotBlank()) {
+                Spacer(Modifier.height(4.dp))
+                Text(
+                    text = quotedPost.content,
+                    style = MaterialTheme.typography.bodyMedium,
+                    maxLines = 4,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+            val quotedMedia = remember(quotedPost.imageUrisJson, quotedPost.imageUri) {
+                val list = runCatching {
+                    uiJson.decodeFromString<List<String>>(quotedPost.imageUrisJson)
+                }.getOrDefault(emptyList())
+                if (list.isNotEmpty()) list else listOfNotNull(quotedPost.imageUri)
+            }
+            if (quotedMedia.isNotEmpty()) {
+                Spacer(Modifier.height(6.dp))
+                PostMediaGrid(mediaPaths = quotedMedia)
+            }
+        }
     }
 }
 
@@ -425,38 +767,95 @@ fun MentionLinkedText(
 @Composable
 private fun PostMediaGrid(mediaPaths: List<String>) {
     val shown = mediaPaths.take(4)
+    val uiTokens = LocalSolisUiTokens.current
+    val semantic = LocalSolisSemanticColors.current
+    val outerShape = RoundedCornerShape(uiTokens.mediaCornerRadius)
+    val tileShape = RoundedCornerShape((uiTokens.mediaCornerRadius - 2.dp).coerceAtLeast(8.dp))
     var viewerIndex by remember { mutableIntStateOf(-1) }
-    if (shown.size == 1) {
-        AsyncImage(
-            model = File(shown[0]),
-            contentDescription = "添付画像（タップで拡大）",
-            contentScale = ContentScale.Crop,
-            modifier = Modifier
-                .fillMaxWidth()
-                .height(220.dp)
-                .clip(RoundedCornerShape(12.dp))
-                .border(0.5.dp, MaterialTheme.colorScheme.outline, RoundedCornerShape(12.dp))
-                .clickable { viewerIndex = 0 },
-        )
-    } else {
-        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-            shown.chunked(2).forEachIndexed { rowIndex, rowItems ->
-                Row(
-                    horizontalArrangement = Arrangement.spacedBy(4.dp),
-                    modifier = Modifier.fillMaxWidth(),
+    when (shown.size) {
+        1 -> {
+            AsyncImage(
+                model = File(shown[0]),
+                contentDescription = "添付画像（タップで拡大）",
+                contentScale = ContentScale.Crop,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .aspectRatio(1.5f)
+                    .clip(outerShape)
+                    .border(0.5.dp, semantic.cardBorder, outerShape)
+                    .clickable { viewerIndex = 0 },
+            )
+        }
+        3 -> {
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(220.dp)
+                    .clip(outerShape),
+            ) {
+                AsyncImage(
+                    model = File(shown[0]),
+                    contentDescription = "添付画像（タップで拡大）",
+                    contentScale = ContentScale.Crop,
+                    modifier = Modifier
+                        .weight(1f)
+                        .fillMaxHeight()
+                        .clip(tileShape)
+                        .border(0.5.dp, semantic.cardBorder, tileShape)
+                        .clickable { viewerIndex = 0 },
+                )
+                Column(
+                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                    modifier = Modifier
+                        .weight(1f)
+                        .fillMaxHeight(),
                 ) {
-                    rowItems.forEachIndexed { colIndex, path ->
-                        AsyncImage(
-                            model = File(path),
-                            contentDescription = "添付画像（タップで拡大）",
-                            contentScale = ContentScale.Crop,
-                            modifier = Modifier
-                                .weight(1f)
-                                .aspectRatio(1.25f)
-                                .clip(RoundedCornerShape(10.dp))
-                                .border(0.5.dp, MaterialTheme.colorScheme.outline, RoundedCornerShape(10.dp))
-                                .clickable { viewerIndex = rowIndex * 2 + colIndex },
-                        )
+                    AsyncImage(
+                        model = File(shown[1]),
+                        contentDescription = "添付画像（タップで拡大）",
+                        contentScale = ContentScale.Crop,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .weight(1f)
+                            .clip(tileShape)
+                            .border(0.5.dp, semantic.cardBorder, tileShape)
+                            .clickable { viewerIndex = 1 },
+                    )
+                    AsyncImage(
+                        model = File(shown[2]),
+                        contentDescription = "添付画像（タップで拡大）",
+                        contentScale = ContentScale.Crop,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .weight(1f)
+                            .clip(tileShape)
+                            .border(0.5.dp, semantic.cardBorder, tileShape)
+                            .clickable { viewerIndex = 2 },
+                    )
+                }
+            }
+        }
+        else -> {
+            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                shown.chunked(2).forEachIndexed { rowIndex, rowItems ->
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        rowItems.forEachIndexed { colIndex, path ->
+                            AsyncImage(
+                                model = File(path),
+                                contentDescription = "添付画像（タップで拡大）",
+                                contentScale = ContentScale.Crop,
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .aspectRatio(if (shown.size == 2) 1.1f else 1.3f)
+                                    .clip(tileShape)
+                                    .border(0.5.dp, semantic.cardBorder, tileShape)
+                                    .clickable { viewerIndex = rowIndex * 2 + colIndex },
+                            )
+                        }
                     }
                 }
             }
@@ -471,7 +870,7 @@ private fun PostMediaGrid(mediaPaths: List<String>) {
     }
 }
 
-/** Full-screen image viewer: pinch to zoom, drag to pan, tap arrows for siblings. */
+/** Full-screen image viewer: pinch/double-tap zoom, drag to pan, icon controls with contrast scrim. */
 @Composable
 private fun ImageViewerDialog(
     mediaPaths: List<String>,
@@ -485,6 +884,7 @@ private fun ImageViewerDialog(
         scale = (scale * zoomChange).coerceIn(1f, 5f)
         offset = if (scale > 1f) offset + panChange else Offset.Zero
     }
+    val scrimColor = Color.Black.copy(alpha = 0.58f)
     Dialog(
         onDismissRequest = onDismiss,
         properties = DialogProperties(usePlatformDefaultWidth = false),
@@ -493,7 +893,19 @@ private fun ImageViewerDialog(
             modifier = Modifier
                 .fillMaxSize()
                 .background(Color.Black)
-                .clickable { if (scale <= 1f) onDismiss() },
+                .pointerInput(index) {
+                    detectTapGestures(
+                        onTap = { if (scale <= 1f) onDismiss() },
+                        onDoubleTap = {
+                            if (scale > 1f) {
+                                scale = 1f
+                                offset = Offset.Zero
+                            } else {
+                                scale = 2.5f
+                            }
+                        },
+                    )
+                },
             contentAlignment = Alignment.Center,
         ) {
             AsyncImage(
@@ -514,40 +926,61 @@ private fun ImageViewerDialog(
                 onClick = onDismiss,
                 modifier = Modifier
                     .align(Alignment.TopEnd)
-                    .padding(12.dp),
+                    .padding(16.dp)
+                    .size(40.dp)
+                    .clip(CircleShape)
+                    .background(scrimColor),
             ) {
                 Icon(Icons.Filled.Close, contentDescription = "閉じる", tint = Color.White)
             }
             if (mediaPaths.size > 1) {
-                Text(
-                    text = "${index + 1} / ${mediaPaths.size}",
-                    color = Color.White,
-                    style = MaterialTheme.typography.labelLarge,
+                Surface(
+                    shape = RoundedCornerShape(50),
+                    color = scrimColor,
                     modifier = Modifier
                         .align(Alignment.BottomCenter)
-                        .padding(16.dp),
-                )
-                if (index > 0) {
+                        .padding(20.dp),
+                ) {
                     Text(
-                        text = "<",
+                        text = "${index + 1} / ${mediaPaths.size}",
                         color = Color.White,
-                        style = MaterialTheme.typography.headlineLarge,
-                        modifier = Modifier
-                            .align(Alignment.CenterStart)
-                            .clickable { index -= 1 }
-                            .padding(16.dp),
+                        style = MaterialTheme.typography.labelLarge,
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 5.dp),
                     )
                 }
+                if (index > 0) {
+                    IconButton(
+                        onClick = { index -= 1 },
+                        modifier = Modifier
+                            .align(Alignment.CenterStart)
+                            .padding(12.dp)
+                            .size(44.dp)
+                            .clip(CircleShape)
+                            .background(scrimColor),
+                    ) {
+                        Icon(
+                            imageVector = Icons.AutoMirrored.Filled.KeyboardArrowLeft,
+                            contentDescription = "前の画像",
+                            tint = Color.White,
+                        )
+                    }
+                }
                 if (index < mediaPaths.lastIndex) {
-                    Text(
-                        text = ">",
-                        color = Color.White,
-                        style = MaterialTheme.typography.headlineLarge,
+                    IconButton(
+                        onClick = { index += 1 },
                         modifier = Modifier
                             .align(Alignment.CenterEnd)
-                            .clickable { index += 1 }
-                            .padding(16.dp),
-                    )
+                            .padding(12.dp)
+                            .size(44.dp)
+                            .clip(CircleShape)
+                            .background(scrimColor),
+                    ) {
+                        Icon(
+                            imageVector = Icons.AutoMirrored.Filled.KeyboardArrowRight,
+                            contentDescription = "次の画像",
+                            tint = Color.White,
+                        )
+                    }
                 }
             }
         }
@@ -566,9 +999,10 @@ private fun ActionCountButton(
     Row(
         verticalAlignment = Alignment.CenterVertically,
         modifier = Modifier
+            .heightIn(min = 38.dp)
             .clip(RoundedCornerShape(if (uiTokens.refresh) 14.dp else 16.dp))
             .clickable { onClick() }
-            .padding(horizontal = 6.dp, vertical = if (uiTokens.refresh) 6.dp else 4.dp),
+            .padding(horizontal = 8.dp, vertical = 6.dp),
     ) {
         Icon(imageVector = icon, contentDescription = contentDescription, tint = tint, modifier = Modifier.size(18.dp))
         if (count > 0) {
@@ -711,102 +1145,97 @@ fun ModelRoleAssignmentEditor(
                 }
             }
 
-            Card(
-                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant),
-                modifier = Modifier.fillMaxWidth(),
-            ) {
-                Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text(text = title, style = MaterialTheme.typography.titleSmall)
-                    Text(text = desc, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            SolisSectionCard {
+                Text(text = title, style = MaterialTheme.typography.titleSmall)
+                Text(text = desc, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
 
-                    FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                        modesForRole.forEach { mode ->
-                            FilterChip(
-                                selected = current.selectionMode == mode,
-                                onClick = {
-                                    onUpdateAssignment(current.copy(selectionMode = mode, updatedAt = System.currentTimeMillis()))
-                                },
-                                label = { Text(selectionModeLabelJa(mode), style = MaterialTheme.typography.labelSmall) },
-                            )
-                        }
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    modesForRole.forEach { mode ->
+                        FilterChip(
+                            selected = current.selectionMode == mode,
+                            onClick = {
+                                onUpdateAssignment(current.copy(selectionMode = mode, updatedAt = System.currentTimeMillis()))
+                            },
+                            label = { Text(selectionModeLabelJa(mode), style = MaterialTheme.typography.labelSmall) },
+                        )
                     }
+                }
 
-                    if (current.selectionMode != RoleSelectionMode.DISABLED) {
-                        if (roleEligibleModels.isEmpty()) {
-                            Text(
-                                text = "この用途に対応する有効モデルがありません（プロバイダー設定から追加可能）",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            )
-                        } else {
-                            roleEligibleModels.forEach { model ->
-                                val provName = providerById[model.providerId]?.displayName ?: model.providerId
-                                val checked = model.id in selectedIds
-                                Row(
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .clickable {
-                                            val next = if (current.selectionMode == RoleSelectionMode.SINGLE) {
-                                                listOf(model.id)
-                                            } else if (checked) {
-                                                (selectedIds - model.id).toList()
-                                            } else {
-                                                (selectedIds + model.id).toList()
-                                            }
-                                            onUpdateAssignment(
-                                                current.copy(
-                                                    selectedModelConfigIdsJson = uiJson.encodeToString(
-                                                        kotlinx.serialization.builtins.ListSerializer(kotlinx.serialization.serializer<String>()),
-                                                        next,
-                                                    ),
-                                                    updatedAt = System.currentTimeMillis(),
+                if (current.selectionMode != RoleSelectionMode.DISABLED) {
+                    if (roleEligibleModels.isEmpty()) {
+                        Text(
+                            text = "この用途に対応する有効モデルがありません（プロバイダー設定から追加可能）",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    } else {
+                        roleEligibleModels.forEach { model ->
+                            val provName = providerById[model.providerId]?.displayName ?: model.providerId
+                            val checked = model.id in selectedIds
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clickable {
+                                        val next = if (current.selectionMode == RoleSelectionMode.SINGLE) {
+                                            listOf(model.id)
+                                        } else if (checked) {
+                                            (selectedIds - model.id).toList()
+                                        } else {
+                                            (selectedIds + model.id).toList()
+                                        }
+                                        onUpdateAssignment(
+                                            current.copy(
+                                                selectedModelConfigIdsJson = uiJson.encodeToString(
+                                                    kotlinx.serialization.builtins.ListSerializer(kotlinx.serialization.serializer<String>()),
+                                                    next,
                                                 ),
-                                            )
-                                        },
-                                ) {
-                                    Checkbox(
-                                        checked = checked,
-                                        onCheckedChange = null,
+                                                updatedAt = System.currentTimeMillis(),
+                                            ),
+                                        )
+                                    },
+                            ) {
+                                Checkbox(
+                                    checked = checked,
+                                    onCheckedChange = null,
+                                )
+                                Spacer(Modifier.width(4.dp))
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = "${model.displayName} ($provName)",
+                                        style = MaterialTheme.typography.bodyMedium,
                                     )
-                                    Spacer(Modifier.width(4.dp))
-                                    Column(modifier = Modifier.weight(1f)) {
-                                        Text(
-                                            text = "${model.displayName} ($provName)",
-                                            style = MaterialTheme.typography.bodyMedium,
-                                        )
-                                        Text(
-                                            text = model.modelId,
-                                            style = MaterialTheme.typography.labelSmall,
-                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                        )
-                                    }
+                                    Text(
+                                        text = model.modelId,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    )
                                 }
                             }
                         }
+                    }
 
-                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            AssistChip(
-                                onClick = {
-                                    val nextPolicy = if (current.fallbackPolicy == RoleFallbackPolicy.FALLBACK_ANY_ACTIVE) {
-                                        RoleFallbackPolicy.PAUSE_ROLE
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        AssistChip(
+                            onClick = {
+                                val nextPolicy = if (current.fallbackPolicy == RoleFallbackPolicy.FALLBACK_ANY_ACTIVE) {
+                                    RoleFallbackPolicy.PAUSE_ROLE
+                                } else {
+                                    RoleFallbackPolicy.FALLBACK_ANY_ACTIVE
+                                }
+                                onUpdateAssignment(current.copy(fallbackPolicy = nextPolicy, updatedAt = System.currentTimeMillis()))
+                            },
+                            label = {
+                                Text(
+                                    text = if (current.fallbackPolicy == RoleFallbackPolicy.FALLBACK_ANY_ACTIVE) {
+                                        "上限時: 他モデルへ自動フォールバック"
                                     } else {
-                                        RoleFallbackPolicy.FALLBACK_ANY_ACTIVE
-                                    }
-                                    onUpdateAssignment(current.copy(fallbackPolicy = nextPolicy, updatedAt = System.currentTimeMillis()))
-                                },
-                                label = {
-                                    Text(
-                                        text = if (current.fallbackPolicy == RoleFallbackPolicy.FALLBACK_ANY_ACTIVE) {
-                                            "上限時: 他モデルへ自動フォールバック"
-                                        } else {
-                                            "上限時: この用途を一時停止"
-                                        },
-                                        style = MaterialTheme.typography.labelSmall,
-                                    )
-                                },
-                            )
-                        }
+                                        "上限時: この用途を一時停止"
+                                    },
+                                    style = MaterialTheme.typography.labelSmall,
+                                )
+                            },
+                        )
                     }
                 }
             }

@@ -1180,6 +1180,7 @@ class SolisViewModel(
         content: String,
         photoUris: List<Uri>,
         replyToPostId: String? = null,
+        quoteOfPostId: String? = null,
         onDone: () -> Unit = {},
     ) {
         viewModelScope.launch(Dispatchers.IO) {
@@ -1193,6 +1194,12 @@ class SolisViewModel(
             val parent = replyToPostId?.let { db.postDao().getById(it) }
             if (replyToPostId != null && (parent == null || parent.isHiddenBySafety)) {
                 showMessage("返信先の投稿が見つかりません")
+                withContext(Dispatchers.Main) { onDone() }
+                return@launch
+            }
+            val quoted = quoteOfPostId?.let { db.postDao().getById(it) }
+            if (quoteOfPostId != null && (quoted == null || quoted.isHiddenBySafety)) {
+                showMessage("引用元の投稿が見つかりません")
                 withContext(Dispatchers.Main) { onDone() }
                 return@launch
             }
@@ -1214,6 +1221,7 @@ class SolisViewModel(
                 imageUri = savedPaths.firstOrNull(),
                 imageUrisJson = json.encodeToString(savedPaths),
                 replyToPostId = parent?.id,
+                quoteOfPostId = quoted?.id,
                 rootThreadPostId = parent?.let { it.rootThreadPostId ?: it.id },
                 threadDepth = parent?.let { it.threadDepth + 1 } ?: 0,
                 analysisStatus = if (safetyCheck.allowed) {
@@ -1240,6 +1248,15 @@ class SolisViewModel(
             val mentioned = container.mentionService.recordMentions(
                 post, owner, currentSettings.snsOsNotificationsEnabled,
             )
+            if (quoted != null) {
+                db.postDao().incrementQuoteCount(quoted.id, 1)
+                container.interactionTracker.record(
+                    postId = quoted.id,
+                    authorId = quoted.authorId,
+                    eventType = InteractionEventType.QUOTE,
+                    settings = currentSettings,
+                )
+            }
             if (parent != null) {
                 db.postDao().incrementReplyCount(parent.id, 1)
                 container.interactionTracker.record(
@@ -1564,7 +1581,7 @@ class SolisViewModel(
                     append("新規住人 ${report.accountsCreated} / ")
                     append("投稿 ${report.postsCreated} / ")
                     append("返信 ${report.repliesCreated} / ")
-                    append("リポスト ${report.repostsCreated} / ")
+                    append("リポスト ${report.repostsCreated} / 引用 ${report.quotesCreated} / ")
                     append("分析 ${report.pendingAnalyzed}")
                 }
                 showMessage(summary)
