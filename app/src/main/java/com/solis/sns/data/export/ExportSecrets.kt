@@ -30,6 +30,8 @@ data class ExportSecrets(
     val mcpTokens: List<ExportMcpToken> = emptyList(),
     val mcpAgentKeys: List<ExportMcpAgentKey> = emptyList(),
     val deviceInstanceId: String? = null,
+    /** Phone-side relay secret; only ever inside the encrypted container. */
+    val mcpRelaySecret: String = "",
     val settings: ExportSettings? = null,
 )
 

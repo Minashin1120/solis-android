@@ -266,12 +266,25 @@ class SimulationEngine(
                 val targetPost = topCandidate.post
                 val targetAuthor = topCandidate.author
                 val ageMs = now - targetPost.createdAt
+                // Persona judgment: interest match / agreement decides
+                // reaction probabilities, not flat dice.
+                val targetTopicsForJudgment = feedRankingEngine.parseTopics(
+                    analysesByPostId[targetPost.id]?.topicsJson,
+                )
+                val judgment = PersonaReactionPolicy.judge(
+                    resident = ai,
+                    interestTopics = feedRankingEngine.parseTopics(ai.interestTopicsJson),
+                    notes = personaEvolution?.notesOf(ai) ?: emptyList(),
+                    postTopics = targetTopicsForJudgment,
+                    analysis = analysesByPostId[targetPost.id],
+                )
 
                 // Enforce delayed reaction for human posts (no instant reflex replies under 2 minutes unless manual cycle)
                 val delayedEnoughForHuman = !targetAuthor.isHumanOwner || manualTrigger || ageMs >= 120_000L
                 val passedHumanZeroGate = if (targetAuthor.isHumanOwner && targetPost.replyCount == 0 && targetPost.repostCount == 0 && targetPost.quoteCount == 0) {
                     // 0 reactions is the baseline; occasionally a random handful notice it (or buzz takes over once engagement > 0)
-                    random.nextDouble() >= settings.humanPostZeroReactionBaseRate
+                    judgment.affinity >= 0.55 ||
+                        random.nextDouble() >= settings.humanPostZeroReactionBaseRate * (1.0 - judgment.affinity)
                 } else {
                     true
                 }
@@ -279,14 +292,8 @@ class SimulationEngine(
                 // Residents can press "not interested" themselves: a
                 // small chance instead of reacting, higher when the
                 // post's topics match none of their persona interests.
-                val targetTopics = feedRankingEngine.parseTopics(
-                    analysesByPostId[targetPost.id]?.topicsJson,
-                )
-                val interestMatch = targetTopics.any { topic ->
-                    feedRankingEngine.parseTopics(ai.interestTopicsJson)
-                        .any { it.equals(topic, ignoreCase = true) }
-                }
-                val notInterestedChance = if (interestMatch) 0.02 else 0.10
+                val targetTopics = targetTopicsForJudgment
+                val notInterestedChance = judgment.notInterestedProbability
                 if (targetAuthor.id != ai.id &&
                     random.nextDouble() < notInterestedChance
                 ) {
@@ -299,7 +306,7 @@ class SimulationEngine(
                     val diffusion = notInterestedPosts[targetPost.id]
                         ?.let { NotInterestedSuppression.diffusionMultiplier(it, now) } ?: 1.0
                     // Like
-                    if (!engagementDao.isLiked(ai.id, targetPost.id) && random.nextDouble() < 0.55 * diffusion) {
+                    if (!engagementDao.isLiked(ai.id, targetPost.id) && random.nextDouble() < judgment.likeProbability * diffusion) {
                         engagementDao.insertLike(LikeEntity(ai.id, targetPost.id, now))
                         postDao.incrementLikeCount(targetPost.id, 1)
                         likesCreated++
@@ -312,7 +319,7 @@ class SimulationEngine(
                     val canRepost = targetPost.repostCount < settings.viralMaxRepostsPerPost &&
                         postDao.countRepostsByAuthor(targetPost.id, ai.id) == 0
                     val viralBoost = if (feedRankingEngine.engagementScore(targetPost) >= 3.0) 0.20 else 0.0
-                    if (canRepost && random.nextDouble() < (0.22 + viralBoost) * diffusion) {
+                    if (canRepost && random.nextDouble() < (judgment.repostProbability + viralBoost) * diffusion) {
                         val rp = PostEntity(
                             id = "repost_${UUID.randomUUID()}",
                             authorId = ai.id,
@@ -337,7 +344,7 @@ class SimulationEngine(
                         targetPost.repostOfPostId == null &&
                         postDao.countQuotesByAuthor(targetPost.id, ai.id) == 0
                     if ((canReply || canQuote) &&
-                        random.nextDouble() < (0.35 + viralBoost) * diffusion
+                        random.nextDouble() < (judgment.replyProbability + viralBoost) * diffusion
                     ) {
                         if (canQuote && random.nextDouble() < 1.0 / 3.0) {
                             val quote = contentGenerator.generateQuote(ai, targetPost, settings)
@@ -358,7 +365,7 @@ class SimulationEngine(
                     }
 
                     // Follow if interested
-                    if (targetAuthor.id != ai.id && !engagementDao.isFollowing(ai.id, targetAuthor.id) && random.nextDouble() < 0.25 * diffusion) {
+                    if (targetAuthor.id != ai.id && !engagementDao.isFollowing(ai.id, targetAuthor.id) && random.nextDouble() < judgment.followProbability * diffusion) {
                         engagementDao.insertFollow(FollowEntity(ai.id, targetAuthor.id, now))
                         followsCreated++
                         if (targetAuthor.isHumanOwner) {

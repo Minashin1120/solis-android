@@ -180,6 +180,7 @@ class DataExportManager(
             mcpTokens = db.mcpDao().getAllTokens().map { ExportMcpToken.fromEntity(it) },
             mcpAgentKeys = db.mcpDao().getAllAgentKeys().map { ExportMcpAgentKey.fromEntity(it) },
             deviceInstanceId = prefs.getOrCreateDeviceInstanceId(),
+            mcpRelaySecret = prefs.getMcpRelaySecret(),
             settings = ExportSettings.fromSettings(prefs.current()),
         )
     }
@@ -530,10 +531,16 @@ class DataExportManager(
         if (secrets != null) {
             val prefs = requireNotNull(preferences)
             secrets.settings?.let { exported ->
-                // The relay secret is device-local and never exported; do not
-                // carry an existing device secret over to imported relay settings.
-                prefs.clearMcpRelaySecret()
                 prefs.update { exported.toSettings() }
+            }
+            // Relay secret rides only inside the encrypted container.
+            // Restore after settings so a relay-host change during the
+            // settings update cannot clear it; older backups without the
+            // field clear any existing secret instead of carrying it over.
+            if (secrets.mcpRelaySecret.isNotBlank()) {
+                prefs.setMcpRelaySecret(secrets.mcpRelaySecret)
+            } else {
+                prefs.clearMcpRelaySecret()
             }
             secrets.deviceInstanceId?.takeIf { it.isNotBlank() }?.let { instanceId ->
                 prefs.restoreDeviceInstanceId(instanceId)

@@ -94,6 +94,11 @@ class FeedPromptTuningTest {
         assertTrue(prompt.contains("既存ルール:"))
         assertTrue(prompt.contains("0:"))
         assertTrue(prompt.contains("指示・質問: 犬を多めに"))
+        // Expiry must be visible to the model so questions about
+        // time-limited rules can be answered from the prompt.
+        assertTrue(prompt.contains("期限付き: あと約7日"))
+        assertTrue(FeedPromptTuning.systemPrompt().contains("疑問形"))
+        assertTrue(FeedPromptTuning.systemPrompt().contains("「1時間だけ」=1"))
     }
 
     @Test

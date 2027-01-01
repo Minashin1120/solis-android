@@ -27,7 +27,7 @@ class ProfilePostFilterTest {
     )
 
     @Test
-    fun `posts tab keeps top-level posts reposts and replies in own thread only`() {
+    fun `posts tab keeps only top-level posts and reposts, never replies`() {
         val posts = listOf(
             post("reply_other_thread", "me", replyTo = "other_root", root = "other_root"),
             post("own_root", "me"),
@@ -42,7 +42,7 @@ class ProfilePostFilterTest {
         )
 
         assertEquals(
-            listOf("own_root", "self_reply_direct", "self_reply_nested", "repost_other"),
+            listOf("own_root", "repost_other"),
             ProfilePostFilter.postsForTab(posts, "me", ProfilePostTab.POSTS).map { it.id },
         )
     }

@@ -98,7 +98,7 @@ data class FeedTuningRule(
         return false
     }
 
-    fun describeJa(): String {
+    fun describeJa(nowMs: Long = System.currentTimeMillis()): String {
         val target = buildList {
             if (keywords.isNotEmpty()) add(keywords.joinToString("・"))
             if (categories.isNotEmpty()) add(categories.joinToString("・") + "カテゴリ")
@@ -119,7 +119,20 @@ data class FeedTuningRule(
             FeedTuningMode.EXCLUDE -> "表示しない"
         }
         val cap = maxPerAuthor?.let { "（1人最大${it}件）" } ?: ""
-        return "$target を$action$cap"
+        val expiry = if (expiresAtMs == 0L) {
+            "（期限なし）"
+        } else {
+            val remainingMs = expiresAtMs - nowMs
+            when {
+                remainingMs <= 0 -> "（期限切れ）"
+                remainingMs < 3_600_000L ->
+                    "（期限付き: あと約${(remainingMs / 60_000L).coerceAtLeast(1)}分）"
+                remainingMs < 86_400_000L ->
+                    "（期限付き: あと約${remainingMs / 3_600_000L}時間）"
+                else -> "（期限付き: あと約${remainingMs / 86_400_000L}日）"
+            }
+        }
+        return "$target を$action$cap$expiry"
     }
 }
 
@@ -250,6 +263,7 @@ object FeedPromptTuning {
         ユーザーの指示は既存の調整への追加・変更、または自分の興味・調整・重みの現状についての質問です。
         調整の指示は新しい表示ルールに変換してください。
         自分の興味・調整・重みの現状についての質問には、渡された現状データだけをもとに answerJa で答え、rulesは空にしてください。
+        疑問形（「〜は？」「〜されてますか」「どうなってる」「今はないの？」「期限付きのものは」など、現状を尋ねる文）は必ず質問として扱い、調整ルールを作らないでください。期間の語（「1時間だけ」など）が含まれていても、疑問形なら質問です。既存ルールの期限は一覧の括弧内に書かれているので、それをもとに答えてください。
         アルゴリズム全体の仕組み・設計・数式についての質問には答えず、answerJaで「自分の興味や調整の現状なら答えられます」と短く案内してください。
         既存ルールはそのまま残ります（あなたが再出力する必要はありません）。
         既存ルールの取り消しを求められた場合だけ、その番号を removeRuleIndexes に入れてください。
@@ -268,7 +282,7 @@ object FeedPromptTuning {
         頻度の目安: 「たまに/たまーに」=targetSharePercent 5〜10、「少し多め」=20〜30、
         「半分くらい」=50、「ほとんど/大半」=70〜90、「N件に1件」=everyNにN。
         「だけ/のみ」=ONLY、「見せない/消して/除外」=EXCLUDE、「減らして/少なめ」=SUPPRESS。
-        期間:「今日だけ」=24、「3日間」=72、「1週間」=168、「1か月」=720のように durationHours へ時間数で入れる。
+        期間:「1時間だけ」=1、「今日だけ」=24、「3日間」=72、「1週間」=168、「1か月」=720のように durationHours へ時間数で入れる。
         期間の指定がなければ null（期限なしで永久に有効）。「ずっと/永久に/期限なし」も null。
         「リセット/元に戻して/全部解除」は clearAll=true、rulesは空。
         特定の話題の調整だけやめる場合は、その既存ルールの番号を removeRuleIndexes に入れる。
@@ -286,7 +300,7 @@ object FeedPromptTuning {
         val existingText = if (existing.isEmpty()) {
             "既存ルール: なし"
         } else {
-            "既存ルール:\n" + existing.mapIndexed { i, rule -> "$i: ${rule.describeJa()}" }
+            "既存ルール:\n" + existing.mapIndexed { i, rule -> "$i: ${rule.describeJa(nowMs)}" }
                 .joinToString("\n")
         }
         val contextText = if (personalContext.isBlank()) "" else "\n現状データ:\n$personalContext"

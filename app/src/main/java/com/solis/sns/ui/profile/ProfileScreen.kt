@@ -1,6 +1,7 @@
 package com.solis.sns.ui.profile
 
 import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -121,6 +122,8 @@ fun ProfileScreen(
     var showDeleteConfirm by remember { mutableStateOf(false) }
     var showAccountMenu by remember { mutableStateOf(false) }
     var selectedTab by remember(accountId) { mutableStateOf(ProfilePostTab.POSTS) }
+    // null = hidden, true = following list, false = followers list
+    var followListMode by remember(accountId) { mutableStateOf<Boolean?>(null) }
     val visibleEntries = remember(posts, targetAccount, selectedTab, likes, bookmarks, isOwnerProfile) {
         val id = targetAccount?.id ?: return@remember emptyList()
         when (selectedTab) {
@@ -286,8 +289,8 @@ fun ProfileScreen(
                             }
 
                             Row(horizontalArrangement = Arrangement.spacedBy(18.dp)) {
-                                ProfileStatItem(count = followingCount, label = "フォロー中")
-                                ProfileStatItem(count = followersCount, label = "フォロワー")
+                                ProfileStatItem(count = followingCount, label = "フォロー中", onClick = { followListMode = true })
+                                ProfileStatItem(count = followersCount, label = "フォロワー", onClick = { followListMode = false })
                                 ProfileStatItem(count = accountEntries.size, label = "投稿")
                             }
 
@@ -395,6 +398,69 @@ fun ProfileScreen(
         }
     }
 
+    followListMode?.let { followingMode ->
+        if (targetAccount != null) {
+            val allAccountsById = remember(accounts, owner) {
+                accounts.associateBy { it.id } + listOfNotNull(owner).associateBy { it.id }
+            }
+            val listAccounts = remember(follows, targetAccount, followingMode, allAccountsById) {
+                follows
+                    .filter {
+                        if (followingMode) it.followerId == targetAccount.id
+                        else it.followeeId == targetAccount.id
+                    }
+                    .mapNotNull { allAccountsById[if (followingMode) it.followeeId else it.followerId] }
+                    .distinctBy { it.id }
+                    .sortedBy { it.displayName.lowercase() }
+            }
+            AlertDialog(
+                onDismissRequest = { followListMode = null },
+                title = { Text(if (followingMode) "フォロー中" else "フォロワー") },
+                text = {
+                    if (listAccounts.isEmpty()) {
+                        Text(if (followingMode) "まだ誰もフォローしていません" else "まだフォロワーがいません")
+                    } else {
+                        LazyColumn(modifier = Modifier.height(420.dp)) {
+                            items(listAccounts, key = { it.id }) { account ->
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clickable {
+                                            followListMode = null
+                                            onProfileClick(account.id)
+                                        }
+                                        .padding(vertical = 8.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                ) {
+                                    SolisAvatar(account = account, size = 40.dp)
+                                    Column {
+                                        Text(
+                                            account.displayName,
+                                            style = MaterialTheme.typography.titleSmall,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                        )
+                                        Text(
+                                            "@${account.handle}",
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+                },
+                confirmButton = {
+                    TextButton(onClick = { followListMode = null }) { Text("閉じる") }
+                },
+            )
+        }
+    }
+
     if (showEditDialog && targetAccount != null && isOwnerProfile) {
         var nameInput by remember { mutableStateOf(targetAccount.displayName) }
         var bioInput by remember { mutableStateOf(targetAccount.bio) }
@@ -460,8 +526,15 @@ fun ProfileScreen(
 }
 
 @Composable
-private fun ProfileStatItem(count: Int, label: String) {
-    Row(verticalAlignment = Alignment.CenterVertically) {
+private fun ProfileStatItem(count: Int, label: String, onClick: (() -> Unit)? = null) {
+    Row(
+        verticalAlignment = Alignment.CenterVertically,
+        modifier = if (onClick != null) {
+            Modifier.clickable(onClick = onClick).padding(vertical = 4.dp)
+        } else {
+            Modifier
+        },
+    ) {
         Text(
             text = count.toString(),
             style = MaterialTheme.typography.titleSmall,

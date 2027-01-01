@@ -185,7 +185,7 @@ fun McpSettingsScreen(
                 Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text("MCPリレー（WSS・追加モード）", style = MaterialTheme.typography.titleSmall)
                     Text(
-                        "スマホからリレーサーバーへ外向きWSS接続を張り、リレーがエージェントの署名付きMCPリクエストを中継します。ここにはスマホ用リレーシークレットを保存します（エージェントには別のエージェント用シークレットを配布し、X-Solis-Relay-Secretで送信します）。シークレットはAndroidKeyStoreで暗号化して端末内のみに保存し、エクスポートにも設定アシスタントにも含めません。リレーURLのホストを変更するとシークレットはクリアされるため再入力が必要です。",
+                        "スマホからリレーサーバーへ外向きWSS接続を張り、リレーがエージェントの署名付きMCPリクエストを中継します。ここにはスマホ用リレーシークレットを保存します（エージェントには別のエージェント用シークレットを配布し、X-Solis-Relay-Secretで送信します）。シークレットはAndroidKeyStoreで暗号化して保存し、設定アシスタントには含めません。エクスポートではパスワード暗号化バックアップにのみ含まれ、通常エクスポートには含まれません。リレーURLのホストを変更するとシークレットはクリアされるため再入力が必要です。",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
@@ -217,7 +217,7 @@ fun McpSettingsScreen(
                         modifier = Modifier.fillMaxWidth(),
                     )
                     Text(
-                        text = "シークレット保存状態: ${if (relaySecretConfigured) "保存済み（暗号化・端末内のみ）" else "未設定"}",
+                        text = "シークレット保存状態: ${if (relaySecretConfigured) "保存済み（暗号化保存）" else "未設定"}",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
