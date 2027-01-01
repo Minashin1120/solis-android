@@ -19,6 +19,8 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 
 /**
@@ -30,6 +32,7 @@ class McpForegroundService : Service() {
 
     private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private var networkCallback: ConnectivityManager.NetworkCallback? = null
+    private var watchdogJob: kotlinx.coroutines.Job? = null
 
     override fun onBind(intent: Intent?): IBinder? = null
 
@@ -52,7 +55,46 @@ class McpForegroundService : Service() {
         serviceScope.launch {
             applyCurrentNetworkAndStart(forceRelayRetry = true)
         }
+        startWatchdog()
         return START_STICKY
+    }
+
+    /**
+     * Detects a relay that stopped while MCP is still enabled (fatal close,
+     * configuration failure, or a dropped client loop) and restarts it in the
+     * background. CONNECTING / RECONNECTING are left to the client's own
+     * exponential backoff; FAILED is retried at a slower cadence so a bad
+     * secret does not spin.
+     */
+    private fun startWatchdog() {
+        if (watchdogJob?.isActive == true) return
+        watchdogJob = serviceScope.launch {
+            var failedChecks = 0
+            while (isActive) {
+                delay(WATCHDOG_INTERVAL_MS)
+                val container = (application as? SolisApplication)?.containerOrNull() ?: continue
+                val settings = container.preferences.current()
+                if (!settings.mcpServerEnabled) {
+                    stopServerAndService()
+                    break
+                }
+                if (settings.mcpBindMode != McpBindMode.RELAY) continue
+                when (container.mcpRelayClient.state.value.phase) {
+                    McpRelayPhase.STOPPED -> {
+                        failedChecks = 0
+                        applyCurrentNetworkAndStart(forceRelayRetry = true)
+                    }
+                    McpRelayPhase.FAILED -> {
+                        failedChecks += 1
+                        if (failedChecks >= FAILED_RETRY_CHECKS) {
+                            failedChecks = 0
+                            applyCurrentNetworkAndStart(forceRelayRetry = true)
+                        }
+                    }
+                    else -> failedChecks = 0
+                }
+            }
+        }
     }
 
     private suspend fun applyCurrentNetworkAndStart(forceRelayRetry: Boolean = false) {
@@ -182,16 +224,23 @@ class McpForegroundService : Service() {
     }
 
     companion object {
+        private const val WATCHDOG_INTERVAL_MS = 60_000L
+        private const val FAILED_RETRY_CHECKS = 5
         const val ACTION_START = "com.solis.sns.mcp.ACTION_START"
         const val ACTION_STOP = "com.solis.sns.mcp.ACTION_STOP"
         private const val NOTIFICATION_ID = 4102
 
         fun start(context: Context) {
             val intent = Intent(context, McpForegroundService::class.java).apply { action = ACTION_START }
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                context.startForegroundService(intent)
-            } else {
-                context.startService(intent)
+            // Android may refuse a foreground-service start from the
+            // background; that must never crash the caller (boot receiver,
+            // Application.onCreate). The watchdog / next app open retries.
+            runCatching {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                    context.startForegroundService(intent)
+                } else {
+                    context.startService(intent)
+                }
             }
         }
 
