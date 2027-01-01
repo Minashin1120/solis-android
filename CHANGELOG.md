@@ -2,6 +2,13 @@
 
 リリースノートはMarkdown形式で、絵文字は使わない。各リリースは次のテンプレートで記録する。
 
+## v1.0.24
+retain safety flag snapshot after MCP delete
+
+### 詳細
+- test: retain safety flag snapshot after MCP delete
+- feat: show full moderation detail in history
+
 ## v1.0.23
 clear budget pauses when API usage logs are reset
 
