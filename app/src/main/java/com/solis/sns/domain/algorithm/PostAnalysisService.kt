@@ -151,12 +151,15 @@ class PostAnalysisService(
             return null
         }
 
-        // Persist moderation scores; sexual >= 0.5 marks the post adult
-        // (blurred UI) without blocking publication.
+        // Persist moderation scores for the routing gate only. The
+        // sexual >= 0.5 threshold is the send-block boundary for
+        // OpenAI/Anthropic families, not a blur decision: ordinary
+        // posts mentioning baths or futons can cross it and must not
+        // be blurred. isAdult comes from the adult-topic generation
+        // flag (and replies/quotes/reposts inheriting it) only.
         if (preCheck.sexualScore != null || preCheck.harassmentScore != null) {
             postDao.upsert(
                 post.copy(
-                    isAdult = post.isAdult || (preCheck.sexualScore ?: 0.0) >= 0.5,
                     moderationSexualScore = preCheck.sexualScore,
                     moderationHarassmentScore = preCheck.harassmentScore,
                 ),
