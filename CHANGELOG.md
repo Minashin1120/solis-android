@@ -2,6 +2,12 @@
 
 リリースノートはMarkdown形式で、絵文字は使わない。各リリースは次のテンプレートで記録する。
 
+## v1.0.23
+clear budget pauses when API usage logs are reset
+
+### 詳細
+- fix: clear budget pauses when API usage logs are reset
+
 ## v1.0.22
 do not mark posts adult from moderation score alone
 
