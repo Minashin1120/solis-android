@@ -2,6 +2,13 @@
 
 リリースノートはMarkdown形式で、絵文字は使わない。各リリースは次のテンプレートで記録する。
 
+## v1.0.20
+implement deleteHumanOwner in FakeAccountDao
+
+### 詳細
+- test: implement deleteHumanOwner in FakeAccountDao
+- feat: selectable data categories for export and reset, encrypted export required
+
 ## v1.0.19
 relay secret now round-trips in encrypted export
 
