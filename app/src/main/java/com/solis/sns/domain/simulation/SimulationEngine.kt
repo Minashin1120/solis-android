@@ -241,7 +241,9 @@ class SimulationEngine(
             // browsed feed, not strictly #1: with only #1 ever reacted
             // to, anything ranked second or lower could never spread.
             val topCandidate = run {
-                val head = browsedFeed.take(5)
+                val head = browsedFeed.take(
+                    settings.aiReactionCandidateCount.coerceIn(1, 20),
+                )
                 if (head.isEmpty()) {
                     null
                 } else {

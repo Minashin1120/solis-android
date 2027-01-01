@@ -214,6 +214,13 @@ fun EcosystemCustomizationScreen(
                 onValueChange = { v -> viewModel.updateSettings { it.copy(maxThreadDepth = v.toInt()) } },
                 valueRange = 2f..8f,
             )
+            Text("住民の反応候補件数: 上位${s.aiReactionCandidateCount}件から抽選", style = MaterialTheme.typography.bodySmall)
+            Slider(
+                value = s.aiReactionCandidateCount.toFloat(),
+                onValueChange = { v -> viewModel.updateSettings { it.copy(aiReactionCandidateCount = v.toInt().coerceIn(1, 20)) } },
+                valueRange = 1f..20f,
+                steps = 18,
+            )
             Text("人間投稿の無反応ベース率: ${(s.humanPostZeroReactionBaseRate * 100).toInt()}%", style = MaterialTheme.typography.bodySmall)
             Slider(
                 value = s.humanPostZeroReactionBaseRate.toFloat(),

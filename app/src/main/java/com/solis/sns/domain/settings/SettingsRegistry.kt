@@ -165,6 +165,16 @@ object SettingsRegistry {
             set = { s, v -> s.copy(humanPostZeroReactionBaseRate = (v.coerceIn(20, 90)) / 100.0) },
         ))
         add(int(
+            key = "aiReactionCandidateCount",
+            category = SettingCategory.SIMULATION,
+            nameJa = "住民の反応候補件数",
+            descriptionJa = "住民がいいね・リポスト・返信する対象を、閲覧フィード上位何件から抽選するか。多いほど下位の投稿にも反応が付きます",
+            range = 1..20,
+            suffixJa = "件",
+            get = { it.aiReactionCandidateCount },
+            set = { s, v -> s.copy(aiReactionCandidateCount = v.coerceIn(1, 20)) },
+        ))
+        add(int(
             key = "viralMaxRepliesPerPost",
             category = SettingCategory.SIMULATION,
             nameJa = "1投稿あたりバズ返信上限",

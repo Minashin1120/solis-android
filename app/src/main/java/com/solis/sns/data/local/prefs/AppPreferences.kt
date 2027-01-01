@@ -46,6 +46,8 @@ data class SolisSettings(
     val aiBrowseFollowingPercent: Int = 15,
     val aiBrowseSearchPercent: Int = 10,
     val humanPostZeroReactionBaseRate: Double = 0.65,
+    /** Resident reaction target is drawn from this many top browsed posts. */
+    val aiReactionCandidateCount: Int = 5,
     val viralMaxRepliesPerPost: Int = 25,
     val viralMaxRepostsPerPost: Int = 30,
     val maxThreadDepth: Int = 4,
@@ -139,6 +141,7 @@ class AppPreferences(
             aiBrowseFollowingPercent = prefs[KEY_BROWSE_FOLLOWING] ?: 15,
             aiBrowseSearchPercent = prefs[KEY_BROWSE_SEARCH] ?: 10,
             humanPostZeroReactionBaseRate = prefs[KEY_ZERO_REACTION_RATE] ?: 0.65,
+            aiReactionCandidateCount = prefs[KEY_REACTION_CANDIDATES] ?: 5,
             viralMaxRepliesPerPost = prefs[KEY_VIRAL_MAX_REPLIES] ?: 25,
             viralMaxRepostsPerPost = prefs[KEY_VIRAL_MAX_REPOSTS] ?: 30,
             maxThreadDepth = prefs[KEY_MAX_THREAD_DEPTH] ?: 4,
@@ -215,6 +218,7 @@ class AppPreferences(
             prefs[KEY_BROWSE_FOLLOWING] = updated.aiBrowseFollowingPercent
             prefs[KEY_BROWSE_SEARCH] = updated.aiBrowseSearchPercent
             prefs[KEY_ZERO_REACTION_RATE] = updated.humanPostZeroReactionBaseRate
+            prefs[KEY_REACTION_CANDIDATES] = updated.aiReactionCandidateCount
             prefs[KEY_VIRAL_MAX_REPLIES] = updated.viralMaxRepliesPerPost
             prefs[KEY_VIRAL_MAX_REPOSTS] = updated.viralMaxRepostsPerPost
             prefs[KEY_MAX_THREAD_DEPTH] = updated.maxThreadDepth
@@ -353,6 +357,7 @@ class AppPreferences(
         private val KEY_BROWSE_FOLLOWING = intPreferencesKey("ai_browse_following_pct")
         private val KEY_BROWSE_SEARCH = intPreferencesKey("ai_browse_search_pct")
         private val KEY_ZERO_REACTION_RATE = doublePreferencesKey("human_zero_reaction_rate")
+        private val KEY_REACTION_CANDIDATES = intPreferencesKey("ai_reaction_candidates")
         private val KEY_VIRAL_MAX_REPLIES = intPreferencesKey("viral_max_replies")
         private val KEY_VIRAL_MAX_REPOSTS = intPreferencesKey("viral_max_reposts")
         private val KEY_MAX_THREAD_DEPTH = intPreferencesKey("max_thread_depth")
