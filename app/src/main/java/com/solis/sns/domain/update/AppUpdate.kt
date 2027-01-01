@@ -272,6 +272,9 @@ object GitHubReleaseFeedParser {
             .map { it.trim() }
             .filter { it.isNotEmpty() }
             .joinToString("\n")
+            // Atom escapes the HTML and the HTML escapes its own entities,
+            // so text entities need a second unescape pass.
+            .let(::unescapeXml)
     }
 
     private fun unescapeXml(text: String): String = text
