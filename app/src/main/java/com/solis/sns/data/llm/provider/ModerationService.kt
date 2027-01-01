@@ -30,6 +30,10 @@ data class ModerationResult(
     val reason: String? = null,
     /** Raw category scores (sexual, harassment, ...) when checked. */
     val categoryScores: Map<String, Double> = emptyMap(),
+    /** HTTP status when the moderation API itself errored (e.g. 401/403). */
+    val httpStatus: Int? = null,
+    /** Transport/API failure detail when the check could not run. */
+    val failureReason: String? = null,
 ) {
     /**
      * Route-block decision for OpenAI/Anthropic-family APIs: content past
@@ -137,6 +141,8 @@ class ModerationService(
                         checkedByApi = false,
                         providerModelLabel = "OpenAI/${model.modelId}",
                         reason = "Moderation HTTP ${resp.code} (ローカルフィルタへフォールバック)",
+                        httpStatus = resp.code,
+                        failureReason = "Moderation HTTP ${resp.code}",
                     )
                 }
                 val raw = resp.body?.string().orEmpty()
@@ -189,7 +195,9 @@ class ModerationService(
             ModerationResult(
                 allowed = true,
                 checkedByApi = false,
+                providerModelLabel = "OpenAI/${model.modelId}",
                 reason = "Moderation通信失敗: ${err.message}",
+                failureReason = "Moderation通信失敗: ${err.message}",
             )
         }
     }
@@ -240,6 +248,8 @@ class ModerationService(
                         checkedByApi = false,
                         providerModelLabel = "OpenRouter/${model.modelId}",
                         reason = "Guard HTTP ${resp.code}",
+                        httpStatus = resp.code,
+                        failureReason = "Guard HTTP ${resp.code}",
                     )
                 }
                 val raw = resp.body?.string().orEmpty()
@@ -260,7 +270,13 @@ class ModerationService(
                 )
             }
         }.getOrElse { err ->
-            ModerationResult(allowed = true, checkedByApi = false, reason = "Guard通信失敗: ${err.message}")
+            ModerationResult(
+                allowed = true,
+                checkedByApi = false,
+                providerModelLabel = "OpenRouter/${model.modelId}",
+                reason = "Guard通信失敗: ${err.message}",
+                failureReason = "Guard通信失敗: ${err.message}",
+            )
         }
     }
 

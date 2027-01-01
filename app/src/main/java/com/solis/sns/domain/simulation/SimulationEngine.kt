@@ -699,11 +699,11 @@ class SimulationEngine(
             when (result.outcome) {
                 SafetyFlagReactionOutcome.POSTED -> {
                     created++
-                    dao.markReactionProcessed(flag.id, result.postId, clock.nowMs())
+                    markFlagReactionProcessed(dao, flag.id, result.postId, reactor)
                 }
                 SafetyFlagReactionOutcome.DECLINED,
                 SafetyFlagReactionOutcome.FLAGGED -> {
-                    dao.markReactionProcessed(flag.id, result.postId, clock.nowMs())
+                    markFlagReactionProcessed(dao, flag.id, result.postId, reactor)
                 }
                 SafetyFlagReactionOutcome.FAILED -> {
                     // Leave queued; expiry above eventually drops it.
@@ -711,6 +711,34 @@ class SimulationEngine(
             }
         }
         return created
+    }
+
+    /**
+     * Marks a flag reaction processed, snapshotting the reaction post (and
+     * its author) into the flag row so the moderation history keeps the
+     * reaction detail even after that post is deleted.
+     */
+    private suspend fun markFlagReactionProcessed(
+        dao: com.solis.sns.data.local.dao.SafetyFlagDao,
+        flagId: String,
+        reactionPostId: String?,
+        reactor: AccountEntity,
+    ) {
+        val now = clock.nowMs()
+        val reactionPost = reactionPostId?.let { postDao.getById(it) }
+        if (reactionPost == null) {
+            dao.markReactionProcessed(flagId, reactionPostId, now)
+        } else {
+            dao.markReactionProcessedWithSnapshot(
+                id = flagId,
+                reactionPostId = reactionPost.id,
+                reactedAt = now,
+                authorDisplayName = reactor.displayName,
+                authorHandle = reactor.handle,
+                postContent = reactionPost.content,
+                postCreatedAt = reactionPost.createdAt,
+            )
+        }
     }
 
     private suspend fun pickDeferredSearchEntry(settings: SolisSettings) =

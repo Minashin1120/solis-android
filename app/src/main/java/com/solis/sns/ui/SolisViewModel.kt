@@ -134,7 +134,7 @@ class SolisViewModel(
     val safetyFlags = db.safetyFlagDao().observeAll()
         .stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
 
-    /** Full route-block history (metadata only). */
+    /** Full route-block history with on-device detail (assistant-blacklisted). */
     val routeBlockHistory = db.routeBlockHistoryDao().observeAll()
         .stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
 
@@ -1008,10 +1008,13 @@ class SolisViewModel(
                     limitStatus = currentApiLimitStatus(usageLogs, allProviders, current),
                 )
                 // Moderation aggregates only (counts by status/category/
-                // source): never a flagged post body, reason, or author.
+                // source/outcome): moderation detail is blacklisted, so
+                // never a body, reason, score, author, blocked content, or
+                // refusal/circuit-breaker reason.
                 val moderationSummary = SafetyBlockHistory.assistantSummary(
                     flags = db.safetyFlagDao().getAll(),
                     usageLogs = usageLogs,
+                    routeBlocks = db.routeBlockHistoryDao().getAll(),
                 )
                 // Everything visible on the settings/detail screens except
                 // blacklisted secrets and ban-risk content.
@@ -1365,6 +1368,7 @@ class SolisViewModel(
                     category = safetyCheck.category ?: "MODERATION",
                     reason = safetyCheck.reason ?: "安全検査で検出",
                     source = safetyCheck.source ?: "MODERATION",
+                    check = safetyCheck,
                 )
                 showMessage("安全フラグが付き、投稿は非表示になりました。通知画面から異議申し立てできます")
                 withContext(Dispatchers.Main) { onDone() }

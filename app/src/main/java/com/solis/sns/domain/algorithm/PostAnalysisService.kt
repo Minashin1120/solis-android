@@ -127,6 +127,12 @@ class PostAnalysisService(
                             category = mod.flaggedCategories.firstOrNull()?.uppercase() ?: "MODERATION",
                             reason = mod.reason ?: "モデレーションで検出",
                             source = com.solis.sns.data.local.entity.SafetyFlagSource.MODERATION,
+                            sexualScore = mod.categoryScores["sexual"],
+                            harassmentScore = mod.categoryScores["harassment"],
+                            categoryScores = mod.categoryScores,
+                            flaggedCategories = mod.flaggedCategories,
+                            moderationProviderModelLabel = mod.providerModelLabel,
+                            moderationCheckedByApi = mod.checkedByApi,
                         )
                     } else {
                         com.solis.sns.domain.safety.SafetyFlagCheck(allowed = true)
@@ -146,6 +152,8 @@ class PostAnalysisService(
                         ?: com.solis.sns.data.local.entity.SafetyFlagSource.MODERATION,
                     // Mentions/reply counts were applied when the post was saved.
                     sideEffectsApplied = true,
+                    check = preCheck,
+                    checkedContentSnapshot = checkedText,
                 )
             }
             return null
@@ -259,6 +267,8 @@ JSON出力例:
                     reason = "投稿分析で安全判定BLOCKED",
                     source = com.solis.sns.data.local.entity.SafetyFlagSource.ANALYSIS,
                     sideEffectsApplied = true,
+                    check = preCheck,
+                    checkedContentSnapshot = checkedText,
                 )
             }
         }

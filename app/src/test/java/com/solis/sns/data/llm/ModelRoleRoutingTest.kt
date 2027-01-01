@@ -198,5 +198,13 @@ class ModelRoleRoutingTest {
         val updated = db.llmConfigDao().getProviderById("p_test")!!
         assertFalse("Provider must be immediately disabled after 1 strike", updated.isEnabled)
         assertNotNull(updated.circuitBrokenReason)
+        // Full refusal detail is recorded for the moderation history.
+        val refusalLog = db.apiUsageDao().getAll()
+            .single { it.failureKind == "AUTH_OR_FORBIDDEN" }
+        assertEquals(403, refusalLog.httpStatus)
+        assertTrue(refusalLog.refusalReason.orEmpty().contains("403"))
+        assertTrue(refusalLog.circuitBreakerReason.orEmpty().contains("403"))
+        assertTrue(refusalLog.contentSnapshot.orEmpty().contains("analyze"))
+        assertEquals("POST_TEXT_ANALYSIS", refusalLog.purpose)
     }
 }

@@ -80,9 +80,13 @@ data class SolisExportPayload(
     /** Explicit not-interested marks; absent in older backups. */
     val notInterestedPosts: List<NotInterestedPostEntity> = emptyList(),
     val settingsChatMessages: List<SettingsChatMessageEntity> = emptyList(),
-    /** Safety-flag records; absent in older backups. Metadata only, no secrets. */
+    /**
+     * Safety-flag records with full moderation-history detail snapshots
+     * (body, reason, scores); absent in older backups. No secrets, and the
+     * archive itself is always password-encrypted.
+     */
     val safetyFlags: List<SafetyFlagEntity> = emptyList(),
-    /** Route-block history (metadata only); absent in older backups. */
+    /** Route-block history with blocked-content snapshots; absent in older backups. */
     val routeBlockHistory: List<RouteBlockHistoryEntity> = emptyList(),
     val searchHistory: List<SearchHistoryEntity>,
     val roleAssignments: List<ModelRoleAssignmentEntity>,
@@ -609,16 +613,15 @@ class DataExportManager(
                         )
                     }
                     if (has(DataCategory.SAFETY_FLAGS)) {
-                        val mergedPostIds = existingPostIds + payload.posts.map { it.id }
+                        // Flag rows carry author/post/body snapshots, so the
+                        // moderation history survives merge import even when
+                        // the post or author account is not imported.
                         db.safetyFlagDao().insertAllIgnore(
-                            payload.safetyFlags.mapNotNull { flag ->
-                                val authorId = authorIdRemap[flag.authorAccountId]
-                                    ?: flag.authorAccountId
-                                if (flag.postId in mergedPostIds && authorId in existingIds) {
-                                    flag.copy(authorAccountId = authorId)
-                                } else {
-                                    null
-                                }
+                            payload.safetyFlags.map { flag ->
+                                flag.copy(
+                                    authorAccountId = authorIdRemap[flag.authorAccountId]
+                                        ?: flag.authorAccountId,
+                                )
                             },
                         )
                     }

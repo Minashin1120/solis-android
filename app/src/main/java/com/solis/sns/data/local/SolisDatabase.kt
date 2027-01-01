@@ -199,14 +199,14 @@ abstract class SolisDatabase : RoomDatabase() {
     }
 
     companion object {
-        const val SCHEMA_VERSION = 12
+        const val SCHEMA_VERSION = 13
         private const val DB_NAME = "solis.db"
 
         fun create(context: Context): SolisDatabase {
             // NOTE: fallbackToDestructiveMigration() is intentionally NOT used.
             // Future schema changes must provide explicit Migration(from, to) definitions.
             return Room.databaseBuilder(context.applicationContext, SolisDatabase::class.java, DB_NAME)
-                .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7, MIGRATION_7_8, MIGRATION_8_9, MIGRATION_9_10, MIGRATION_10_11, MIGRATION_11_12)
+                .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7, MIGRATION_7_8, MIGRATION_8_9, MIGRATION_9_10, MIGRATION_10_11, MIGRATION_11_12, MIGRATION_12_13)
                 .addCallback(singleHumanOwnerTriggerCallback())
                 .build()
         }
@@ -502,6 +502,183 @@ abstract class SolisDatabase : RoomDatabase() {
                 db.execSQL(
                     "CREATE INDEX IF NOT EXISTS `index_route_block_history_createdAt` " +
                         "ON `route_block_history` (`createdAt`)",
+                )
+            }
+        }
+
+        /**
+         * v13: full on-device moderation-history detail. Safety flags gain
+         * author/post/body/score/appeal/reaction snapshots, route blocks
+         * gain target/alternative/reason/content/scores, and API usage logs
+         * gain refusal/403 detail (HTTP status, reason, circuit-breaker
+         * reason, request snapshot). All new columns are nullable: pre-v13
+         * rows keep nulls (shown as unrecorded) except safety-flag snapshots
+         * backfilled below from the surviving account/post rows.
+         */
+        val MIGRATION_12_13 = object : Migration(12, 13) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                val safetyFlagColumns = listOf(
+                    "authorDisplayNameSnapshot" to "TEXT",
+                    "authorHandleSnapshot" to "TEXT",
+                    "authorKindSnapshot" to "TEXT",
+                    "postKindSnapshot" to "TEXT",
+                    "postContentSnapshot" to "TEXT",
+                    "checkedContentSnapshot" to "TEXT",
+                    "postImageCountSnapshot" to "INTEGER",
+                    "postIsAiGeneratedImageSnapshot" to "INTEGER",
+                    "postGeneratedByModelLabelSnapshot" to "TEXT",
+                    "postCreatedAtSnapshot" to "INTEGER",
+                    "postReplyToPostIdSnapshot" to "TEXT",
+                    "postRepostOfPostIdSnapshot" to "TEXT",
+                    "postQuoteOfPostIdSnapshot" to "TEXT",
+                    "sexualScore" to "REAL",
+                    "harassmentScore" to "REAL",
+                    "categoryScoresJson" to "TEXT",
+                    "flaggedCategoriesJson" to "TEXT",
+                    "moderationProviderModelLabel" to "TEXT",
+                    "lastAppealAttemptAt" to "INTEGER",
+                    "lastAppealOutcome" to "TEXT",
+                    "lastAppealDetail" to "TEXT",
+                    "reactionAuthorDisplayNameSnapshot" to "TEXT",
+                    "reactionAuthorHandleSnapshot" to "TEXT",
+                    "reactionPostContentSnapshot" to "TEXT",
+                    "reactionPostCreatedAtSnapshot" to "INTEGER",
+                )
+                safetyFlagColumns.forEach { (name, type) ->
+                    db.execSQL("ALTER TABLE `safety_flags` ADD COLUMN `$name` $type")
+                }
+                val routeBlockColumns = listOf(
+                    "targetProviderId" to "TEXT",
+                    "targetProviderType" to "TEXT",
+                    "targetProviderName" to "TEXT",
+                    "targetModelId" to "TEXT",
+                    "alternativeLabel" to "TEXT",
+                    "alternativeProviderId" to "TEXT",
+                    "alternativeProviderType" to "TEXT",
+                    "alternativeProviderName" to "TEXT",
+                    "alternativeModelId" to "TEXT",
+                    "reason" to "TEXT",
+                    "contentSnapshot" to "TEXT",
+                    "contentImageCount" to "INTEGER",
+                    "contentMetadata" to "TEXT",
+                    "sexualScore" to "REAL",
+                    "harassmentScore" to "REAL",
+                    "categoryScoresJson" to "TEXT",
+                    "flaggedCategoriesJson" to "TEXT",
+                    "moderationProviderModelLabel" to "TEXT",
+                    "moderationCheckedByApi" to "INTEGER",
+                )
+                routeBlockColumns.forEach { (name, type) ->
+                    db.execSQL("ALTER TABLE `route_block_history` ADD COLUMN `$name` $type")
+                }
+                val apiUsageColumns = listOf(
+                    "httpStatus" to "INTEGER",
+                    "failureKind" to "TEXT",
+                    "refusalReason" to "TEXT",
+                    "circuitBreakerReason" to "TEXT",
+                    "contentSnapshot" to "TEXT",
+                    "contentImageCount" to "INTEGER",
+                    "contentMetadata" to "TEXT",
+                    "safetyCategory" to "TEXT",
+                    "safetySource" to "TEXT",
+                    "sexualScore" to "REAL",
+                    "harassmentScore" to "REAL",
+                    "categoryScoresJson" to "TEXT",
+                    "flaggedCategoriesJson" to "TEXT",
+                    "moderationProviderModelLabel" to "TEXT",
+                )
+                apiUsageColumns.forEach { (name, type) ->
+                    db.execSQL("ALTER TABLE `api_usage_logs` ADD COLUMN `$name` $type")
+                }
+                // Backfill flag snapshots from surviving account/post rows so
+                // existing flags stay inspectable after the post is deleted.
+                db.execSQL(
+                    """
+                    UPDATE `safety_flags` SET
+                        `authorDisplayNameSnapshot` = (
+                            SELECT `displayName` FROM `accounts`
+                            WHERE `accounts`.`id` = `safety_flags`.`authorAccountId`
+                        ),
+                        `authorHandleSnapshot` = (
+                            SELECT `handle` FROM `accounts`
+                            WHERE `accounts`.`id` = `safety_flags`.`authorAccountId`
+                        ),
+                        `authorKindSnapshot` = (
+                            SELECT CASE
+                                WHEN `isHumanOwner` = 1 THEN 'HUMAN_OWNER'
+                                WHEN `isExternalAgent` = 1 THEN 'EXTERNAL_AGENT'
+                                ELSE 'AI_RESIDENT'
+                            END FROM `accounts`
+                            WHERE `accounts`.`id` = `safety_flags`.`authorAccountId`
+                        ),
+                        `postKindSnapshot` = (
+                            SELECT CASE
+                                WHEN `repostOfPostId` IS NULL AND `replyToPostId` IS NULL
+                                    AND `quoteOfPostId` IS NULL THEN 'NORMAL'
+                                ELSE trim(
+                                    (CASE WHEN `repostOfPostId` IS NOT NULL THEN 'REPOST+' ELSE '' END) ||
+                                    (CASE WHEN `replyToPostId` IS NOT NULL THEN 'REPLY+' ELSE '' END) ||
+                                    (CASE WHEN `quoteOfPostId` IS NOT NULL THEN 'QUOTE+' ELSE '' END),
+                                    '+'
+                                )
+                            END FROM `posts`
+                            WHERE `posts`.`id` = `safety_flags`.`postId`
+                        ),
+                        `postContentSnapshot` = (
+                            SELECT `content` FROM `posts`
+                            WHERE `posts`.`id` = `safety_flags`.`postId`
+                        ),
+                        `postIsAiGeneratedImageSnapshot` = (
+                            SELECT `isAiGeneratedImage` FROM `posts`
+                            WHERE `posts`.`id` = `safety_flags`.`postId`
+                        ),
+                        `postGeneratedByModelLabelSnapshot` = (
+                            SELECT `generatedByModelLabel` FROM `posts`
+                            WHERE `posts`.`id` = `safety_flags`.`postId`
+                        ),
+                        `postCreatedAtSnapshot` = (
+                            SELECT `createdAt` FROM `posts`
+                            WHERE `posts`.`id` = `safety_flags`.`postId`
+                        ),
+                        `postReplyToPostIdSnapshot` = (
+                            SELECT `replyToPostId` FROM `posts`
+                            WHERE `posts`.`id` = `safety_flags`.`postId`
+                        ),
+                        `postRepostOfPostIdSnapshot` = (
+                            SELECT `repostOfPostId` FROM `posts`
+                            WHERE `posts`.`id` = `safety_flags`.`postId`
+                        ),
+                        `postQuoteOfPostIdSnapshot` = (
+                            SELECT `quoteOfPostId` FROM `posts`
+                            WHERE `posts`.`id` = `safety_flags`.`postId`
+                        ),
+                        `sexualScore` = (
+                            SELECT `moderationSexualScore` FROM `posts`
+                            WHERE `posts`.`id` = `safety_flags`.`postId`
+                        ),
+                        `harassmentScore` = (
+                            SELECT `moderationHarassmentScore` FROM `posts`
+                            WHERE `posts`.`id` = `safety_flags`.`postId`
+                        ),
+                        `reactionPostContentSnapshot` = (
+                            SELECT `content` FROM `posts`
+                            WHERE `posts`.`id` = `safety_flags`.`reactionPostId`
+                        ),
+                        `reactionPostCreatedAtSnapshot` = (
+                            SELECT `createdAt` FROM `posts`
+                            WHERE `posts`.`id` = `safety_flags`.`reactionPostId`
+                        ),
+                        `reactionAuthorDisplayNameSnapshot` = (
+                            SELECT `accounts`.`displayName` FROM `posts`
+                            JOIN `accounts` ON `accounts`.`id` = `posts`.`authorId`
+                            WHERE `posts`.`id` = `safety_flags`.`reactionPostId`
+                        ),
+                        `reactionAuthorHandleSnapshot` = (
+                            SELECT `accounts`.`handle` FROM `posts`
+                            JOIN `accounts` ON `accounts`.`id` = `posts`.`authorId`
+                            WHERE `posts`.`id` = `safety_flags`.`reactionPostId`
+                        )
+                    """.trimIndent(),
                 )
             }
         }

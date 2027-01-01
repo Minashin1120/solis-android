@@ -21,6 +21,7 @@ import com.solis.sns.data.local.entity.NotInterestedPostEntity
 import com.solis.sns.data.local.entity.UserTopicAffinityEntity
 import com.solis.sns.data.local.entity.PostEntity
 import com.solis.sns.data.local.entity.SearchHistoryEntity
+import com.solis.sns.data.local.entity.RouteBlockHistoryEntity
 import com.solis.sns.data.local.entity.SafetyFlagEntity
 import com.solis.sns.data.local.entity.SettingsChatMessageEntity
 import kotlinx.coroutines.test.runTest
@@ -278,6 +279,51 @@ class DataExportManagerTest {
                 appealCount = 1,
                 createdAt = clock.nowMs(),
                 updatedAt = clock.nowMs(),
+                authorDisplayNameSnapshot = "AI RT",
+                authorHandleSnapshot = "ai_rt",
+                authorKindSnapshot = "AI_RESIDENT",
+                postKindSnapshot = "NORMAL",
+                postContentSnapshot = "@owner_rt hi",
+                postImageCountSnapshot = 0,
+                sexualScore = 0.1234,
+                categoryScoresJson = "{\"sexual\":0.1234}",
+                lastAppealOutcome = "UPHELD",
+                lastAppealDetail = "再審査詳細",
+            ),
+        )
+        db.routeBlockHistoryDao().insert(
+            RouteBlockHistoryEntity(
+                id = "route_rt",
+                route = "POST_TEXT_ANALYSIS",
+                targetLabel = "OpenAI/gpt-test",
+                category = "sexual",
+                score = 0.9,
+                outcome = "REROUTED",
+                createdAt = clock.nowMs(),
+                alternativeLabel = "Grok/grok-test",
+                reason = "遮断理由",
+                contentSnapshot = "遮断対象本文",
+                contentImageCount = 1,
+                sexualScore = 0.9,
+            ),
+        )
+        db.apiUsageDao().insert(
+            com.solis.sns.data.local.entity.ApiUsageLogEntity(
+                id = "refusal_rt",
+                dateKey = clock.todayDateKey(),
+                providerId = "prov_rt",
+                providerType = "OPENAI",
+                providerName = "OpenAI",
+                modelId = "gpt-test",
+                purpose = "POST_GENERATION_GENERAL",
+                success = false,
+                safetyBlocked = true,
+                createdAt = clock.nowMs(),
+                httpStatus = 403,
+                failureKind = "SAFETY_OR_POLICY_REFUSAL",
+                refusalReason = "拒否理由",
+                circuitBreakerReason = "停止理由",
+                contentSnapshot = "送信本文",
             ),
         )
         db.engagementDao().insertNotifications(
@@ -329,6 +375,19 @@ class DataExportManagerTest {
         assertNotNull(restoredFlag)
         assertEquals("MODERATION", restoredFlag?.category)
         assertEquals(1, restoredFlag?.appealCount)
+        // Moderation-history detail snapshots round-trip too.
+        assertEquals("@owner_rt hi", restoredFlag?.postContentSnapshot)
+        assertEquals("ai_rt", restoredFlag?.authorHandleSnapshot)
+        assertEquals(0.1234, restoredFlag?.sexualScore ?: -1.0, 0.0001)
+        assertEquals("再審査詳細", restoredFlag?.lastAppealDetail)
+        val restoredRoute = db.routeBlockHistoryDao().getAll().single { it.id == "route_rt" }
+        assertEquals("遮断対象本文", restoredRoute.contentSnapshot)
+        assertEquals("Grok/grok-test", restoredRoute.alternativeLabel)
+        val restoredRefusal = db.apiUsageDao().getAll().single { it.id == "refusal_rt" }
+        assertEquals(403, restoredRefusal.httpStatus)
+        assertEquals("拒否理由", restoredRefusal.refusalReason)
+        assertEquals("停止理由", restoredRefusal.circuitBreakerReason)
+        assertEquals("送信本文", restoredRefusal.contentSnapshot)
         val restoredFlagNotification = restoredNotifications.single { it.id == "notif_flag_rt" }
         assertEquals("flag_rt", restoredFlagNotification.safetyFlagId)
         assertTrue(restoredFlagNotification.detail.orEmpty().contains("MODERATION"))

@@ -9,9 +9,13 @@ import com.solis.sns.data.llm.provider.ModerationResult
 import com.solis.sns.data.llm.provider.ModerationService
 import com.solis.sns.data.llm.provider.OpenAiCompatibleProvider
 import com.solis.sns.data.llm.provider.XaiGrokProvider
+import com.solis.sns.data.local.dao.ApiUsageDao
 import com.solis.sns.data.local.dao.LlmConfigDao
 import com.solis.sns.data.local.dao.RouteBlockHistoryDao
+import com.solis.sns.data.local.entity.ApiUsageLogEntity
 import com.solis.sns.data.local.entity.RouteBlockHistoryEntity
+import kotlinx.serialization.encodeToString
+import kotlinx.serialization.json.Json
 import java.util.UUID
 import com.solis.sns.data.local.entity.LlmModelConfigEntity
 import com.solis.sns.data.local.entity.LlmProviderEntity
@@ -57,7 +61,11 @@ class LlmRouter(
     private val onCircuitBreakerTripped: (providerName: String, reason: String) -> Unit = { _, _ -> },
     private val routeBlockHistoryDao: RouteBlockHistoryDao? = null,
     private val onRouteBlocked: (route: String, targetLabel: String, category: String) -> Unit = { _, _, _ -> },
+    /** For moderation-API 401/403 and connection-test refusal history rows. */
+    private val apiUsageDao: ApiUsageDao? = null,
 ) {
+    private val json = Json { ignoreUnknownKeys = true }
+
     suspend fun completeForRole(
         role: String,
         request: LlmRequest,
@@ -75,7 +83,19 @@ class LlmRouter(
             excludeRouteBlockedFamilies = request.excludeRouteBlockedFamilies,
         ) ?: run {
             if (request.excludeRouteBlockedFamilies) {
-                recordRouteBlock(role, "adult-topic", "ADULT_TOPIC", null, "SKIPPED")
+                recordRouteBlock(
+                    route = role,
+                    targetLabel = "adult-topic",
+                    category = "ADULT_TOPIC",
+                    score = null,
+                    outcome = "SKIPPED",
+                    reason = "成人話題のためOpenAI系/Anthropic系を除外したが、" +
+                        "利用可能な代替モデルがなく生成をスキップした",
+                    contentSnapshot = requestSnapshot(request),
+                    contentImageCount = requestImageCount(request),
+                    contentMetadata = requestMetadata(request),
+                    moderationCheckedByApi = false,
+                )
             }
             throw LlmCallException.NoAvailableModel("役割 $role に利用可能な稼働中モデルがありません")
         }
@@ -117,7 +137,19 @@ class LlmRouter(
         val isGeneration = role == ModelRole.POST_GENERATION_GENERAL ||
             role == ModelRole.POST_GENERATION_SPICE
         if (isGeneration) {
-            recordRouteBlock(role, label, category, mod.routeBlockScore, "SKIPPED")
+            recordRouteBlock(
+                route = role,
+                targetLabel = label,
+                category = category,
+                score = mod.routeBlockScore,
+                outcome = "SKIPPED",
+                target = target,
+                reason = routeBlockReason(category, mod),
+                contentSnapshot = requestSnapshot(request),
+                contentImageCount = images.size,
+                contentMetadata = requestMetadata(request),
+                moderation = mod,
+            )
             throw LlmCallException.NoAvailableModel(
                 "遮断対象コンテンツのため生成をスキップしました ($category)",
             )
@@ -129,12 +161,37 @@ class LlmRouter(
             excludeRouteBlockedFamilies = true,
         )
         if (alternative == null) {
-            recordRouteBlock(role, label, category, mod.routeBlockScore, "STOPPED")
+            recordRouteBlock(
+                route = role,
+                targetLabel = label,
+                category = category,
+                score = mod.routeBlockScore,
+                outcome = "STOPPED",
+                target = target,
+                reason = routeBlockReason(category, mod) + " / 代替プロバイダーなし",
+                contentSnapshot = requestSnapshot(request),
+                contentImageCount = images.size,
+                contentMetadata = requestMetadata(request),
+                moderation = mod,
+            )
             throw LlmCallException.NoAvailableModel(
                 "遮断対象コンテンツの代替プロバイダーがないため停止しました ($category)",
             )
         }
-        recordRouteBlock(role, label, category, mod.routeBlockScore, "REROUTED")
+        recordRouteBlock(
+            route = role,
+            targetLabel = label,
+            category = category,
+            score = mod.routeBlockScore,
+            outcome = "REROUTED",
+            target = target,
+            alternative = alternative,
+            reason = routeBlockReason(category, mod),
+            contentSnapshot = requestSnapshot(request),
+            contentImageCount = images.size,
+            contentMetadata = requestMetadata(request),
+            moderation = mod,
+        )
         return alternative
     }
 
@@ -144,6 +201,14 @@ class LlmRouter(
         category: String,
         score: Double?,
         outcome: String,
+        target: ResolvedModelTarget? = null,
+        alternative: ResolvedModelTarget? = null,
+        reason: String? = null,
+        contentSnapshot: String? = null,
+        contentImageCount: Int? = null,
+        contentMetadata: String? = null,
+        moderation: ModerationResult? = null,
+        moderationCheckedByApi: Boolean? = moderation?.checkedByApi,
     ) {
         runCatching {
             routeBlockHistoryDao?.insert(
@@ -155,11 +220,70 @@ class LlmRouter(
                     score = score,
                     outcome = outcome,
                     createdAt = clock.nowMs(),
+                    targetProviderId = target?.provider?.id,
+                    targetProviderType = target?.provider?.providerType,
+                    targetProviderName = target?.provider?.displayName,
+                    targetModelId = target?.model?.modelId,
+                    alternativeLabel = alternative?.let {
+                        "${it.provider.displayName}/${it.model.modelId}"
+                    },
+                    alternativeProviderId = alternative?.provider?.id,
+                    alternativeProviderType = alternative?.provider?.providerType,
+                    alternativeProviderName = alternative?.provider?.displayName,
+                    alternativeModelId = alternative?.model?.modelId,
+                    reason = reason,
+                    contentSnapshot = contentSnapshot,
+                    contentImageCount = contentImageCount,
+                    contentMetadata = contentMetadata,
+                    sexualScore = moderation?.categoryScores?.get("sexual"),
+                    harassmentScore = moderation?.categoryScores?.get("harassment"),
+                    categoryScoresJson = moderation?.categoryScores
+                        ?.takeIf { it.isNotEmpty() }?.let { json.encodeToString(it) },
+                    flaggedCategoriesJson = moderation?.flaggedCategories
+                        ?.takeIf { it.isNotEmpty() }?.let { json.encodeToString(it) },
+                    moderationProviderModelLabel = moderation?.providerModelLabel,
+                    moderationCheckedByApi = moderationCheckedByApi,
                 ),
             )
         }
         onRouteBlocked(route, targetLabel, category)
     }
+
+    private fun routeBlockReason(category: String, mod: ModerationResult): String =
+        when (category) {
+            "UNCHECKED" ->
+                "モデレーションで判定できなかったためfail-closedで遮断" +
+                    (mod.reason?.let { "（$it）" } ?: "")
+            else -> {
+                val score = mod.categoryScores[category]
+                "Moderation $category スコア" +
+                    (score?.let { " ${"%.4f".format(it)}" } ?: "") +
+                    " が遮断しきい値0.5以上のためOpenAI系/Anthropic系へ送らなかった"
+            }
+        }
+
+    /** Full role-labelled request text for on-device history snapshots. */
+    private fun requestSnapshot(request: LlmRequest): String =
+        request.messages.joinToString("\n\n") { message ->
+            "[${message.role}]\n${message.text}" +
+                if (message.images.isNotEmpty()) {
+                    "\n（添付画像${message.images.size}枚: " +
+                        message.images.joinToString(", ") { it.mimeType } + "）"
+                } else {
+                    ""
+                }
+        }
+
+    private fun requestImageCount(request: LlmRequest): Int =
+        request.messages.sumOf { it.images.size }
+
+    private fun requestMetadata(request: LlmRequest): String =
+        "メッセージ${request.messages.size}件" +
+            "（${request.messages.joinToString(", ") { it.role }}）" +
+            " / 画像${requestImageCount(request)}枚" +
+            " / maxTokens=${request.maxTokens} / temperature=${request.temperature}" +
+            " / expectJson=${request.expectJson} / fastTask=${request.fastTask}" +
+            " / excludeRouteBlockedFamilies=${request.excludeRouteBlockedFamilies}"
 
     /**
      * Settings assistant call: uses a user-selected registered model directly (no role routing)
@@ -237,7 +361,24 @@ class LlmRouter(
         settings: SolisSettings,
     ): RoutedImageResult {
         var target = roleRoutingManager.resolveForRole(role = ModelRole.IMAGE_GENERATION, excludeRouteBlockedFamilies = request.adultTopic)
-            ?: throw LlmCallException.NoAvailableModel("画像生成役割に利用可能なモデルがありません")
+            ?: run {
+                if (request.adultTopic) {
+                    recordRouteBlock(
+                        route = ModelRole.IMAGE_GENERATION,
+                        targetLabel = "adult-topic",
+                        category = "ADULT_TOPIC",
+                        score = null,
+                        outcome = "STOPPED",
+                        reason = "成人話題のためOpenAI系/Anthropic系を除外したが、" +
+                            "利用可能な画像生成モデルがなく停止した",
+                        contentSnapshot = request.prompt,
+                        contentImageCount = 0,
+                        contentMetadata = imageRequestMetadata(request),
+                        moderationCheckedByApi = false,
+                    )
+                }
+                throw LlmCallException.NoAvailableModel("画像生成役割に利用可能なモデルがありません")
+            }
         if (ProviderSafetyPolicy.isRouteBlockedFamily(target.provider.providerType, target.model.modelId)) {
             val mod = moderateIfConfigured(request.prompt)
             if (mod.routeBlocked) {
@@ -246,16 +387,36 @@ class LlmRouter(
                     role = ModelRole.IMAGE_GENERATION,
                     excludeRouteBlockedFamilies = true,
                 )
+                val category = mod.routeBlockCategory ?: "UNCHECKED"
                 if (alternative == null) {
                     recordRouteBlock(
-                        ModelRole.IMAGE_GENERATION, label,
-                        mod.routeBlockCategory ?: "UNCHECKED", mod.routeBlockScore, "STOPPED",
+                        route = ModelRole.IMAGE_GENERATION,
+                        targetLabel = label,
+                        category = category,
+                        score = mod.routeBlockScore,
+                        outcome = "STOPPED",
+                        target = target,
+                        reason = routeBlockReason(category, mod) + " / 代替プロバイダーなし",
+                        contentSnapshot = request.prompt,
+                        contentImageCount = 0,
+                        contentMetadata = imageRequestMetadata(request),
+                        moderation = mod,
                     )
                     throw LlmCallException.NoAvailableModel("遮断対象のため画像生成を停止しました")
                 }
                 recordRouteBlock(
-                    ModelRole.IMAGE_GENERATION, label,
-                    mod.routeBlockCategory ?: "UNCHECKED", mod.routeBlockScore, "REROUTED",
+                    route = ModelRole.IMAGE_GENERATION,
+                    targetLabel = label,
+                    category = category,
+                    score = mod.routeBlockScore,
+                    outcome = "REROUTED",
+                    target = target,
+                    alternative = alternative,
+                    reason = routeBlockReason(category, mod),
+                    contentSnapshot = request.prompt,
+                    contentImageCount = 0,
+                    contentMetadata = imageRequestMetadata(request),
+                    moderation = mod,
                 )
                 target = alternative
             }
@@ -301,6 +462,29 @@ class LlmRouter(
                 latencyMs = latency,
                 success = false,
                 safetyBlocked = e.isSafetyOrPolicyRefusal,
+                httpStatus = e.httpStatus,
+                failureKind = refusalFailureKind(e),
+                refusalReason = if (e.isAuthFailure || e.isSafetyOrPolicyRefusal) {
+                    e.message
+                } else {
+                    null
+                },
+                circuitBreakerReason = if (e.isAuthFailure || e.isSafetyOrPolicyRefusal) {
+                    e.message ?: "認証または安全拒否"
+                } else {
+                    null
+                },
+                contentSnapshot = if (e.isAuthFailure || e.isSafetyOrPolicyRefusal) {
+                    request.prompt
+                } else {
+                    null
+                },
+                contentImageCount = if (e.isAuthFailure || e.isSafetyOrPolicyRefusal) 0 else null,
+                contentMetadata = if (e.isAuthFailure || e.isSafetyOrPolicyRefusal) {
+                    imageRequestMetadata(request)
+                } else {
+                    null
+                },
             )
             if (e.isAuthFailure || e.isSafetyOrPolicyRefusal) {
                 tripCircuitBreakerOnce(target.provider, e.message ?: "認証または安全拒否")
@@ -319,39 +503,85 @@ class LlmRouter(
         val target = roleRoutingManager.resolveForRole(role = ModelRole.SAFETY_MODERATION)
             ?: return ModerationResult(allowed = true, checkedByApi = false, reason = "モデレーションAPI未設定")
         val apiKey = runCatching { cipher.decrypt(target.provider.encryptedApiKey) }.getOrNull()
-        return moderationService.moderate(
+        val result = moderationService.moderate(
             provider = target.provider,
             apiKey = apiKey,
             model = target.model,
             text = text,
             images = images,
         )
+        if (result.httpStatus == 401 || result.httpStatus == 403) {
+            // The moderation API itself refused (auth/policy). Record it in
+            // the moderation history with the checked content snapshot; the
+            // check still falls back to the local filter as before.
+            recordApiRefusalLog(
+                provider = target.provider,
+                model = target.model,
+                purpose = ModelRole.SAFETY_MODERATION,
+                httpStatus = result.httpStatus,
+                failureKind = "MODERATION_API_ERROR",
+                refusalReason = result.failureReason ?: result.reason,
+                contentSnapshot = text,
+                contentImageCount = images.size,
+                contentMetadata = "モデレーション判定モデル=${result.providerModelLabel ?: "不明"}" +
+                    " / 画像${images.size}枚" +
+                    if (images.isNotEmpty()) {
+                        "（${images.joinToString(", ") { it.mimeType }}）"
+                    } else {
+                        ""
+                    },
+            )
+        }
+        return result
     }
 
     suspend fun testConnection(
         provider: LlmProviderEntity,
         plainApiKey: String,
         model: LlmModelConfigEntity,
-    ): Result<String> = runCatching {
-        val validation = ProviderSafetyPolicy.validateEndpointUrl(provider.providerType, provider.baseUrl)
-        require(validation.isValid) { validation.errorMessage ?: "不正なURLです" }
-        if (provider.providerType == ProviderType.IDEOGRAM) {
-            // Image-only provider: dry_run price quote, no generation/billing.
-            return@runCatching ideogramProvider.testConnection(provider, plainApiKey, model)
-        }
-        val client = resolveTextClient(provider.providerType)
-        val resp = client.complete(
-            provider = provider,
-            apiKey = plainApiKey,
-            model = model,
-            request = LlmRequest(
-                messages = listOf(LlmMessage(role = "user", text = "OKとだけ返答してください。")),
-                maxTokens = 16,
-                temperature = 0.0,
-                fastTask = true,
-            ),
+    ): Result<String> {
+        val testRequest = LlmRequest(
+            messages = listOf(LlmMessage(role = "user", text = "OKとだけ返答してください。")),
+            maxTokens = 16,
+            temperature = 0.0,
+            fastTask = true,
         )
-        "接続成功 (${resp.modelId}: ${resp.text.take(30)})"
+        return try {
+            val validation = ProviderSafetyPolicy.validateEndpointUrl(
+                provider.providerType, provider.baseUrl,
+            )
+            require(validation.isValid) { validation.errorMessage ?: "不正なURLです" }
+            if (provider.providerType == ProviderType.IDEOGRAM) {
+                // Image-only provider: dry_run price quote, no generation/billing.
+                Result.success(ideogramProvider.testConnection(provider, plainApiKey, model))
+            } else {
+                val client = resolveTextClient(provider.providerType)
+                val resp = client.complete(
+                    provider = provider,
+                    apiKey = plainApiKey,
+                    model = model,
+                    request = testRequest,
+                )
+                Result.success("接続成功 (${resp.modelId}: ${resp.text.take(30)})")
+            }
+        } catch (e: LlmCallException) {
+            if (e.isAuthFailure || e.isSafetyOrPolicyRefusal) {
+                recordApiRefusalLog(
+                    provider = provider,
+                    model = model,
+                    purpose = "CONNECTION_TEST",
+                    httpStatus = e.httpStatus,
+                    failureKind = "CONNECTION_TEST_REFUSAL",
+                    refusalReason = e.message,
+                    contentSnapshot = requestSnapshot(testRequest),
+                    contentImageCount = 0,
+                    contentMetadata = "接続テスト / " + requestMetadata(testRequest),
+                )
+            }
+            Result.failure(e)
+        } catch (e: Throwable) {
+            Result.failure(e)
+        }
     }
 
     private suspend fun executeTextCall(
@@ -421,6 +651,33 @@ class LlmRouter(
                 latencyMs = latency,
                 success = false,
                 safetyBlocked = e.isSafetyOrPolicyRefusal,
+                httpStatus = e.httpStatus,
+                failureKind = refusalFailureKind(e),
+                refusalReason = if (e.isAuthFailure || e.isSafetyOrPolicyRefusal) {
+                    e.message
+                } else {
+                    null
+                },
+                circuitBreakerReason = if (e.isAuthFailure || e.isSafetyOrPolicyRefusal) {
+                    e.message ?: "認証または安全ポリシー拒否"
+                } else {
+                    null
+                },
+                contentSnapshot = if (e.isAuthFailure || e.isSafetyOrPolicyRefusal) {
+                    requestSnapshot(effectiveRequest)
+                } else {
+                    null
+                },
+                contentImageCount = if (e.isAuthFailure || e.isSafetyOrPolicyRefusal) {
+                    requestImageCount(effectiveRequest)
+                } else {
+                    null
+                },
+                contentMetadata = if (e.isAuthFailure || e.isSafetyOrPolicyRefusal) {
+                    requestMetadata(effectiveRequest)
+                } else {
+                    null
+                },
             )
             // 1-Strike Circuit Breaker: immediately pause provider on a single 401/403 or safety refusal
             if (e.isAuthFailure || e.isSafetyOrPolicyRefusal) {
@@ -430,6 +687,53 @@ class LlmRouter(
         } catch (e: Throwable) {
             quotaManager.releaseReservation(reservation)
             throw e
+        }
+    }
+
+    private fun refusalFailureKind(e: LlmCallException): String? = when {
+        e.isSafetyOrPolicyRefusal -> "SAFETY_OR_POLICY_REFUSAL"
+        e.isAuthFailure -> "AUTH_OR_FORBIDDEN"
+        else -> null
+    }
+
+    private fun imageRequestMetadata(request: ImageGenRequest): String =
+        "画像生成プロンプト / 生成画像1枚要求" +
+            " / aspectRatio=${request.aspectRatio} / resolution=${request.resolution}" +
+            " / quality=${request.quality} / adultTopic=${request.adultTopic}"
+
+    /** History row for refusals that never went through budget settlement. */
+    private suspend fun recordApiRefusalLog(
+        provider: LlmProviderEntity,
+        model: LlmModelConfigEntity,
+        purpose: String,
+        httpStatus: Int?,
+        failureKind: String,
+        refusalReason: String?,
+        contentSnapshot: String?,
+        contentImageCount: Int?,
+        contentMetadata: String?,
+    ) {
+        runCatching {
+            apiUsageDao?.insert(
+                ApiUsageLogEntity(
+                    id = UUID.randomUUID().toString(),
+                    dateKey = clock.todayDateKey(),
+                    providerId = provider.id,
+                    providerType = provider.providerType,
+                    providerName = provider.displayName,
+                    modelId = model.modelId,
+                    purpose = purpose,
+                    success = false,
+                    safetyBlocked = false,
+                    createdAt = clock.nowMs(),
+                    httpStatus = httpStatus,
+                    failureKind = failureKind,
+                    refusalReason = refusalReason,
+                    contentSnapshot = contentSnapshot,
+                    contentImageCount = contentImageCount,
+                    contentMetadata = contentMetadata,
+                ),
+            )
         }
     }
 

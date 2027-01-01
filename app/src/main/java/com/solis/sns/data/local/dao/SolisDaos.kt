@@ -842,6 +842,25 @@ interface SafetyFlagDao {
     )
     suspend fun markReactionProcessed(id: String, reactionPostId: String?, reactedAt: Long)
 
+    /** Marks a flag reaction processed and snapshots the reaction post. */
+    @Query(
+        "UPDATE safety_flags SET isReactionProcessed = 1, reactionPostId = :reactionPostId, " +
+            "reactedAt = :reactedAt, updatedAt = :reactedAt, " +
+            "reactionAuthorDisplayNameSnapshot = :authorDisplayName, " +
+            "reactionAuthorHandleSnapshot = :authorHandle, " +
+            "reactionPostContentSnapshot = :postContent, " +
+            "reactionPostCreatedAtSnapshot = :postCreatedAt WHERE id = :id",
+    )
+    suspend fun markReactionProcessedWithSnapshot(
+        id: String,
+        reactionPostId: String?,
+        reactedAt: Long,
+        authorDisplayName: String?,
+        authorHandle: String?,
+        postContent: String?,
+        postCreatedAt: Long?,
+    )
+
     @Query("DELETE FROM safety_flags WHERE postId = :postId")
     suspend fun deleteByPostId(postId: String)
 

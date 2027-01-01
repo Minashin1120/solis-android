@@ -450,7 +450,9 @@ class McpJsonRpcHandler(
                 val media = runCatching { json.decodeFromString<List<String>>(target.imageUrisJson) }.getOrDefault(emptyList())
                 media.forEach { mediaStorage.deleteMediaFile(it) }
                 mentionDao?.deleteByPostId(postId)
-                safetyFlagService?.deleteFlagsForPost(postId)
+                // The safety-flag record intentionally survives post
+                // deletion: its snapshot keeps the moderation history
+                // inspectable on device after the post is gone.
                 engagementDao.deleteNotificationsByTargetPost(postId)
                 postDao.deleteById(postId)
                 toolTextResult(id, buildJsonObject { put("post_id", postId); put("status", "deleted") }.toString())
@@ -694,6 +696,12 @@ class McpJsonRpcHandler(
                     category = mod.flaggedCategories.firstOrNull()?.uppercase() ?: "MODERATION",
                     reason = mod.reason ?: "モデレーションで検出",
                     source = "MODERATION",
+                    sexualScore = mod.categoryScores["sexual"],
+                    harassmentScore = mod.categoryScores["harassment"],
+                    categoryScores = mod.categoryScores,
+                    flaggedCategories = mod.flaggedCategories,
+                    moderationProviderModelLabel = mod.providerModelLabel,
+                    moderationCheckedByApi = mod.checkedByApi,
                 )
             }
         }
@@ -729,6 +737,7 @@ class McpJsonRpcHandler(
             category = safety.category ?: "MODERATION",
             reason = safety.reason ?: "安全検査で検出",
             source = safety.source ?: "MODERATION",
+            check = safety,
         )
         return toolErrorResult(
             id,

@@ -685,6 +685,32 @@ class McpServerTest {
                 }
             }
         }
+        override suspend fun markReactionProcessedWithSnapshot(
+            id: String,
+            reactionPostId: String?,
+            reactedAt: Long,
+            authorDisplayName: String?,
+            authorHandle: String?,
+            postContent: String?,
+            postCreatedAt: Long?,
+        ) {
+            items.value = items.value.map {
+                if (it.id == id) {
+                    it.copy(
+                        isReactionProcessed = true,
+                        reactionPostId = reactionPostId,
+                        reactedAt = reactedAt,
+                        updatedAt = reactedAt,
+                        reactionAuthorDisplayNameSnapshot = authorDisplayName,
+                        reactionAuthorHandleSnapshot = authorHandle,
+                        reactionPostContentSnapshot = postContent,
+                        reactionPostCreatedAtSnapshot = postCreatedAt,
+                    )
+                } else {
+                    it
+                }
+            }
+        }
         override suspend fun deleteByPostId(postId: String) {
             items.value = items.value.filterNot { it.postId == postId }
         }

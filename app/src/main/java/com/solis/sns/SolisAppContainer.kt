@@ -95,6 +95,7 @@ class SolisAppContainer(
             )
         },
         routeBlockHistoryDao = database.routeBlockHistoryDao(),
+        apiUsageDao = database.apiUsageDao(),
         onRouteBlocked = { route, targetLabel, category ->
             notificationHelper.notifySafetyAlert(
                 title = "Solis 遮断: $route",

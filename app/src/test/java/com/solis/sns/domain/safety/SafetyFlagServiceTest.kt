@@ -8,6 +8,7 @@ import com.solis.sns.data.local.SolisDatabase
 import com.solis.sns.data.local.entity.AccountEntity
 import com.solis.sns.data.local.entity.ApiUsageLogEntity
 import com.solis.sns.data.local.entity.PostEntity
+import com.solis.sns.data.local.entity.RouteBlockHistoryEntity
 import com.solis.sns.data.local.entity.SafetyFlagEntity
 import com.solis.sns.data.local.entity.SafetyFlagSource
 import com.solis.sns.data.local.entity.SafetyFlagStatus
@@ -111,6 +112,12 @@ class SafetyFlagServiceTest {
             )
             assertEquals(author.id, flag.authorAccountId)
             assertTrue(db.postDao().getById(flagged.id)!!.isHiddenBySafety)
+            // Full on-device snapshot for the moderation history.
+            assertEquals(author.displayName, flag.authorDisplayNameSnapshot)
+            assertEquals(author.handle, flag.authorHandleSnapshot)
+            assertEquals(flagged.content, flag.postContentSnapshot)
+            assertEquals("NORMAL", flag.postKindSnapshot)
+            assertEquals(0, flag.postImageCountSnapshot)
         }
 
         val notifications = db.engagementDao().getAllNotifications()
@@ -158,6 +165,9 @@ class SafetyFlagServiceTest {
         assertEquals(SafetyAppealOutcomeType.UPHELD, result.type)
         assertEquals(1, result.flag!!.appealCount)
         assertEquals(SafetyFlagStatus.UPHELD, result.flag.status)
+        assertEquals("UPHELD", result.flag.lastAppealOutcome)
+        assertTrue(result.flag.lastAppealDetail.orEmpty().contains("SELF_HARM"))
+        assertTrue(result.flag.lastAppealAttemptAt != null)
         assertTrue(db.postDao().getById(flagged.id)!!.isHiddenBySafety)
         assertTrue(
             db.engagementDao().getAllNotifications()
@@ -184,6 +194,9 @@ class SafetyFlagServiceTest {
         val result = service.appeal(flag.id)
         assertEquals(SafetyAppealOutcomeType.UNAVAILABLE, result.type)
         assertEquals(0, db.safetyFlagDao().getById(flag.id)!!.appealCount)
+        // The unavailable attempt is still recorded for the history.
+        assertEquals("UNAVAILABLE", result.flag!!.lastAppealOutcome)
+        assertTrue(result.flag.lastAppealDetail.orEmpty().isNotBlank())
         assertTrue(
             db.engagementDao().getAllNotifications()
                 .none { it.type == "SAFETY_APPEAL_RESULT" },
@@ -265,21 +278,59 @@ class SafetyFlagServiceTest {
             log("represented", SafetyBlockHistory.PRE_PUBLISH_SAFETY_BLOCK_PURPOSE, 1_000L),
             // Provider safety refusal: no flag row, kept as unlinked record.
             log("refusal", "POST_GENERATION_GENERAL", 2_000L),
+            // 401/403 auth failure: not safetyBlocked, still history.
+            ApiUsageLogEntity(
+                id = "forbidden",
+                dateKey = "2027-01-01",
+                providerId = "prov_1",
+                modelId = "model_1",
+                purpose = "POST_GENERATION_GENERAL",
+                success = false,
+                safetyBlocked = false,
+                createdAt = 2_500L,
+                httpStatus = 403,
+                failureKind = "AUTH_OR_FORBIDDEN",
+                refusalReason = "秘密の拒否理由",
+                circuitBreakerReason = "秘密の停止理由",
+                contentSnapshot = "秘密の送信内容",
+            ),
             log("ok", "POST_GENERATION_GENERAL", 3_000L, blocked = false),
         )
+        val routeBlocks = listOf(
+            RouteBlockHistoryEntity(
+                id = "route_1",
+                route = "POST_TEXT_ANALYSIS",
+                targetLabel = "秘密の対象",
+                category = "sexual",
+                score = 0.9,
+                outcome = "REROUTED",
+                createdAt = 2_600L,
+                reason = "秘密の遮断理由",
+                contentSnapshot = "秘密の遮断内容",
+            ),
+        )
 
-        val summary = SafetyBlockHistory.summarize(listOf(flag), logs)
+        val summary = SafetyBlockHistory.summarize(listOf(flag), logs, routeBlocks)
         assertEquals(1, summary.flagCount)
-        assertEquals(2, summary.unlinkedUsageLogCount)
-        assertEquals(3, summary.totalCount)
+        assertEquals(3, summary.unlinkedUsageLogCount)
+        assertEquals(1, summary.routeBlockCount)
+        assertEquals(4, summary.totalCount)
         assertEquals(
-            listOf("refusal", "legacy"),
+            listOf("forbidden", "refusal", "legacy"),
             SafetyBlockHistory.unlinkedUsageLogs(listOf(flag), logs).map { it.id },
         )
 
-        val assistant = SafetyBlockHistory.assistantSummary(listOf(flag), logs)
-        assertTrue(assistant.contains("安全ブロック合計: 3件"))
+        val assistant = SafetyBlockHistory.assistantSummary(listOf(flag), logs, routeBlocks)
+        assertTrue(assistant.contains("安全ブロック合計: 4件"))
+        assertTrue(assistant.contains("遮断履歴: 1件"))
+        assertTrue(assistant.contains("ブラックリスト"))
         assertFalse(assistant.contains("秘密の理由"))
+        assertFalse(assistant.contains("秘密の拒否理由"))
+        assertFalse(assistant.contains("秘密の停止理由"))
+        assertFalse(assistant.contains("秘密の送信内容"))
+        assertFalse(assistant.contains("秘密の遮断理由"))
+        assertFalse(assistant.contains("秘密の遮断内容"))
+        assertFalse(assistant.contains("秘密の対象"))
         assertFalse(assistant.contains("post_1"))
         assertFalse(assistant.contains("ai_1"))
     }

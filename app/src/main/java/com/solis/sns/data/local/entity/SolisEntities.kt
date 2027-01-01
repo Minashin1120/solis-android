@@ -277,9 +277,15 @@ object SafetyFlagSource {
  * A safety flag on a post by any author (human owner, autonomous AI, or
  * external MCP agent). The flagged post is stored safety-hidden: it is not
  * shown in timelines/profiles/search and its body is never sent to an
- * external API as generation or analysis context. Only the metadata in this
- * row (author, category, source, appeal state) may leave the device, for
- * example so a resident can react to the fact that a flag happened.
+ * external API as generation or analysis context.
+ *
+ * Since DB v13 the row also carries an on-device moderation-history snapshot
+ * (author/post identity, body, checked text, scores, appeal and reaction
+ * detail) so the owner can inspect the full record in the moderation
+ * history even after the post itself is deleted. Snapshot/detail fields are
+ * blacklisted from the settings assistant (see SettingsBlacklist) and must
+ * never be sent to an external model; resident flag reactions still use
+ * metadata only (category/source/status), never the snapshot body.
  * [sideEffectsApplied] records whether mentions/reply counts were already
  * applied before the flag (analysis flags) or still need applying if an
  * appeal overturns a pre-publish flag.
@@ -313,6 +319,40 @@ data class SafetyFlagEntity(
     val reactedAt: Long? = null,
     val createdAt: Long,
     val updatedAt: Long,
+    // v13 moderation-history detail snapshot. Null on rows recorded before
+    // v13 (the migration backfills what the surviving post/account rows
+    // still prove; anything else stays null and is shown as unrecorded).
+    val authorDisplayNameSnapshot: String? = null,
+    val authorHandleSnapshot: String? = null,
+    /** HUMAN_OWNER / EXTERNAL_AGENT / AI_RESIDENT at flag time. */
+    val authorKindSnapshot: String? = null,
+    /** NORMAL / REPLY / REPOST / QUOTE (combinations joined with '+'). */
+    val postKindSnapshot: String? = null,
+    val postContentSnapshot: String? = null,
+    /** Exact text handed to the safety check when it differs from the post. */
+    val checkedContentSnapshot: String? = null,
+    val postImageCountSnapshot: Int? = null,
+    val postIsAiGeneratedImageSnapshot: Boolean? = null,
+    val postGeneratedByModelLabelSnapshot: String? = null,
+    val postCreatedAtSnapshot: Long? = null,
+    val postReplyToPostIdSnapshot: String? = null,
+    val postRepostOfPostIdSnapshot: String? = null,
+    val postQuoteOfPostIdSnapshot: String? = null,
+    val sexualScore: Double? = null,
+    val harassmentScore: Double? = null,
+    /** JSON object of every moderation category score, when checked. */
+    val categoryScoresJson: String? = null,
+    /** JSON array of every flagged moderation category, when checked. */
+    val flaggedCategoriesJson: String? = null,
+    val moderationProviderModelLabel: String? = null,
+    val lastAppealAttemptAt: Long? = null,
+    /** OVERTURNED / UPHELD / UNAVAILABLE for the latest appeal attempt. */
+    val lastAppealOutcome: String? = null,
+    val lastAppealDetail: String? = null,
+    val reactionAuthorDisplayNameSnapshot: String? = null,
+    val reactionAuthorHandleSnapshot: String? = null,
+    val reactionPostContentSnapshot: String? = null,
+    val reactionPostCreatedAtSnapshot: Long? = null,
 )
 
 @Entity(tableName = "llm_providers")
@@ -527,6 +567,25 @@ data class ApiUsageLogEntity(
     val providerType: String = "",
     /** Provider display-name snapshot at call time. */
     val providerName: String = "",
+    // v13 refusal/403 detail for the on-device moderation history. Null on
+    // successful calls and on rows recorded before v13. These fields are
+    // blacklisted from the settings assistant (aggregate counts only).
+    val httpStatus: Int? = null,
+    /** AUTH_OR_FORBIDDEN / SAFETY_OR_POLICY_REFUSAL / PRE_PUBLISH_SAFETY_BLOCK / MODERATION_API_ERROR / CONNECTION_TEST_REFUSAL. */
+    val failureKind: String? = null,
+    val refusalReason: String? = null,
+    val circuitBreakerReason: String? = null,
+    /** Full request text snapshot (role-labelled) for refusal records. */
+    val contentSnapshot: String? = null,
+    val contentImageCount: Int? = null,
+    val contentMetadata: String? = null,
+    val safetyCategory: String? = null,
+    val safetySource: String? = null,
+    val sexualScore: Double? = null,
+    val harassmentScore: Double? = null,
+    val categoryScoresJson: String? = null,
+    val flaggedCategoriesJson: String? = null,
+    val moderationProviderModelLabel: String? = null,
 )
 
 /**
@@ -593,7 +652,13 @@ data class SettingsChatMessageEntity(
 /**
  * One route-block event: content past light NSFW / rough abuse (or
  * unchecked content) was kept away from an OpenAI/Anthropic-family API.
- * Metadata only; never stores the blocked body.
+ *
+ * Since DB v13 the row also stores the blocked content snapshot, the exact
+ * target/alternative provider+model, the reason, and every moderation
+ * score, so the owner can inspect the full event in the on-device
+ * moderation history. Detail fields are blacklisted from the settings
+ * assistant and must never be sent to an external model. Rows recorded
+ * before v13 keep null detail fields (shown as unrecorded).
  */
 @Serializable
 @Entity(
@@ -612,4 +677,26 @@ data class RouteBlockHistoryEntity(
     /** What happened instead: SKIPPED / REROUTED / STOPPED. */
     val outcome: String,
     val createdAt: Long,
+    // v13 moderation-history detail (null on pre-v13 rows).
+    val targetProviderId: String? = null,
+    val targetProviderType: String? = null,
+    val targetProviderName: String? = null,
+    val targetModelId: String? = null,
+    /** Provider/model the content was rerouted to, when outcome is REROUTED. */
+    val alternativeLabel: String? = null,
+    val alternativeProviderId: String? = null,
+    val alternativeProviderType: String? = null,
+    val alternativeProviderName: String? = null,
+    val alternativeModelId: String? = null,
+    val reason: String? = null,
+    /** Full blocked request text snapshot (role-labelled), or image prompt. */
+    val contentSnapshot: String? = null,
+    val contentImageCount: Int? = null,
+    val contentMetadata: String? = null,
+    val sexualScore: Double? = null,
+    val harassmentScore: Double? = null,
+    val categoryScoresJson: String? = null,
+    val flaggedCategoriesJson: String? = null,
+    val moderationProviderModelLabel: String? = null,
+    val moderationCheckedByApi: Boolean? = null,
 )

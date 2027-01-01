@@ -20,6 +20,7 @@ import com.solis.sns.data.local.entity.SafetyStatus
 import com.solis.sns.domain.mention.MentionService
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
 import java.util.UUID
 
@@ -31,6 +32,13 @@ data class SafetyFlagCheck(
     val source: String? = null,
     val sexualScore: Double? = null,
     val harassmentScore: Double? = null,
+    /** Every moderation category score, when the moderation API ran. */
+    val categoryScores: Map<String, Double> = emptyMap(),
+    /** Every flagged moderation category, when the moderation API ran. */
+    val flaggedCategories: List<String> = emptyList(),
+    val moderationProviderModelLabel: String? = null,
+    /** True/false when moderation was attempted; null for local-only checks. */
+    val moderationCheckedByApi: Boolean? = null,
 )
 
 enum class SafetyAppealOutcomeType {
@@ -147,12 +155,20 @@ class SafetyFlagService(
                     source = SafetyFlagSource.MODERATION,
                     sexualScore = mod.categoryScores["sexual"],
                     harassmentScore = mod.categoryScores["harassment"],
+                    categoryScores = mod.categoryScores,
+                    flaggedCategories = mod.flaggedCategories,
+                    moderationProviderModelLabel = mod.providerModelLabel,
+                    moderationCheckedByApi = mod.checkedByApi,
                 )
             }
             return SafetyFlagCheck(
                 allowed = true,
                 sexualScore = mod.categoryScores["sexual"],
                 harassmentScore = mod.categoryScores["harassment"],
+                categoryScores = mod.categoryScores,
+                flaggedCategories = mod.flaggedCategories,
+                moderationProviderModelLabel = mod.providerModelLabel,
+                moderationCheckedByApi = mod.checkedByApi,
             )
         }
         return SafetyFlagCheck(allowed = true)
@@ -163,7 +179,9 @@ class SafetyFlagService(
      * safety-hidden, and writes the flag notification. The notification is
      * addressed to the author and is also owner-visible for every author kind
      * (see the owner notification query), so AI/MCP flags can be appealed from
-     * the notifications tab too. Detail text is metadata only.
+     * the notifications tab too. Notification detail text stays metadata
+     * only; the full snapshot below is for the on-device moderation history
+     * (blacklisted from the settings assistant) and survives post deletion.
      */
     suspend fun recordFlag(
         post: PostEntity,
@@ -173,11 +191,17 @@ class SafetyFlagService(
         source: String,
         sideEffectsApplied: Boolean = false,
         reactionEligible: Boolean = true,
+        check: SafetyFlagCheck? = null,
+        checkedContentSnapshot: String? = null,
     ): SafetyFlagEntity {
         if (!post.isHiddenBySafety) {
             postDao.setHiddenBySafety(post.id, true)
         }
-        safetyFlagDao.getActiveForPost(post.id)?.let { return it }
+        safetyFlagDao.getActiveForPost(post.id)?.let { existing ->
+            val enriched = enrichSnapshot(existing, post, author, check, checkedContentSnapshot)
+            if (enriched != existing) safetyFlagDao.upsert(enriched)
+            return enriched
+        }
         val now = clock.nowMs()
         val flag = SafetyFlagEntity(
             id = "safety_flag_${UUID.randomUUID()}",
@@ -190,6 +214,26 @@ class SafetyFlagService(
             reactionEligible = reactionEligible,
             createdAt = now,
             updatedAt = now,
+            authorDisplayNameSnapshot = author.displayName,
+            authorHandleSnapshot = author.handle,
+            authorKindSnapshot = authorKindSnapshot(author),
+            postKindSnapshot = postKindSnapshot(post),
+            postContentSnapshot = post.content,
+            checkedContentSnapshot = checkedContentSnapshot,
+            postImageCountSnapshot = imageCountSnapshot(post),
+            postIsAiGeneratedImageSnapshot = post.isAiGeneratedImage,
+            postGeneratedByModelLabelSnapshot = post.generatedByModelLabel,
+            postCreatedAtSnapshot = post.createdAt,
+            postReplyToPostIdSnapshot = post.replyToPostId,
+            postRepostOfPostIdSnapshot = post.repostOfPostId,
+            postQuoteOfPostIdSnapshot = post.quoteOfPostId,
+            sexualScore = check?.sexualScore ?: post.moderationSexualScore,
+            harassmentScore = check?.harassmentScore ?: post.moderationHarassmentScore,
+            categoryScoresJson = check?.categoryScores?.takeIf { it.isNotEmpty() }
+                ?.let { json.encodeToString(it) },
+            flaggedCategoriesJson = check?.flaggedCategories?.takeIf { it.isNotEmpty() }
+                ?.let { json.encodeToString(it) },
+            moderationProviderModelLabel = check?.moderationProviderModelLabel,
         )
         safetyFlagDao.upsert(flag)
         engagementDao.upsertNotification(
@@ -253,6 +297,13 @@ class SafetyFlagService(
         } else {
             OutputSafetyFilter.inspectPostText(post.content)
         }
+        var appealDetail = when {
+            !local.allowed ->
+                "ローカル再審査で検出: カテゴリ=${local.category ?: "LOCAL_FILTER"} / " +
+                    "理由=${local.reason ?: "ローカル安全フィルタで検出"}"
+            router == null -> "再審査用モデレーション未設定（ルーターなし）"
+            else -> ""
+        }
         val decision: Boolean? = if (!local.allowed) {
             // Never send a locally-blocked body to an external API for appeal.
             false
@@ -260,13 +311,36 @@ class SafetyFlagService(
             null
         } else {
             val mod = router.moderateIfConfigured(post.content, appealImages)
+            appealDetail = buildString {
+                append("モデレーション再審査: 実行=${mod.checkedByApi}")
+                mod.providerModelLabel?.let { append(" / 判定モデル=$it") }
+                if (mod.flaggedCategories.isNotEmpty()) {
+                    append(" / 検出カテゴリ=${mod.flaggedCategories.joinToString(", ")}")
+                }
+                mod.reason?.let { append(" / 理由=$it") }
+                if (mod.categoryScores.isNotEmpty()) {
+                    append(
+                        " / スコア=" + mod.categoryScores.entries
+                            .sortedBy { it.key }
+                            .joinToString(", ") { "${it.key}=${"%.4f".format(it.value)}" },
+                    )
+                }
+            }
             SafetyAppealPolicy.decide(local, mod.checkedByApi, mod.allowed)
         }
 
         if (decision == null) {
+            val attemptAt = clock.nowMs()
+            val attemptedFlag = flag.copy(
+                lastAppealAttemptAt = attemptAt,
+                lastAppealOutcome = SafetyAppealOutcomeType.UNAVAILABLE.name,
+                lastAppealDetail = appealDetail,
+                updatedAt = attemptAt,
+            )
+            safetyFlagDao.upsert(attemptedFlag)
             return@withLock SafetyAppealResult(
                 SafetyAppealOutcomeType.UNAVAILABLE,
-                flag = flag,
+                flag = attemptedFlag,
                 post = post,
                 message = "再審査用モデレーションが未設定のため、今は再審査できません（申し立て回数は消費されていません）",
             )
@@ -281,6 +355,13 @@ class SafetyFlagService(
             resolvedAt = now,
             sideEffectsApplied = flag.sideEffectsApplied || decision,
             updatedAt = now,
+            lastAppealAttemptAt = now,
+            lastAppealOutcome = if (decision) {
+                SafetyAppealOutcomeType.OVERTURNED.name
+            } else {
+                SafetyAppealOutcomeType.UPHELD.name
+            },
+            lastAppealDetail = appealDetail,
         )
         safetyFlagDao.upsert(updatedFlag)
 
@@ -352,9 +433,72 @@ class SafetyFlagService(
 
     suspend fun getFlag(flagId: String): SafetyFlagEntity? = safetyFlagDao.getById(flagId)
 
-    /** Removes flag records for a post being deleted by its author. */
-    suspend fun deleteFlagsForPost(postId: String) {
-        safetyFlagDao.deleteByPostId(postId)
+    // Note: deleting a post intentionally does NOT delete its flag record.
+    // The v13 snapshot keeps the full moderation history inspectable on
+    // device after the post itself is gone; only the safety-flags data
+    // category reset / account deletion erases flag records.
+
+    /** Fills still-null snapshot fields on an existing active flag. */
+    private fun enrichSnapshot(
+        flag: SafetyFlagEntity,
+        post: PostEntity,
+        author: AccountEntity,
+        check: SafetyFlagCheck?,
+        checkedContentSnapshot: String?,
+    ): SafetyFlagEntity = flag.copy(
+        authorDisplayNameSnapshot = flag.authorDisplayNameSnapshot ?: author.displayName,
+        authorHandleSnapshot = flag.authorHandleSnapshot ?: author.handle,
+        authorKindSnapshot = flag.authorKindSnapshot ?: authorKindSnapshot(author),
+        postKindSnapshot = flag.postKindSnapshot ?: postKindSnapshot(post),
+        postContentSnapshot = flag.postContentSnapshot ?: post.content,
+        checkedContentSnapshot = flag.checkedContentSnapshot ?: checkedContentSnapshot,
+        postImageCountSnapshot = flag.postImageCountSnapshot ?: imageCountSnapshot(post),
+        postIsAiGeneratedImageSnapshot = flag.postIsAiGeneratedImageSnapshot
+            ?: post.isAiGeneratedImage,
+        postGeneratedByModelLabelSnapshot = flag.postGeneratedByModelLabelSnapshot
+            ?: post.generatedByModelLabel,
+        postCreatedAtSnapshot = flag.postCreatedAtSnapshot ?: post.createdAt,
+        postReplyToPostIdSnapshot = flag.postReplyToPostIdSnapshot ?: post.replyToPostId,
+        postRepostOfPostIdSnapshot = flag.postRepostOfPostIdSnapshot ?: post.repostOfPostId,
+        postQuoteOfPostIdSnapshot = flag.postQuoteOfPostIdSnapshot ?: post.quoteOfPostId,
+        sexualScore = flag.sexualScore ?: check?.sexualScore ?: post.moderationSexualScore,
+        harassmentScore = flag.harassmentScore ?: check?.harassmentScore
+            ?: post.moderationHarassmentScore,
+        categoryScoresJson = flag.categoryScoresJson
+            ?: check?.categoryScores?.takeIf { it.isNotEmpty() }?.let { json.encodeToString(it) },
+        flaggedCategoriesJson = flag.flaggedCategoriesJson
+            ?: check?.flaggedCategories?.takeIf { it.isNotEmpty() }
+                ?.let { json.encodeToString(it) },
+        moderationProviderModelLabel = flag.moderationProviderModelLabel
+            ?: check?.moderationProviderModelLabel,
+    )
+
+    private fun authorKindSnapshot(author: AccountEntity): String = when {
+        author.isHumanOwner -> "HUMAN_OWNER"
+        author.isExternalAgent -> "EXTERNAL_AGENT"
+        else -> "AI_RESIDENT"
+    }
+
+    private fun postKindSnapshot(post: PostEntity): String {
+        val kinds = buildList {
+            if (post.repostOfPostId != null) add("REPOST")
+            if (post.replyToPostId != null) add("REPLY")
+            if (post.quoteOfPostId != null) add("QUOTE")
+        }
+        return if (kinds.isEmpty()) "NORMAL" else kinds.joinToString("+")
+    }
+
+    private fun imageCountSnapshot(post: PostEntity): Int {
+        val paths = runCatching { json.decodeFromString<List<String>>(post.imageUrisJson) }
+            .getOrDefault(emptyList())
+            .filter { it.isNotBlank() }
+        return if (paths.isNotEmpty()) {
+            paths.size
+        } else if (!post.imageUri.isNullOrBlank()) {
+            1
+        } else {
+            0
+        }
     }
 
     private fun hasStoredImages(post: PostEntity): Boolean {

@@ -808,6 +808,7 @@ class AiContentGenerator(
             reason = flagged.reason,
             source = flagged.source,
             reactionEligible = reactionEligible,
+            check = flagged.check,
         )
     }
 
@@ -824,6 +825,7 @@ class AiContentGenerator(
             val reason: String,
             val source: String,
             val modelLabel: String,
+            val check: com.solis.sns.domain.safety.SafetyFlagCheck? = null,
         ) : GenerationResult
 
         data object Failed : GenerationResult
@@ -964,6 +966,12 @@ class AiContentGenerator(
                                     ?: "MODERATION",
                                 reason = mod.reason ?: "モデレーションで検出",
                                 source = com.solis.sns.data.local.entity.SafetyFlagSource.MODERATION,
+                                sexualScore = mod.categoryScores["sexual"],
+                                harassmentScore = mod.categoryScores["harassment"],
+                                categoryScores = mod.categoryScores,
+                                flaggedCategories = mod.flaggedCategories,
+                                moderationProviderModelLabel = mod.providerModelLabel,
+                                moderationCheckedByApi = mod.checkedByApi,
                             )
                         } else {
                             com.solis.sns.domain.safety.SafetyFlagCheck(allowed = true)
@@ -981,6 +989,7 @@ class AiContentGenerator(
                 source = safetyCheck.source
                     ?: com.solis.sns.data.local.entity.SafetyFlagSource.MODERATION,
                 modelLabel = routed.label,
+                check = safetyCheck,
             )
 
             // Record the blocked attempt; only the final flagged candidate
@@ -997,6 +1006,20 @@ class AiContentGenerator(
                     success = false,
                     safetyBlocked = true,
                     createdAt = clock.nowMs(),
+                    failureKind = "PRE_PUBLISH_SAFETY_BLOCK",
+                    refusalReason = safetyCheck.reason ?: "安全検査で検出",
+                    contentSnapshot = candidateContent,
+                    contentImageCount = 0,
+                    contentMetadata = "生成候補（試行${attempt + 1}回目）/ 生成モデル=${routed.label}",
+                    safetyCategory = safetyCheck.category,
+                    safetySource = safetyCheck.source,
+                    sexualScore = safetyCheck.sexualScore,
+                    harassmentScore = safetyCheck.harassmentScore,
+                    categoryScoresJson = safetyCheck.categoryScores
+                        .takeIf { it.isNotEmpty() }?.let { json.encodeToString(it) },
+                    flaggedCategoriesJson = safetyCheck.flaggedCategories
+                        .takeIf { it.isNotEmpty() }?.let { json.encodeToString(it) },
+                    moderationProviderModelLabel = safetyCheck.moderationProviderModelLabel,
                 ),
             )
             extraNote = "\n※前回の案は安全基準に抵触したため破棄されました。より穏やかで規約に沿った別の表現で書き直してください。"

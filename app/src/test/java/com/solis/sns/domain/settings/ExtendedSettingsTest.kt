@@ -7,7 +7,11 @@ import com.solis.sns.data.local.entity.McpAgentKeyEntity
 import com.solis.sns.data.local.entity.McpAgentTokenEntity
 import com.solis.sns.data.local.entity.ModelCapability
 import com.solis.sns.data.local.entity.ModelRole
+import com.solis.sns.data.local.entity.ApiUsageLogEntity
 import com.solis.sns.data.local.entity.ModelRoleAssignmentEntity
+import com.solis.sns.data.local.entity.RouteBlockHistoryEntity
+import com.solis.sns.data.local.entity.SafetyFlagEntity
+import com.solis.sns.domain.safety.SafetyBlockHistory
 import com.solis.sns.data.local.prefs.SolisSettings
 import java.lang.reflect.Modifier
 import org.junit.Assert.assertEquals
@@ -302,10 +306,104 @@ class ExtendedSettingsTest {
             ),
             SettingsBlacklist.mcpAgentKeyFields,
         )
+        // Moderation detail is fully blacklisted: no field is covered, so
+        // any new detail field fails here until it is blacklisted too.
+        assertCovered(
+            SafetyFlagEntity::class.java,
+            emptySet(),
+            SettingsBlacklist.safetyFlagFields,
+        )
+        assertCovered(
+            RouteBlockHistoryEntity::class.java,
+            emptySet(),
+            SettingsBlacklist.routeBlockHistoryFields,
+        )
+        assertCovered(
+            ApiUsageLogEntity::class.java,
+            emptySet(),
+            SettingsBlacklist.apiUsageLogFields,
+        )
         assertCovered(
             AlgorithmWeightVersionEntity::class.java,
             setOf("version", "weightsJson", "rationale", "isActive"),
             SettingsBlacklist.weightVersionFields,
         )
+    }
+
+    @Test
+    fun `moderation detail never reaches settings chat reference or summary`() {
+        val flag = SafetyFlagEntity(
+            id = "flag_secret_id",
+            postId = "post_secret_id",
+            authorAccountId = "author_secret_id",
+            category = "MODERATION",
+            reason = "SECRET_FLAG_REASON",
+            source = "MODERATION",
+            createdAt = 1_000L,
+            updatedAt = 1_000L,
+            authorDisplayNameSnapshot = "SECRET_AUTHOR_NAME",
+            postContentSnapshot = "SECRET_FLAG_BODY",
+            checkedContentSnapshot = "SECRET_CHECKED_TEXT",
+            sexualScore = 0.9876,
+            categoryScoresJson = "{\"sexual\":0.9876}",
+            lastAppealDetail = "SECRET_APPEAL_DETAIL",
+            reactionPostContentSnapshot = "SECRET_REACTION_BODY",
+        )
+        val routeBlock = RouteBlockHistoryEntity(
+            id = "route_secret_id",
+            route = "POST_TEXT_ANALYSIS",
+            targetLabel = "SECRET_TARGET_LABEL",
+            category = "sexual",
+            score = 0.8765,
+            outcome = "REROUTED",
+            createdAt = 2_000L,
+            alternativeLabel = "SECRET_ALTERNATIVE_LABEL",
+            reason = "SECRET_ROUTE_REASON",
+            contentSnapshot = "SECRET_BLOCKED_CONTENT",
+        )
+        val refusal = ApiUsageLogEntity(
+            id = "log_secret_id",
+            dateKey = "2027-01-01",
+            providerId = "provider_secret_id",
+            modelId = "model_secret_id",
+            purpose = "POST_GENERATION_GENERAL",
+            success = false,
+            safetyBlocked = true,
+            createdAt = 3_000L,
+            httpStatus = 403,
+            failureKind = "SAFETY_OR_POLICY_REFUSAL",
+            refusalReason = "SECRET_REFUSAL_REASON",
+            circuitBreakerReason = "SECRET_CIRCUIT_REASON",
+            contentSnapshot = "SECRET_SENT_CONTENT",
+        )
+        val summary = SafetyBlockHistory.assistantSummary(
+            flags = listOf(flag),
+            usageLogs = listOf(refusal),
+            routeBlocks = listOf(routeBlock),
+        )
+        val snap = snapshot()
+        val settings = SolisSettings()
+        val reference = ExtendedSettings.buildReferenceText(
+            snap, settings, ExtendedSettings.descriptors(snap, settings),
+        )
+        val secrets = listOf(
+            "flag_secret_id", "post_secret_id", "author_secret_id",
+            "SECRET_FLAG_REASON", "SECRET_AUTHOR_NAME", "SECRET_FLAG_BODY",
+            "SECRET_CHECKED_TEXT", "0.9876", "SECRET_APPEAL_DETAIL",
+            "SECRET_REACTION_BODY", "route_secret_id", "SECRET_TARGET_LABEL",
+            "SECRET_ALTERNATIVE_LABEL", "SECRET_ROUTE_REASON",
+            "SECRET_BLOCKED_CONTENT", "log_secret_id", "provider_secret_id",
+            "model_secret_id", "SECRET_REFUSAL_REASON", "SECRET_CIRCUIT_REASON",
+            "SECRET_SENT_CONTENT",
+        )
+        secrets.forEach { secret ->
+            assertFalse("summary leaked $secret", summary.contains(secret))
+            assertFalse("reference leaked $secret", reference.contains(secret))
+        }
+        // Aggregates and the blacklist notice are present instead.
+        assertTrue(summary.contains("ブラックリスト"))
+        assertTrue(summary.contains("フラグ記録"))
+        assertTrue(summary.contains("遮断履歴: 1件"))
+        assertTrue(reference.contains("ブラックリスト"))
     }
 }

@@ -177,6 +177,14 @@ class ApiQuotaManager(
         latencyMs: Long,
         success: Boolean,
         safetyBlocked: Boolean = false,
+        // v13 refusal/403 detail for the on-device moderation history.
+        httpStatus: Int? = null,
+        failureKind: String? = null,
+        refusalReason: String? = null,
+        circuitBreakerReason: String? = null,
+        contentSnapshot: String? = null,
+        contentImageCount: Int? = null,
+        contentMetadata: String? = null,
     ) = mutex.withLock {
         val now = clock.nowMs()
         activeReservations.remove(reservation.id)
@@ -208,6 +216,13 @@ class ApiQuotaManager(
                 reasoningTokens = usage.reasoningTokens,
                 providerType = reservation.providerType,
                 providerName = reservation.providerName,
+                httpStatus = httpStatus,
+                failureKind = failureKind,
+                refusalReason = refusalReason,
+                circuitBreakerReason = circuitBreakerReason,
+                contentSnapshot = contentSnapshot,
+                contentImageCount = contentImageCount,
+                contentMetadata = contentMetadata,
             ),
         )
 

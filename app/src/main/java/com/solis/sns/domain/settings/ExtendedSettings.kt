@@ -27,9 +27,10 @@ import kotlinx.serialization.json.Json
  * Blacklist-default-allow (see [SettingsBlacklist]): everything shown on
  * the settings / detail screens is referenceable and changeable from the
  * settings chat unless blacklisted. Secrets (API keys, tokens, private
- * keys, instance IDs) and ban-risk content (safety-flag bodies and
- * violation reasons) are never included here; moderation stays aggregate
- * counts only via the existing summary.
+ * keys, instance IDs) and all moderation detail (safety-flag bodies,
+ * reasons, scores and targets; route-block content; refusal and
+ * circuit-breaker reasons) are never included here; moderation stays
+ * aggregate counts only via the existing summary.
  */
 
 /** How an extended change is applied once the user confirms the diff card. */
@@ -926,6 +927,6 @@ object ExtendedSettings {
         appendLine("## データ管理・利用規約")
         appendLine("- エクスポート/インポート/初期化はファイル選択やパスワード入力を伴うため、このチャットからは実行できない。設定画面のデータ管理へ案内する")
         appendLine("- 利用規約・プロバイダーポリシーは設定の「利用規約」画面で確認できる")
-        appendLine("- モデレーション履歴の本文・理由等の違反内容は渡されない。集計のみが別途与えられる")
+        appendLine("- モデレーション履歴の詳細（本文・理由・スコア・対象住民/投稿・遮断内容・拒否理由・サーキットブレーカー停止理由）はブラックリスト対象で渡されない。集計のみが別途与えられる")
     }.trimEnd()
 }

@@ -714,7 +714,7 @@ object SettingsRegistry {
             key = "moderation",
             category = SettingCategory.MODERATION,
             nameJa = "モデレーション履歴",
-            descriptionJa = "安全フラグ・ブロック履歴の閲覧専用一覧（いつ・誰の・どの投稿/生成が・どの理由カテゴリで止まったか）。本文は端末内表示のみで外部APIへ送らない。解除などの管理操作はなく、異議申し立ては通知画面から行う",
+            descriptionJa = "安全フラグ・遮断・API拒否/403履歴の閲覧専用一覧。本文・理由・スコア・対象・遮断内容・拒否/停止理由まで端末内でのみ細かく表示し、外部APIへ送らない（設定アシスタントには集計のみで詳細はブラックリスト）。解除などの管理操作はなく、異議申し立ては通知画面から行う",
         ),
         SettingNavItem(
             key = "terms",
@@ -879,8 +879,10 @@ object SettingsRegistry {
  * by default. Only the entries registered here are excluded, each with a
  * reason: secrets (API keys, tokens, private keys, instance IDs) and
  * content that could get the user's provider account banned if sent to an
- * external model (safety-flag bodies and violation reasons are aggregate
- * counts only, never the content itself).
+ * external model. All moderation detail (safety-flag bodies/reasons/scores/
+ * targets, route-block content, refusal and circuit-breaker reasons) is
+ * registered field-by-field below and reaches the assistant as aggregate
+ * counts only, never as content.
  *
  * Adding a new setting therefore needs no assistant-side registration: a
  * registry descriptor (or an extended descriptor built from the snapshot)
@@ -948,6 +950,115 @@ object SettingsBlacklist {
         "createdAt" to "内部記録",
     )
 
+    /** SafetyFlagEntity: every field is moderation detail; aggregate counts only. */
+    val safetyFlagFields: Map<String, String> = mapOf(
+        "id" to "モデレーション詳細（本文・理由・スコア・対象住民/投稿・異議/反応詳細）はブラックリスト。集計のみ渡す",
+        "postId" to "モデレーション詳細（本文・理由・スコア・対象住民/投稿・異議/反応詳細）はブラックリスト。集計のみ渡す",
+        "authorAccountId" to "モデレーション詳細（本文・理由・スコア・対象住民/投稿・異議/反応詳細）はブラックリスト。集計のみ渡す",
+        "category" to "モデレーション詳細（本文・理由・スコア・対象住民/投稿・異議/反応詳細）はブラックリスト。集計のみ渡す",
+        "reason" to "モデレーション詳細（本文・理由・スコア・対象住民/投稿・異議/反応詳細）はブラックリスト。集計のみ渡す",
+        "source" to "モデレーション詳細（本文・理由・スコア・対象住民/投稿・異議/反応詳細）はブラックリスト。集計のみ渡す",
+        "status" to "モデレーション詳細（本文・理由・スコア・対象住民/投稿・異議/反応詳細）はブラックリスト。集計のみ渡す",
+        "appealCount" to "モデレーション詳細（本文・理由・スコア・対象住民/投稿・異議/反応詳細）はブラックリスト。集計のみ渡す",
+        "lastAppealAt" to "モデレーション詳細（本文・理由・スコア・対象住民/投稿・異議/反応詳細）はブラックリスト。集計のみ渡す",
+        "resolvedAt" to "モデレーション詳細（本文・理由・スコア・対象住民/投稿・異議/反応詳細）はブラックリスト。集計のみ渡す",
+        "sideEffectsApplied" to "モデレーション詳細（本文・理由・スコア・対象住民/投稿・異議/反応詳細）はブラックリスト。集計のみ渡す",
+        "reactionEligible" to "モデレーション詳細（本文・理由・スコア・対象住民/投稿・異議/反応詳細）はブラックリスト。集計のみ渡す",
+        "isReactionProcessed" to "モデレーション詳細（本文・理由・スコア・対象住民/投稿・異議/反応詳細）はブラックリスト。集計のみ渡す",
+        "reactionPostId" to "モデレーション詳細（本文・理由・スコア・対象住民/投稿・異議/反応詳細）はブラックリスト。集計のみ渡す",
+        "reactedAt" to "モデレーション詳細（本文・理由・スコア・対象住民/投稿・異議/反応詳細）はブラックリスト。集計のみ渡す",
+        "createdAt" to "モデレーション詳細（本文・理由・スコア・対象住民/投稿・異議/反応詳細）はブラックリスト。集計のみ渡す",
+        "updatedAt" to "モデレーション詳細（本文・理由・スコア・対象住民/投稿・異議/反応詳細）はブラックリスト。集計のみ渡す",
+        "authorDisplayNameSnapshot" to "モデレーション詳細（本文・理由・スコア・対象住民/投稿・異議/反応詳細）はブラックリスト。集計のみ渡す",
+        "authorHandleSnapshot" to "モデレーション詳細（本文・理由・スコア・対象住民/投稿・異議/反応詳細）はブラックリスト。集計のみ渡す",
+        "authorKindSnapshot" to "モデレーション詳細（本文・理由・スコア・対象住民/投稿・異議/反応詳細）はブラックリスト。集計のみ渡す",
+        "postKindSnapshot" to "モデレーション詳細（本文・理由・スコア・対象住民/投稿・異議/反応詳細）はブラックリスト。集計のみ渡す",
+        "postContentSnapshot" to "モデレーション詳細（本文・理由・スコア・対象住民/投稿・異議/反応詳細）はブラックリスト。集計のみ渡す",
+        "checkedContentSnapshot" to "モデレーション詳細（本文・理由・スコア・対象住民/投稿・異議/反応詳細）はブラックリスト。集計のみ渡す",
+        "postImageCountSnapshot" to "モデレーション詳細（本文・理由・スコア・対象住民/投稿・異議/反応詳細）はブラックリスト。集計のみ渡す",
+        "postIsAiGeneratedImageSnapshot" to "モデレーション詳細（本文・理由・スコア・対象住民/投稿・異議/反応詳細）はブラックリスト。集計のみ渡す",
+        "postGeneratedByModelLabelSnapshot" to "モデレーション詳細（本文・理由・スコア・対象住民/投稿・異議/反応詳細）はブラックリスト。集計のみ渡す",
+        "postCreatedAtSnapshot" to "モデレーション詳細（本文・理由・スコア・対象住民/投稿・異議/反応詳細）はブラックリスト。集計のみ渡す",
+        "postReplyToPostIdSnapshot" to "モデレーション詳細（本文・理由・スコア・対象住民/投稿・異議/反応詳細）はブラックリスト。集計のみ渡す",
+        "postRepostOfPostIdSnapshot" to "モデレーション詳細（本文・理由・スコア・対象住民/投稿・異議/反応詳細）はブラックリスト。集計のみ渡す",
+        "postQuoteOfPostIdSnapshot" to "モデレーション詳細（本文・理由・スコア・対象住民/投稿・異議/反応詳細）はブラックリスト。集計のみ渡す",
+        "sexualScore" to "モデレーション詳細（本文・理由・スコア・対象住民/投稿・異議/反応詳細）はブラックリスト。集計のみ渡す",
+        "harassmentScore" to "モデレーション詳細（本文・理由・スコア・対象住民/投稿・異議/反応詳細）はブラックリスト。集計のみ渡す",
+        "categoryScoresJson" to "モデレーション詳細（本文・理由・スコア・対象住民/投稿・異議/反応詳細）はブラックリスト。集計のみ渡す",
+        "flaggedCategoriesJson" to "モデレーション詳細（本文・理由・スコア・対象住民/投稿・異議/反応詳細）はブラックリスト。集計のみ渡す",
+        "moderationProviderModelLabel" to "モデレーション詳細（本文・理由・スコア・対象住民/投稿・異議/反応詳細）はブラックリスト。集計のみ渡す",
+        "lastAppealAttemptAt" to "モデレーション詳細（本文・理由・スコア・対象住民/投稿・異議/反応詳細）はブラックリスト。集計のみ渡す",
+        "lastAppealOutcome" to "モデレーション詳細（本文・理由・スコア・対象住民/投稿・異議/反応詳細）はブラックリスト。集計のみ渡す",
+        "lastAppealDetail" to "モデレーション詳細（本文・理由・スコア・対象住民/投稿・異議/反応詳細）はブラックリスト。集計のみ渡す",
+        "reactionAuthorDisplayNameSnapshot" to "モデレーション詳細（本文・理由・スコア・対象住民/投稿・異議/反応詳細）はブラックリスト。集計のみ渡す",
+        "reactionAuthorHandleSnapshot" to "モデレーション詳細（本文・理由・スコア・対象住民/投稿・異議/反応詳細）はブラックリスト。集計のみ渡す",
+        "reactionPostContentSnapshot" to "モデレーション詳細（本文・理由・スコア・対象住民/投稿・異議/反応詳細）はブラックリスト。集計のみ渡す",
+        "reactionPostCreatedAtSnapshot" to "モデレーション詳細（本文・理由・スコア・対象住民/投稿・異議/反応詳細）はブラックリスト。集計のみ渡す",
+    )
+    /** RouteBlockHistoryEntity: every field is moderation detail; aggregate counts only. */
+    val routeBlockHistoryFields: Map<String, String> = mapOf(
+        "id" to "遮断詳細（遮断内容・理由・スコア・対象/代替先）はブラックリスト。集計のみ渡す",
+        "route" to "遮断詳細（遮断内容・理由・スコア・対象/代替先）はブラックリスト。集計のみ渡す",
+        "targetLabel" to "遮断詳細（遮断内容・理由・スコア・対象/代替先）はブラックリスト。集計のみ渡す",
+        "category" to "遮断詳細（遮断内容・理由・スコア・対象/代替先）はブラックリスト。集計のみ渡す",
+        "score" to "遮断詳細（遮断内容・理由・スコア・対象/代替先）はブラックリスト。集計のみ渡す",
+        "outcome" to "遮断詳細（遮断内容・理由・スコア・対象/代替先）はブラックリスト。集計のみ渡す",
+        "createdAt" to "遮断詳細（遮断内容・理由・スコア・対象/代替先）はブラックリスト。集計のみ渡す",
+        "targetProviderId" to "遮断詳細（遮断内容・理由・スコア・対象/代替先）はブラックリスト。集計のみ渡す",
+        "targetProviderType" to "遮断詳細（遮断内容・理由・スコア・対象/代替先）はブラックリスト。集計のみ渡す",
+        "targetProviderName" to "遮断詳細（遮断内容・理由・スコア・対象/代替先）はブラックリスト。集計のみ渡す",
+        "targetModelId" to "遮断詳細（遮断内容・理由・スコア・対象/代替先）はブラックリスト。集計のみ渡す",
+        "alternativeLabel" to "遮断詳細（遮断内容・理由・スコア・対象/代替先）はブラックリスト。集計のみ渡す",
+        "alternativeProviderId" to "遮断詳細（遮断内容・理由・スコア・対象/代替先）はブラックリスト。集計のみ渡す",
+        "alternativeProviderType" to "遮断詳細（遮断内容・理由・スコア・対象/代替先）はブラックリスト。集計のみ渡す",
+        "alternativeProviderName" to "遮断詳細（遮断内容・理由・スコア・対象/代替先）はブラックリスト。集計のみ渡す",
+        "alternativeModelId" to "遮断詳細（遮断内容・理由・スコア・対象/代替先）はブラックリスト。集計のみ渡す",
+        "reason" to "遮断詳細（遮断内容・理由・スコア・対象/代替先）はブラックリスト。集計のみ渡す",
+        "contentSnapshot" to "遮断詳細（遮断内容・理由・スコア・対象/代替先）はブラックリスト。集計のみ渡す",
+        "contentImageCount" to "遮断詳細（遮断内容・理由・スコア・対象/代替先）はブラックリスト。集計のみ渡す",
+        "contentMetadata" to "遮断詳細（遮断内容・理由・スコア・対象/代替先）はブラックリスト。集計のみ渡す",
+        "sexualScore" to "遮断詳細（遮断内容・理由・スコア・対象/代替先）はブラックリスト。集計のみ渡す",
+        "harassmentScore" to "遮断詳細（遮断内容・理由・スコア・対象/代替先）はブラックリスト。集計のみ渡す",
+        "categoryScoresJson" to "遮断詳細（遮断内容・理由・スコア・対象/代替先）はブラックリスト。集計のみ渡す",
+        "flaggedCategoriesJson" to "遮断詳細（遮断内容・理由・スコア・対象/代替先）はブラックリスト。集計のみ渡す",
+        "moderationProviderModelLabel" to "遮断詳細（遮断内容・理由・スコア・対象/代替先）はブラックリスト。集計のみ渡す",
+        "moderationCheckedByApi" to "遮断詳細（遮断内容・理由・スコア・対象/代替先）はブラックリスト。集計のみ渡す",
+    )
+    /** ApiUsageLogEntity: every field is moderation detail; aggregate counts only. */
+    val apiUsageLogFields: Map<String, String> = mapOf(
+        "id" to "API拒否/403詳細（拒否理由・停止理由・送信内容・スコア）はブラックリスト。集計のみ渡す",
+        "dateKey" to "API拒否/403詳細（拒否理由・停止理由・送信内容・スコア）はブラックリスト。集計のみ渡す",
+        "providerId" to "API拒否/403詳細（拒否理由・停止理由・送信内容・スコア）はブラックリスト。集計のみ渡す",
+        "modelId" to "API拒否/403詳細（拒否理由・停止理由・送信内容・スコア）はブラックリスト。集計のみ渡す",
+        "purpose" to "API拒否/403詳細（拒否理由・停止理由・送信内容・スコア）はブラックリスト。集計のみ渡す",
+        "promptTokens" to "API拒否/403詳細（拒否理由・停止理由・送信内容・スコア）はブラックリスト。集計のみ渡す",
+        "completionTokens" to "API拒否/403詳細（拒否理由・停止理由・送信内容・スコア）はブラックリスト。集計のみ渡す",
+        "estimatedPromptTokens" to "API拒否/403詳細（拒否理由・停止理由・送信内容・スコア）はブラックリスト。集計のみ渡す",
+        "costUsd" to "API拒否/403詳細（拒否理由・停止理由・送信内容・スコア）はブラックリスト。集計のみ渡す",
+        "success" to "API拒否/403詳細（拒否理由・停止理由・送信内容・スコア）はブラックリスト。集計のみ渡す",
+        "safetyBlocked" to "API拒否/403詳細（拒否理由・停止理由・送信内容・スコア）はブラックリスト。集計のみ渡す",
+        "latencyMs" to "API拒否/403詳細（拒否理由・停止理由・送信内容・スコア）はブラックリスト。集計のみ渡す",
+        "createdAt" to "API拒否/403詳細（拒否理由・停止理由・送信内容・スコア）はブラックリスト。集計のみ渡す",
+        "cachedPromptTokens" to "API拒否/403詳細（拒否理由・停止理由・送信内容・スコア）はブラックリスト。集計のみ渡す",
+        "cacheWritePromptTokens" to "API拒否/403詳細（拒否理由・停止理由・送信内容・スコア）はブラックリスト。集計のみ渡す",
+        "reasoningTokens" to "API拒否/403詳細（拒否理由・停止理由・送信内容・スコア）はブラックリスト。集計のみ渡す",
+        "providerType" to "API拒否/403詳細（拒否理由・停止理由・送信内容・スコア）はブラックリスト。集計のみ渡す",
+        "providerName" to "API拒否/403詳細（拒否理由・停止理由・送信内容・スコア）はブラックリスト。集計のみ渡す",
+        "httpStatus" to "API拒否/403詳細（拒否理由・停止理由・送信内容・スコア）はブラックリスト。集計のみ渡す",
+        "failureKind" to "API拒否/403詳細（拒否理由・停止理由・送信内容・スコア）はブラックリスト。集計のみ渡す",
+        "refusalReason" to "API拒否/403詳細（拒否理由・停止理由・送信内容・スコア）はブラックリスト。集計のみ渡す",
+        "circuitBreakerReason" to "API拒否/403詳細（拒否理由・停止理由・送信内容・スコア）はブラックリスト。集計のみ渡す",
+        "contentSnapshot" to "API拒否/403詳細（拒否理由・停止理由・送信内容・スコア）はブラックリスト。集計のみ渡す",
+        "contentImageCount" to "API拒否/403詳細（拒否理由・停止理由・送信内容・スコア）はブラックリスト。集計のみ渡す",
+        "contentMetadata" to "API拒否/403詳細（拒否理由・停止理由・送信内容・スコア）はブラックリスト。集計のみ渡す",
+        "safetyCategory" to "API拒否/403詳細（拒否理由・停止理由・送信内容・スコア）はブラックリスト。集計のみ渡す",
+        "safetySource" to "API拒否/403詳細（拒否理由・停止理由・送信内容・スコア）はブラックリスト。集計のみ渡す",
+        "sexualScore" to "API拒否/403詳細（拒否理由・停止理由・送信内容・スコア）はブラックリスト。集計のみ渡す",
+        "harassmentScore" to "API拒否/403詳細（拒否理由・停止理由・送信内容・スコア）はブラックリスト。集計のみ渡す",
+        "categoryScoresJson" to "API拒否/403詳細（拒否理由・停止理由・送信内容・スコア）はブラックリスト。集計のみ渡す",
+        "flaggedCategoriesJson" to "API拒否/403詳細（拒否理由・停止理由・送信内容・スコア）はブラックリスト。集計のみ渡す",
+        "moderationProviderModelLabel" to "API拒否/403詳細（拒否理由・停止理由・送信内容・スコア）はブラックリスト。集計のみ渡す",
+    )
     /** Algorithm weight-version fields never shown to the assistant. */
     val weightVersionFields: Map<String, String> = mapOf(
         "metricsSnapshotJson" to "内部メトリクス（要約は履歴理由で表示する）",
