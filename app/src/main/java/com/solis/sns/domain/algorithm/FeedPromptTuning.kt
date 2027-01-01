@@ -282,7 +282,6 @@ object FeedPromptTuning {
         nowMs: Long = System.currentTimeMillis(),
         personalContext: String = "",
     ): String {
-        if (newRules.isEmpty() && reply.removeRuleIndexes.isEmpty()) return null
         val existing = current?.activeRules(nowMs).orEmpty()
         val existingText = if (existing.isEmpty()) {
             "既存ルール: なし"
@@ -330,6 +329,7 @@ object FeedPromptTuning {
         val duration = reply.durationHours?.coerceIn(1, 24 * 30)
         val newRules = reply.rules.take(MAX_RULES).mapNotNull { sanitize(it) }
             .map { it.copy(expiresAtMs = duration?.let { d -> nowMs + d * 3_600_000L } ?: 0L) }
+        if (newRules.isEmpty() && reply.removeRuleIndexes.isEmpty()) return null
         // Accumulate: existing rules stay unless explicitly removed or
         // replaced by a new rule with the same selector.
         val existing = current?.activeRules(nowMs).orEmpty()
