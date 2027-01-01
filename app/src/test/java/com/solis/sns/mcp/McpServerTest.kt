@@ -336,13 +336,18 @@ class McpServerTest {
             assertFalse(json.parseToJsonElement(allowDelBody).jsonObject["result"]!!.jsonObject["isError"]!!.jsonPrimitive.boolean)
             assertEquals(2, postDao.getAll().size)
 
-            // Deleting the flagged post removes its flag record too.
+            // Deleting the flagged post removes the post and its
+            // notification, but retains the flag snapshot for the
+            // on-device moderation history.
             val (_, delFlaggedBody) = callMcp(
                 """{"jsonrpc":"2.0","id":61,"method":"tools/call","params":{"name":"solis_delete_my_post","arguments":{"post_id":"${flaggedPost.id}"}}}""",
             )
             assertFalse(json.parseToJsonElement(delFlaggedBody).jsonObject["result"]!!.jsonObject["isError"]!!.jsonPrimitive.boolean)
             assertEquals(1, postDao.getAll().size)
-            assertTrue(safetyFlagDao.getAll().isEmpty())
+            val retainedFlag = safetyFlagDao.getAll().single()
+            assertEquals(flag.id, retainedFlag.id)
+            assertEquals("お前なんて自殺しろ", retainedFlag.postContentSnapshot)
+            assertTrue(engagementDao.getAllNotifications().none { it.safetyFlagId == flag.id })
 
             // Quote: own comment + embedded original, quoteCount increments.
             val (_, quoteBody) = callMcp(
