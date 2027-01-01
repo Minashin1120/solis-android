@@ -58,6 +58,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
+import com.solis.sns.domain.algorithm.FeedOrderStabilizer
 import com.solis.sns.domain.algorithm.FeedPromptTuning
 import com.solis.sns.domain.algorithm.RankingWeights
 import com.solis.sns.domain.algorithm.effectiveScore
@@ -155,7 +156,7 @@ fun HomeScreen(
     }
     val feedLoaded = feedCache.containsKey(selectedTab)
     LaunchedEffect(posts, analysesByPostId, accountsById, activeWeights, topicAffinities, authorAffinities, notInterestedPosts, followingIds, owner, selectedTab, settings.feedTuningJson) {
-        delay(80)
+        delay(300)
         val tab = selectedTab
         val result = withContext(Dispatchers.Default) {
             val engine = viewModel.container.feedRankingEngine
@@ -197,11 +198,21 @@ fun HomeScreen(
                 )
             }
         }
-        feedCache = feedCache + (tab to result)
+        val listState = listStates[tab]
+        val scrolledAway = listState.firstVisibleItemIndex > 0 ||
+            listState.firstVisibleItemScrollOffset > 0
+        val stabilized = FeedOrderStabilizer.stabilize(
+            previous = feedCache[tab].orEmpty(),
+            next = result,
+            preserveOrder = scrolledAway,
+        )
+        feedCache = feedCache + (tab to stabilized)
         viewModel.homeFeedCache = feedCache
     }
 
-    val topBarScrollBehavior = TopAppBarDefaults.enterAlwaysScrollBehavior()
+    // Pinned: a collapsing top bar changes the list viewport height while
+    // scrolling, which shifts items and reads as stutter.
+    val topBarScrollBehavior = TopAppBarDefaults.pinnedScrollBehavior()
 
     Scaffold(
         modifier = Modifier.nestedScroll(topBarScrollBehavior.nestedScrollConnection),
@@ -350,7 +361,18 @@ fun HomeScreen(
                     .fillMaxSize()
                     .padding(padding),
             ) {
-                items(feedItems, key = { it.post.id }, contentType = { "post" }) { scored ->
+                items(
+                    feedItems,
+                    key = { it.post.id },
+                    contentType = { scored ->
+                        val p = scored.post
+                        if (p.imageUri != null || (p.imageUrisJson.isNotBlank() && p.imageUrisJson != "[]")) {
+                            "post-media"
+                        } else {
+                            "post"
+                        }
+                    },
+                ) { scored ->
                     val rawPost = scored.post
                     val originalPost = rawPost.repostOfPostId?.let { postsById[it] } ?: rawPost
                     val displayAuthor = accountsById[originalPost.authorId] ?: scored.author

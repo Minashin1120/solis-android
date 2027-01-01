@@ -38,6 +38,8 @@ import com.solis.sns.core.update.AppUpdateInstaller
 import com.solis.sns.data.update.GitHubAppUpdateClient
 import com.solis.sns.domain.update.AppRelease
 import com.solis.sns.domain.update.AppVersion
+import com.solis.sns.domain.update.ReleaseNoteBlock
+import com.solis.sns.domain.update.ReleaseNotes
 import com.solis.sns.ui.SolisViewModel
 import java.text.DateFormat
 import java.util.Date
@@ -304,15 +306,15 @@ private fun ReleaseHistoryDialog(viewModel: SolisViewModel, onDismiss: () -> Uni
                                     )
                                 }
                                 val notes = entry.notes.trim()
-                                Text(
-                                    text = if (notes.isEmpty()) {
-                                        "更新内容は記載されていません。"
-                                    } else {
-                                        notes.take(MAX_RELEASE_NOTES_CHARS)
-                                    },
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                )
+                                if (notes.isEmpty()) {
+                                    Text(
+                                        text = "更新内容は記載されていません。",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    )
+                                } else {
+                                    ReleaseNotesText(notes.take(MAX_RELEASE_NOTES_CHARS))
+                                }
                                 if (notes.length > MAX_RELEASE_NOTES_CHARS) {
                                     Text(
                                         text = "（リリースノートは一部のみ表示しています）",
@@ -401,11 +403,7 @@ internal fun ReleaseSummary(release: AppRelease) {
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
         } else {
-            Text(
-                text = notes.take(MAX_RELEASE_NOTES_CHARS),
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
+            ReleaseNotesText(notes.take(MAX_RELEASE_NOTES_CHARS))
             if (notes.length > MAX_RELEASE_NOTES_CHARS) {
                 Text(
                     text = "（リリースノートは一部のみ表示しています）",
@@ -440,5 +438,34 @@ internal fun formatBytes(bytes: Long): String = when {
 
 private fun formatDateTime(epochMs: Long): String =
     DateFormat.getDateTimeInstance(DateFormat.SHORT, DateFormat.SHORT).format(Date(epochMs))
+
+/**
+ * Renders a Markdown release note (fixed template: version heading,
+ * summary, detail bullets) as styled blocks instead of raw Markdown.
+ */
+@Composable
+internal fun ReleaseNotesText(notes: String) {
+    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+        ReleaseNotes.parse(notes).forEach { block ->
+            when (block) {
+                is ReleaseNoteBlock.Heading -> Text(
+                    text = block.text,
+                    style = MaterialTheme.typography.bodySmall,
+                    fontWeight = FontWeight.Bold,
+                )
+                is ReleaseNoteBlock.Bullet -> Text(
+                    text = "・" + block.text,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                is ReleaseNoteBlock.Paragraph -> Text(
+                    text = block.text,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+        }
+    }
+}
 
 private const val MAX_RELEASE_NOTES_CHARS = 2_000

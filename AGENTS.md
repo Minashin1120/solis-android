@@ -89,3 +89,12 @@ The commands above are listed for reference — they describe what CI runs, not 
   - The workflow must delete `app/build/outputs/apk/`, `release-dist/`, and any temporary keystore files in an `if: always()` cleanup step at the end of the job.
   - If an APK artifact is ever uploaded manually or by a temporary test workflow, delete it promptly via GitHub UI or `gh api -X DELETE repos/<owner>/<repo>/actions/artifacts/<id>`.
 
+
+
+## リリースノート
+
+- 全リリースのリリースノートはMarkdown形式で、絵文字は使わない。テンプレートは固定:
+  `## vX.Y.Z` / 変更要約1〜2行 / 空行 / `### 詳細` / `- ...` の箇条書き。
+- CI（`.github/scripts/release-notes.sh`）が前タグ以降のコミットから生成し、
+  GitHub Release本文と `CHANGELOG.md` の両方に同じ内容を残す。手で書く場合も同じ形式にする。
+- アプリ内更新履歴・更新ダイアログはGitHub Releases APIの本文をこの形式として表示する。

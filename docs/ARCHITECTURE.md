@@ -63,7 +63,7 @@ flowchart TD
 - `domain/update/`: セマンティックバージョン比較、GitHub Releases JSON解析、SHA-256チェックサム解析・検証。
 - `domain/thread/`: 投稿詳細画面の祖先チェーン構築（ルート投稿からタップした投稿まで。安全非表示の祖先は開示せずそこで打ち切り）。
 - `mcp/`: Streamable HTTP JSON-RPC 2.0 サーバー、Bearerトークン認証とtailnet Ed25519署名認証、スコープ制御、レート制限、冪等キャッシュ、ネットワーク監視。
-- `ui/`: Jetpack Compose Material 3 によるモノクロX風ミニマルUIと各種カスタマイズ画面（カテゴリ別・検索対応の設定画面、モデル選択と差分確認付きの設定アシスタントチャットを含む）。`ui/theme/SolisTheme.kt` は通常テーマと、設定トグル `uiRefreshMode`（初期OFF）で切り替える視覚専用のモダン刷新テーマ（カード型タイムライン・角丸カード・余白・刷新パレット・`LocalSolisUiTokens` による条件付きmodifier）を提供し、OFFでは従来の表示・挙動を完全に維持します。
+- `ui/`: Jetpack Compose Material 3 によるモノクロX風ミニマルUIと各種カスタマイズ画面（カテゴリ別・検索対応の設定画面、モデル選択と差分確認付きの設定アシスタントチャットを含む）。`ui/theme/SolisTheme.kt` は通常テーマと、設定トグル `uiRefreshMode`（初期OFF）で切り替える視覚専用のモダン刷新テーマ（カード型タイムライン・角丸カード・余白・刷新パレット・`LocalSolisUiTokens` による条件付きmodifier）を提供し、OFFでは従来の表示・挙動を完全に維持します。タイムラインはスクロール中は表示順を固定し（再ランキングは先頭に戻ったときに反映、新着は末尾追加）、リスト項目アニメーションを使わず、画像は固定アスペクト比で表示してスクロールずれとガクガクを抑えます。
 
 ---
 
@@ -94,7 +94,7 @@ flowchart TD
 
 ## 2.6 アプリ内更新（GitHub Releases）
 
-- **取得経路**: 設定画面の「アプリ更新」カテゴリから、`https://api.github.com/repos/Minashin1120/solis-android/releases/latest` で最新リリースを取得します。設定の「更新履歴」ボタンは同じリポジトリの `releases?per_page=20` から過去バージョンのリリースノートを取得して新しい順に表示し（下書きと解析できないタグは除外）、更新ダイアログにも最新リリースの更新内容を表示します。取得失敗時はエラーと再試行を表示します。認証情報は送らず、HTTPSかつGitHub系ホスト（`api.github.com` / `github.com` / `objects.githubusercontent.com` / `release-assets.githubusercontent.com`）のURLだけを許可します。
+- **取得経路**: 設定画面の「アプリ更新」カテゴリから、`https://api.github.com/repos/Minashin1120/solis-android/releases/latest` で最新リリースを取得します。設定の「更新履歴」ボタンは同じリポジトリの `releases?per_page=20` から過去バージョンのリリースノートを取得して新しい順に表示し（下書きと解析できないタグは除外）、更新ダイアログにも最新リリースの更新内容を表示します。取得失敗時はエラーと再試行を表示します。リリースノートはMarkdown形式（絵文字禁止）の固定テンプレート（`## vX.Y.Z`／変更要約／`### 詳細`／箇条書き）でCIが生成し、`CHANGELOG.md`にも同じ内容を追記します。アプリ内では見出し・箇条書きとして整形表示します。認証情報は送らず、HTTPSかつGitHub系ホスト（`api.github.com` / `github.com` / `objects.githubusercontent.com` / `release-assets.githubusercontent.com`）のURLだけを許可します。
 - **バージョン判定**: リリースタグ（`vX.Y.Z`）をセマンティックバージョンとして解析し、現在の `versionName` より新しい場合だけ更新として案内します。自動確認は設定レジストリの `appUpdateAutoCheckEnabled`（初期値ON）で制御され、プロセス開始時に毎回実行されます。プロセス単位のゲートにより、バックグラウンドからの復帰（resume）や設定画面の再表示では再確認しません。失敗時は無言で戻り、更新が見つかった場合はホーム画面の設定アイコンにバッジを表示します。ダウンロードとインストールは常に手動操作です。
 - **ダウンロードと検証**: リリース資産の `solis-v*.apk` をキャッシュ配下（`cacheDir/updates/`）へダウンロードし、同じリリースの `SHA256SUMS.txt` とSHA-256を照合します。不一致・サイズ不一致・上限超過の場合は部分ファイルを削除して中止します。
 - **インストール**: `REQUEST_INSTALL_PACKAGES` 権限と、ユーザーによる「不明なアプリのインストール」許可が必要です。APKはFileProvider経由でシステムインストーラーへ渡します。事前にパッケージ名・バージョンコード・署名証明書を確認し、署名が異なる場合はAndroidが上書き更新を拒否する旨を表示してインストーラーを開きません。

@@ -214,6 +214,21 @@ jobs:
           fi
           exit "$status"
 
+      # Release notes use the fixed Markdown template (no emoji):
+      # "## vX.Y.Z" / summary / "### 詳細" / bullets, generated from
+      # commit subjects since the previous tag. The same entry is
+      # prepended to CHANGELOG.md and committed with the version bump.
+      - name: Generate release notes and changelog entry
+        if: steps.meta.outputs.should_release == 'true'
+        env:
+          TAG_NAME: ${{ steps.meta.outputs.tag_name }}
+          SIGNING_MODE: ${{ steps.signing.outputs.signing_mode }}
+        run: |
+          git fetch --unshallow --tags origin || git fetch --tags origin || true
+          RELEASE_FOOTER="- Signing mode: \`${SIGNING_MODE}\`. Verify the SHA-256 checksum against \`SHA256SUMS.txt\` before installing." \
+            bash .github/scripts/release-notes.sh "$TAG_NAME" release-notes.md
+          cat release-notes.md
+
       # Commit the automatic version bump and/or regenerated Room
       # schema in one bot commit, only after verification succeeded.
       # Loop prevention: the commit message carries [skip ci], and
@@ -235,7 +250,11 @@ jobs:
             SCHEMA_CHANGED=1
             git status --short -- app/schemas
           fi
-          if [ -z "$SCHEMA_CHANGED" ] && [ "$BUMP" != "true" ]; then
+          CHANGELOG_CHANGED=""
+          if [ -n "$(git status --porcelain -- CHANGELOG.md)" ]; then
+            CHANGELOG_CHANGED=1
+          fi
+          if [ -z "$SCHEMA_CHANGED" ] && [ "$BUMP" != "true" ] && [ -z "$CHANGELOG_CHANGED" ]; then
             echo "No version bump or schema change to commit."
             echo "RELEASE_TARGET=$(git rev-parse HEAD)" >> "$GITHUB_ENV"
             exit 0
@@ -256,6 +275,9 @@ jobs:
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           if [ "$BUMP" = "true" ]; then
             git add app/build.gradle.kts
+          fi
+          if [ -n "$CHANGELOG_CHANGED" ]; then
+            git add CHANGELOG.md
           fi
           if [ -n "$SCHEMA_CHANGED" ]; then
             git add app/schemas
@@ -294,12 +316,7 @@ jobs:
           tag_name: ${{ steps.meta.outputs.tag_name }}
           name: Solis ${{ steps.meta.outputs.tag_name }}
           target_commitish: ${{ env.RELEASE_TARGET }}
-          generate_release_notes: true
-          body: |
-            Solis Android APK release.
-            - Signing mode: `${{ steps.signing.outputs.signing_mode }}`
-            - Verify SHA-256 checksum against `SHA256SUMS.txt` before installing.
-            - See `signing/README.md` for signing key separation details.
+          body_path: release-notes.md
           files: |
             release-dist/*.apk
             release-dist/SHA256SUMS.txt

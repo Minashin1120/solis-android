@@ -101,11 +101,7 @@ fun SolisTabIndicator(
     }
 }
 
-// Fade only, no placement animation: when a new post lands and the feed
-// re-ranks, animating every visible item to its new position makes the
-// whole list visibly shuffle and stutter, especially right after posting.
-fun LazyItemScope.solisAnimateItem(): Modifier = Modifier.animateItem(
-    fadeInSpec = tween(SolisMotion.LIST_FADE_MS, easing = FastOutSlowInEasing),
-    placementSpec = null,
-    fadeOutSpec = tween(SolisMotion.LIST_FADE_MS, easing = FastOutSlowInEasing),
-)
+// No item animation: placement animation shuffles the list on re-rank,
+// and even fade-in flickers as items compose while scrolling. Lists
+// update in place; order stability is handled by FeedOrderStabilizer.
+fun LazyItemScope.solisAnimateItem(): Modifier = Modifier
