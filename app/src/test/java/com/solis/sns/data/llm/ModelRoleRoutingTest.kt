@@ -170,6 +170,14 @@ class ModelRoleRoutingTest {
             onCircuitBreakerTripped = { _, _ -> alertTriggered = true },
         )
 
+        // Route-block gate: OpenAI-family targets are moderation-checked first
+        // (fail-closed when unchecked), so the moderation call must pass
+        // before the generation/analysis call can reach the provider.
+        server.enqueue(
+            MockResponse().setResponseCode(200).setBody(
+                """{"results":[{"flagged":false,"categories":{},"category_scores":{"sexual":0.0,"harassment":0.0}}]}""",
+            ),
+        )
         server.enqueue(MockResponse().setResponseCode(403).setBody("""{"error":"account suspended"}"""))
         var caughtAuth = false
         try {
@@ -184,7 +192,9 @@ class ModelRoleRoutingTest {
 
         assertTrue(caughtAuth)
         assertTrue("Circuit breaker callback must fire on first 403", alertTriggered)
-        assertEquals("Must not retry after 403", 1, server.requestCount)
+        assertEquals("Moderation check + one provider call, no retry after 403", 2, server.requestCount)
+        assertEquals("/moderations", server.takeRequest().path)
+        assertTrue(server.takeRequest().path != "/moderations")
         val updated = db.llmConfigDao().getProviderById("p_test")!!
         assertFalse("Provider must be immediately disabled after 1 strike", updated.isEnabled)
         assertNotNull(updated.circuitBrokenReason)
