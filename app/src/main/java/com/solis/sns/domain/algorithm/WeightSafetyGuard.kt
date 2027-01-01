@@ -4,21 +4,21 @@ import kotlinx.serialization.Serializable
 
 @Serializable
 data class RankingWeights(
-    val sentiment: Double = 0.20,
-    val informativeness: Double = 0.65,
-    val humor: Double = 0.45,
-    val relatability: Double = 0.60,
-    val controversy: Double = 0.15,
-    val creativity: Double = 0.50,
-    val conversational: Double = 0.45,
-    val depth: Double = 0.40,
-    val qualityScore: Double = 0.80,
+    val sentiment: Double = 0.05,
+    val informativeness: Double = 0.35,
+    val humor: Double = 0.75,
+    val relatability: Double = 0.45,
+    val controversy: Double = 0.45,
+    val creativity: Double = 0.70,
+    val conversational: Double = 0.60,
+    val depth: Double = 0.35,
+    val qualityScore: Double = 0.35,
     val topicAffinity: Double = 1.20,
     val authorAffinity: Double = 1.00,
     val socialEngagement: Double = 0.55,
-    val freshness: Double = 0.90,
-    val freshnessDecayLambdaPerHour: Double = 0.12,
-    val explorationRate: Double = 0.15,
+    val freshness: Double = 0.70,
+    val freshnessDecayLambdaPerHour: Double = 0.06,
+    val explorationRate: Double = 0.35,
 )
 
 /**
@@ -31,19 +31,19 @@ data class RankingWeights(
  * - Floors for humor / relatability / conversational / creativity so the
  *   objective stays engagement- and human-likeness-oriented, not
  *   quality/informativeness-only
- * - Exploration rate floor: >= 0.08
+ * - Exploration rate floor: >= 0.20
  */
 object WeightSafetyGuard {
     const val MAX_STEP_DELTA = 0.25
     const val MAX_CONTROVERSY_WEIGHT = 0.80
-    const val MIN_CONTROVERSY_WEIGHT = 0.10
-    const val MIN_HUMOR_WEIGHT = 0.25
+    const val MIN_CONTROVERSY_WEIGHT = 0.25
+    const val MIN_HUMOR_WEIGHT = 0.40
     const val MIN_RELATABILITY_WEIGHT = 0.30
-    const val MIN_CONVERSATIONAL_WEIGHT = 0.25
-    const val MIN_CREATIVITY_WEIGHT = 0.25
+    const val MIN_CONVERSATIONAL_WEIGHT = 0.35
+    const val MIN_CREATIVITY_WEIGHT = 0.40
     const val MIN_QUALITY_WEIGHT = 0.20
-    const val MIN_EXPLORATION_RATE = 0.08
-    const val MAX_EXPLORATION_RATE = 0.45
+    const val MIN_EXPLORATION_RATE = 0.20
+    const val MAX_EXPLORATION_RATE = 0.60
 
     private fun clampStep(current: Double, proposed: Double, minVal: Double, maxVal: Double): Double {
         val safeProposed = if (proposed.isFinite()) proposed else current

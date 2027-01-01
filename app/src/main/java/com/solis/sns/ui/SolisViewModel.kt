@@ -414,6 +414,7 @@ class SolisViewModel(
                     text = result.response.text,
                     sourcePrompt = text,
                     nowMs = container.clock.nowMs(),
+                    current = active,
                 )
                 if (parsed == null) {
                     showMessage("調整内容を解釈できませんでした。言い方を変えて試してください")

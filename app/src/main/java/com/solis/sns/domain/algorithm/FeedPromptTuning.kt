@@ -49,7 +49,11 @@ data class FeedTuningRule(
     val minEngagement: Int? = null,
     /** Only match posts younger than this many hours. */
     val recencyHours: Int? = null,
+    /** 0 = no expiry; each accumulated rule keeps its own duration. */
+    val expiresAtMs: Long = 0L,
 ) {
+    fun isActive(nowMs: Long): Boolean = expiresAtMs == 0L || nowMs < expiresAtMs
+
     val effectiveSharePercent: Int?
         get() = targetSharePercent ?: everyN?.takeIf { it > 0 }?.let { (100 / it).coerceIn(1, 100) }
 
@@ -66,7 +70,7 @@ data class FeedTuningRule(
             return false
         }
         if (minEngagement != null) {
-            val engagement = post.likeCount + post.replyCount + post.repostCount
+            val engagement = post.likeCount + post.replyCount + post.repostCount + post.quoteCount
             if (engagement < minEngagement) return false
         }
         if (recencyHours != null) {
@@ -128,13 +132,14 @@ data class FeedTuningState(
     /** 0 = no expiry. */
     val expiresAtMs: Long = 0L,
 ) {
-    fun isActive(nowMs: Long): Boolean =
-        rules.isNotEmpty() && (expiresAtMs == 0L || nowMs < expiresAtMs)
+    /** Rules still in effect; accumulated rules expire individually. */
+    fun activeRules(nowMs: Long): List<FeedTuningRule> = rules.filter { it.isActive(nowMs) }
+
+    fun isActive(nowMs: Long): Boolean = activeRules(nowMs).isNotEmpty()
 
     /**
-     * Confirmation text: only what the owner just entered, summarized.
-     * Tuning rewrites the interest profile; it must not visually pile up
-     * past rules or permanence in the dialog.
+     * Confirmation text: only what the owner just entered. Accumulated
+     * rules stay in effect behind the scenes and are not listed.
      */
     fun describeJa(nowMs: Long): List<String> =
         listOf(summaryJa.ifBlank { sourcePrompt }).filter { it.isNotBlank() }
@@ -147,6 +152,8 @@ data class FeedTuningReply(
     val rules: List<FeedTuningRule> = emptyList(),
     val durationHours: Int? = null,
     val clearAll: Boolean = false,
+    /** Indexes (as listed in the prompt) of existing rules to remove. */
+    val removeRuleIndexes: List<Int> = emptyList(),
 )
 
 /**
@@ -162,6 +169,7 @@ data class FeedTuningReply(
 object FeedPromptTuning {
 
     const val MAX_RULES = 8
+    const val MAX_TOTAL_RULES = 24
     const val MAX_KEYWORDS_PER_RULE = 12
     const val HEAD_WINDOW = 50
 
@@ -176,11 +184,13 @@ object FeedPromptTuning {
 
     fun systemPrompt(): String = """
         あなたはSNSのおすすめタイムラインの表示調整を解釈する係です。
-        ユーザーの指示は興味の書き換えです。今回の指示だけで表示ルールに変換し、
-        過去の調整を引き継いだり蓄積したりしないでください。JSONだけを返してください。説明文は不要です。
+        ユーザーの指示は既存の調整への追加・変更です。今回の指示を新しい表示ルールに変換してください。
+        既存ルールはそのまま残ります（あなたが再出力する必要はありません）。
+        既存ルールの取り消しを求められた場合だけ、その番号を removeRuleIndexes に入れてください。
+        JSONだけを返してください。説明文は不要です。
 
         出力JSON:
-        {"summaryJa":"調整内容の一言要約","durationHours":null,"clearAll":false,
+        {"summaryJa":"調整内容の一言要約","durationHours":null,"clearAll":false,"removeRuleIndexes":[],
          "rules":[{"keywords":["コーヒー"],"categories":["食事"],"authorHandles":[],
                    "mode":"BOOST","strength":0.5,"targetSharePercent":10,"everyN":null,
                    "maxPerAuthor":null,"onlyWithImage":false,"minEngagement":null,
@@ -194,7 +204,8 @@ object FeedPromptTuning {
         「だけ/のみ」=ONLY、「見せない/消して/除外」=EXCLUDE、「減らして/少なめ」=SUPPRESS。
         期間:「今日だけ」=24、「3日間」=72、「1週間」=168、「1か月」=720のように durationHours へ時間数で入れる。
         期間の指定がなければ null（期限なしで永久に有効）。「ずっと/永久に/期限なし」も null。
-        「リセット/元に戻して/解除/やめて」は clearAll=true、rulesは空。
+        「リセット/元に戻して/全部解除」は clearAll=true、rulesは空。
+        特定の話題の調整だけやめる場合は、その既存ルールの番号を removeRuleIndexes に入れる。
         strength は 0.0〜1.0。曖昧な指示でも最も自然な解釈でルール化し、質問で返さない。
         ルールは最大${MAX_RULES}件。設定変更や投稿生成はしない。表示調整だけ。
     """.trimIndent()
@@ -203,10 +214,24 @@ object FeedPromptTuning {
         instruction: String,
         current: FeedTuningState?,
         nowMs: Long = System.currentTimeMillis(),
-    ): String = "指示: " + instruction.take(1000)
+    ): String {
+        val existing = current?.activeRules(nowMs).orEmpty()
+        val existingText = if (existing.isEmpty()) {
+            "既存ルール: なし"
+        } else {
+            "既存ルール:\n" + existing.mapIndexed { i, rule -> "$i: ${rule.describeJa()}" }
+                .joinToString("\n")
+        }
+        return "$existingText\n指示: " + instruction.take(1000)
+    }
 
     /** Parses and clamps a model reply; null when nothing usable came back. */
-    fun parseReply(text: String, sourcePrompt: String, nowMs: Long): FeedTuningState? {
+    fun parseReply(
+        text: String,
+        sourcePrompt: String,
+        nowMs: Long,
+        current: FeedTuningState? = null,
+    ): FeedTuningState? {
         val start = text.indexOf('{')
         val end = text.lastIndexOf('}')
         if (start < 0 || end <= start) return null
@@ -221,15 +246,35 @@ object FeedPromptTuning {
                 updatedAtMs = nowMs,
             )
         }
-        val rules = reply.rules.take(MAX_RULES).mapNotNull { sanitize(it) }
-        if (rules.isEmpty()) return null
         val duration = reply.durationHours?.coerceIn(1, 24 * 30)
+        val newRules = reply.rules.take(MAX_RULES).mapNotNull { sanitize(it) }
+            .map { it.copy(expiresAtMs = duration?.let { d -> nowMs + d * 3_600_000L } ?: 0L) }
+        // Accumulate: existing rules stay unless explicitly removed or
+        // replaced by a new rule with the same selector.
+        val existing = current?.activeRules(nowMs).orEmpty()
+            .filterIndexed { index, _ -> index !in reply.removeRuleIndexes }
+        fun selectorKey(rule: FeedTuningRule): String =
+            (rule.keywords.map { it.lowercase() }.sorted() +
+                rule.categories.sorted() +
+                rule.authorHandles.map { it.lowercase() }.sorted()).joinToString("|")
+        val newKeys = newRules.map { selectorKey(it) }.toSet()
+        val merged = (existing.filter { selectorKey(it) !in newKeys } + newRules)
+            .takeLast(MAX_TOTAL_RULES)
+        if (merged.isEmpty()) {
+            return FeedTuningState(
+                summaryJa = "調整を解除しました",
+                sourcePrompt = sourcePrompt,
+                rules = emptyList(),
+                updatedAtMs = nowMs,
+            )
+        }
+        if (newRules.isEmpty() && reply.removeRuleIndexes.isEmpty()) return null
         return FeedTuningState(
             summaryJa = reply.summaryJa.take(120),
             sourcePrompt = sourcePrompt.take(1000),
-            rules = rules,
+            rules = merged,
             updatedAtMs = nowMs,
-            expiresAtMs = duration?.let { nowMs + it * 3_600_000L } ?: 0L,
+            expiresAtMs = merged.map { it.expiresAtMs }.filter { it > 0 }.maxOrNull() ?: 0L,
         )
     }
 
@@ -267,7 +312,7 @@ object FeedPromptTuning {
     fun apply(ranked: List<ScoredPost>, state: FeedTuningState?, nowMs: Long): List<ScoredPost> {
         if (state == null || !state.isActive(nowMs) || ranked.isEmpty()) return ranked
         var result = ranked
-        for (rule in state.rules) {
+        for (rule in state.activeRules(nowMs)) {
             result = when (rule.mode) {
                 FeedTuningMode.ONLY -> result.filter { matches(rule, it, nowMs) }
                 FeedTuningMode.EXCLUDE -> result.filterNot { matches(rule, it, nowMs) }
@@ -297,7 +342,7 @@ object FeedPromptTuning {
                 }
             }
         }
-        for (rule in state.rules) {
+        for (rule in state.activeRules(nowMs)) {
             val share = rule.effectiveSharePercent ?: continue
             if (rule.mode != FeedTuningMode.BOOST) continue
             result = interleaveShare(result, rule, share, nowMs)
@@ -367,7 +412,7 @@ object FeedPromptTuning {
     ): List<FeedTuningRule> {
         if (state == null || !state.isActive(nowMs)) return emptyList()
         val visible = posts.filter { !it.isHiddenBySafety && it.replyToPostId == null }
-        return state.rules.filter { rule ->
+        return state.activeRules(nowMs).filter { rule ->
             val share = rule.effectiveSharePercent
             val wantsMany = rule.mode == FeedTuningMode.ONLY ||
                 (rule.mode == FeedTuningMode.BOOST && (share ?: 0) >= 20)
@@ -393,10 +438,10 @@ object FeedPromptTuning {
      */
     fun generationGuidance(state: FeedTuningState?, nowMs: Long, roll: Double): String? {
         if (state == null || !state.isActive(nowMs)) return null
-        val wanted = state.rules.filter {
+        val wanted = state.activeRules(nowMs).filter {
             it.mode == FeedTuningMode.BOOST || it.mode == FeedTuningMode.ONLY
         }
-        val avoided = state.rules.filter {
+        val avoided = state.activeRules(nowMs).filter {
             it.mode == FeedTuningMode.SUPPRESS || it.mode == FeedTuningMode.EXCLUDE
         }
         val lines = mutableListOf<String>()
@@ -431,11 +476,11 @@ object FeedPromptTuning {
         nowMs: Long,
     ): List<String> {
         if (state == null || !state.isActive(nowMs)) return interests
-        val avoided = state.rules
+        val avoided = state.activeRules(nowMs)
             .filter { it.mode == FeedTuningMode.SUPPRESS || it.mode == FeedTuningMode.EXCLUDE }
             .flatMap { it.keywords + it.categories }
             .map { it.lowercase() }.toSet()
-        val wanted = state.rules
+        val wanted = state.activeRules(nowMs)
             .filter { it.mode == FeedTuningMode.BOOST || it.mode == FeedTuningMode.ONLY }
             .flatMap { it.keywords + it.categories }
         return (interests.filter { it.lowercase() !in avoided } + wanted).distinct()

@@ -49,11 +49,35 @@ class AlgorithmSelfImprovementEngine(
 ) {
     suspend fun ensureInitialWeights(): AlgorithmWeightVersionEntity {
         val existing = algorithmDao.getActiveWeightVersion()
-        if (existing != null) return existing
+        if (existing != null) {
+            // One-time rebalance: installs still on the old bland-leaning
+            // defaults (quality/informativeness heavy, controversy and
+            // exploration tiny) move to the rebalanced defaults as a new
+            // generation. Customized/optimized weights are left alone.
+            val current = runCatching {
+                json.decodeFromString<RankingWeights>(existing.weightsJson)
+            }.getOrNull()
+            if (current != null && current == LEGACY_DEFAULT_WEIGHTS) {
+                val nextVersion = (algorithmDao.getAllWeightVersions()
+                    .maxOfOrNull { it.version } ?: existing.version) + 1
+                val rebalanced = AlgorithmWeightVersionEntity(
+                    version = nextVersion,
+                    weightsJson = json.encodeToString(RankingWeights()),
+                    rationale = "初期重みの再調整（ユーモア・議論性・創作性・探索を強化、品質・情報量を抑制）",
+                    metricsSnapshotJson = "{}",
+                    isActive = true,
+                    createdAt = clock.nowMs(),
+                )
+                algorithmDao.upsertWeightVersion(rebalanced)
+                algorithmDao.activateWeightVersion(nextVersion)
+                return rebalanced
+            }
+            return existing
+        }
         val initial = AlgorithmWeightVersionEntity(
             version = 1,
             weightsJson = json.encodeToString(RankingWeights()),
-            rationale = "初期バランス重み（品質・共感・情報量・鮮度・多様性を均等重視）",
+            rationale = "初期バランス重み（ユーモア・議論性・創作性・探索を重視）",
             metricsSnapshotJson = "{}",
             isActive = true,
             createdAt = clock.nowMs(),
@@ -231,3 +255,22 @@ $metricsSummary
         return true
     }
 }
+
+
+private val LEGACY_DEFAULT_WEIGHTS = RankingWeights(
+    sentiment = 0.20,
+    informativeness = 0.65,
+    humor = 0.45,
+    relatability = 0.60,
+    controversy = 0.15,
+    creativity = 0.50,
+    conversational = 0.45,
+    depth = 0.40,
+    qualityScore = 0.80,
+    topicAffinity = 1.20,
+    authorAffinity = 1.00,
+    socialEngagement = 0.55,
+    freshness = 0.90,
+    freshnessDecayLambdaPerHour = 0.12,
+    explorationRate = 0.15,
+)
