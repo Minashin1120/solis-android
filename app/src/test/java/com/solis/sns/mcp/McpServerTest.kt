@@ -473,6 +473,9 @@ class McpServerTest {
         override suspend fun deleteNonHumanAccount(accountId: String) {
             items.value = items.value.filterNot { it.id == accountId && !it.isHumanOwner }
         }
+        override suspend fun deleteHumanOwner() {
+            items.value = items.value.filterNot { it.isHumanOwner }
+        }
         override suspend fun deleteAll() {
             items.value = emptyList()
         }
