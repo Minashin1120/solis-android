@@ -222,7 +222,7 @@ object PersonalizationProfile {
  */
 object NotInterestedSuppression {
 
-    const val INITIAL_PENALTY = 2.2
+    const val INITIAL_PENALTY = 4.0
     const val PENALTY_FLOOR = 0.35
     const val HALF_LIFE_DAYS = 14.0
 

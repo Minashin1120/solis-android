@@ -272,7 +272,7 @@ object FeedPromptTuning {
                 FeedTuningMode.ONLY -> result.filter { matches(rule, it, nowMs) }
                 FeedTuningMode.EXCLUDE -> result.filterNot { matches(rule, it, nowMs) }
                 FeedTuningMode.BOOST, FeedTuningMode.SUPPRESS -> {
-                    val delta = (0.6 + 2.4 * rule.strength) *
+                    val delta = (1.5 + 4.5 * rule.strength) *
                         if (rule.mode == FeedTuningMode.BOOST) 1.0 else -1.0
                     result.map { scored ->
                         if (matches(rule, scored, nowMs)) {

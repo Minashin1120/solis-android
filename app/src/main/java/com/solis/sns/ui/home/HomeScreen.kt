@@ -147,6 +147,8 @@ fun HomeScreen(
     // the pop transition runs is what made the timeline stutter. The
     // previous list stays on screen until the new one is ready.
     var feedCache by remember { mutableStateOf(viewModel.homeFeedCache) }
+    var lastTuningKey by remember { mutableStateOf<String?>(null) }
+    var lastNotInterestedCount by remember { mutableStateOf(-1) }
     // Not-interested taps hide the post immediately for this session; the
     // persisted decaying penalty governs ranking after that.
     val feedItems = feedCache[selectedTab].orEmpty().filter { scored ->
@@ -201,10 +203,19 @@ fun HomeScreen(
         val listState = listStates[tab]
         val scrolledAway = listState.firstVisibleItemIndex > 0 ||
             listState.firstVisibleItemScrollOffset > 0
+        // Explicit owner actions (prompt tuning applied, not-interested
+        // tapped) must be visible immediately, not after scrolling back
+        // to the top: bypass order preservation when either changed.
+        val tuningKey = settings.feedTuningJson
+        val notInterestedKey = notInterestedPosts.size
+        val explicitChange = lastTuningKey != tuningKey ||
+            lastNotInterestedCount != notInterestedKey
+        lastTuningKey = tuningKey
+        lastNotInterestedCount = notInterestedKey
         val stabilized = FeedOrderStabilizer.stabilize(
             previous = feedCache[tab].orEmpty(),
             next = result,
-            preserveOrder = scrolledAway,
+            preserveOrder = scrolledAway && !explicitChange,
         )
         feedCache = feedCache + (tab to stabilized)
         viewModel.homeFeedCache = feedCache

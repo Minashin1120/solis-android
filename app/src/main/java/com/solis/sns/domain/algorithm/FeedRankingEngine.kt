@@ -36,10 +36,10 @@ class FeedRankingEngine(
 ) {
     companion object {
         const val IN_NETWORK_BOOST = 0.35
-        const val NEGATIVE_AUTHOR_MULTIPLIER = 1.6
+        const val NEGATIVE_AUTHOR_MULTIPLIER = 2.2
 
         /** Negative topic/category/composite evidence counts extra, like authors. */
-        const val NEGATIVE_TOPIC_MULTIPLIER = 1.35
+        const val NEGATIVE_TOPIC_MULTIPLIER = 2.0
 
         // Personalization composition: the specific category x topic
         // composite outweighs the free topic, which outweighs the broad
@@ -441,10 +441,18 @@ class FeedRankingEngine(
             .ifEmpty { PostCategories.classify(freeTopics, post.content) }
         fun affinityOf(key: String): Double? = topicAffinities[key] ?: topicAffinities[key.lowercase()]
         val topicValues = freeTopics.mapNotNull { affinityOf(it) }
-        val topicScore = if (topicValues.isEmpty()) 0.0 else topicValues.average()
+        fun blend(values: List<Double>): Double {
+            if (values.isEmpty()) return 0.0
+            val avg = values.average()
+            val min = values.min()
+            // A strongly rejected topic must not be diluted by averaging
+            // with the post's other topics: weight the worst signal heavily.
+            return if (min < 0) min * 0.7 + avg * 0.3 else avg
+        }
+        val topicScore = blend(topicValues)
         // Fixed-category affinity generalizes beyond exact free-text tags.
         val categoryValues = categories.mapNotNull { affinityOf(PostCategories.tag(it)) }
-        val categoryScore = if (categoryValues.isEmpty()) 0.0 else categoryValues.average()
+        val categoryScore = blend(categoryValues)
         // Category x topic composites are the most specific learned signal:
         // they distinguish, say, liking tech gadgets from liking tech drama.
         val compositeValues = categories.flatMap { category ->
@@ -452,7 +460,7 @@ class FeedRankingEngine(
                 affinityOf(PersonalizationProfile.categoryTopicKey(category, topic))
             }
         }
-        val compositeScore = if (compositeValues.isEmpty()) 0.0 else compositeValues.average()
+        val compositeScore = blend(compositeValues)
         val hasAffinityData = topicValues.isNotEmpty() || categoryValues.isNotEmpty() ||
             compositeValues.isNotEmpty() || authorAffinity != 0.0
 
