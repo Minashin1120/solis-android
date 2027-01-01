@@ -132,13 +132,13 @@ class SolisAppContainer(
     val interactionTracker = InteractionTracker(
         algorithmDao = database.algorithmDao(),
         postAnalysisDao = database.postAnalysisDao(),
-        postDao = database.postDao(),
         clock = clock,
     )
 
     val selfImprovementEngine = AlgorithmSelfImprovementEngine(
         algorithmDao = database.algorithmDao(),
         postAnalysisDao = database.postAnalysisDao(),
+        postDao = database.postDao(),
         router = llmRouter,
         clock = clock,
     )

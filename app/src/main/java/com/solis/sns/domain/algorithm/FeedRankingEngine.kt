@@ -419,7 +419,7 @@ class FeedRankingEngine(
                 candidatePosts
                     .filter { it.repostOfPostId == null }
                     .mapNotNull { post ->
-                        val author = accountsById[post.authorId] ?: return@mapNotNull null
+                        val author = accountsById[post.authorId] ?: return@mapIndexedNotNull null
                         val analysis = analysesByPostId[post.id]
                         val topics = parseTopics(analysis?.topicsJson)
                         val quoted = post.quoteOfPostId?.let { postsById[it] }
@@ -450,7 +450,7 @@ class FeedRankingEngine(
                 )
                 browseCandidates
                     .mapIndexedNotNull { index, post ->
-                        val author = accountsById[post.authorId] ?: return@mapNotNull null
+                        val author = accountsById[post.authorId] ?: return@mapIndexedNotNull null
                         val analysis = analysesByPostId[post.id]
                         val topics = parseTopics(analysis?.topicsJson)
                         var score = computeBaseScore(
