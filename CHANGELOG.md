@@ -2,6 +2,12 @@
 
 リリースノートはMarkdown形式で、絵文字は使わない。各リリースは次のテンプレートで記録する。
 
+## v1.0.25
+do not hide posts for sexual-only analysis block
+
+### 詳細
+- fix: do not hide posts for sexual-only analysis block
+
 ## v1.0.24
 retain safety flag snapshot after MCP delete
 
