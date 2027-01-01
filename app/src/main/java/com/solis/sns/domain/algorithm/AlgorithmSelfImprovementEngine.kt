@@ -6,6 +6,7 @@ import com.solis.sns.data.llm.LlmRequest
 import com.solis.sns.data.llm.LlmRouter
 import com.solis.sns.data.local.dao.AlgorithmDao
 import com.solis.sns.data.local.dao.PostAnalysisDao
+import com.solis.sns.data.local.dao.PostDao
 import com.solis.sns.data.local.entity.AlgorithmWeightVersionEntity
 import com.solis.sns.data.local.entity.ModelRole
 import com.solis.sns.data.local.prefs.SolisSettings
@@ -43,6 +44,8 @@ sealed class SelfImprovementResult {
 class AlgorithmSelfImprovementEngine(
     private val algorithmDao: AlgorithmDao,
     private val postAnalysisDao: PostAnalysisDao,
+    /** For community-wide (resident reaction) statistics; optional in tests. */
+    private val postDao: PostDao? = null,
     private val router: LlmRouter,
     private val clock: Clock,
     private val json: Json = Json { ignoreUnknownKeys = true; isLenient = true; encodeDefaults = true },
@@ -155,6 +158,37 @@ class AlgorithmSelfImprovementEngine(
         }
 
         val metricsSummary = "高評価: ${summarize(positive)} / 低評価: ${summarize(negative)}"
+
+        // Community-wide view: what residents actually reacted to, not
+        // only the owner. High-engagement posts vs ignored posts, by
+        // analysis features. Owner behavior stays the primary signal;
+        // resident reactions are secondary context so weights do not
+        // drift away from the owner toward resident taste alone.
+        val residentSummary = run {
+            val dao = postDao ?: return@run "データなし"
+            val recent = dao.getRecentVisible(limit = 300)
+                .filter { it.replyToPostId == null && it.repostOfPostId == null }
+            fun engagementOf(post: com.solis.sns.data.local.entity.PostEntity): Double =
+                post.likeCount + 2.0 * post.replyCount +
+                    2.5 * post.repostCount + 2.0 * post.quoteCount
+            val engaged = recent.filter { engagementOf(it) > 0.0 }
+                .sortedByDescending { engagementOf(it) }
+            val ignored = recent.filter { engagementOf(it) == 0.0 }
+            if (engaged.isEmpty()) return@run "データなし"
+            val topEngaged = engaged.take((engaged.size / 4).coerceAtLeast(1))
+            fun featureAverages(posts: List<com.solis.sns.data.local.entity.PostEntity>): String {
+                val matched = posts.mapNotNull { analyses[it.id] }
+                if (matched.isEmpty()) return "データなし (${posts.size}件)"
+                return "件数=${matched.size}, humor=${"%.2f".format(matched.map { it.humor }.average())}, " +
+                    "info=${"%.2f".format(matched.map { it.informativeness }.average())}, " +
+                    "relatable=${"%.2f".format(matched.map { it.relatability }.average())}, " +
+                    "controversy=${"%.2f".format(matched.map { it.controversy }.average())}, " +
+                    "creativity=${"%.2f".format(matched.map { it.creativity }.average())}, " +
+                    "depth=${"%.2f".format(matched.map { it.depth }.average())}, " +
+                    "quality=${"%.2f".format(matched.map { it.qualityScore }.average())}"
+            }
+            "反応上位: ${featureAverages(topEngaged)} / 反応なし: ${featureAverages(ignored)}"
+        }
         val prompt = """
 ${com.solis.sns.core.time.TimeContext.currentLine(clock.nowMs(), clock.zoneId())}
 現在のランキング重み JSON:
@@ -163,11 +197,16 @@ ${json.encodeToString(currentWeights)}
 直近の人間ユーザー行動サマリー:
 $metricsSummary
 
+コミュニティ全体（AI住民の反応）サマリー:
+$residentSummary
+
+人間ユーザーの行動が主信号です。住民の反応は補助情報として扱い、住民の好みだけに寄せて人間ユーザーの反応傾向と矛盾する変更はしないでください。
+
 上記の行動傾向をもとに、新しい重み案と日本語での短い診断理由を JSON で出力してください。
 目的関数は「品質・情報量の高さ」ではなく、ユーザーが実際に反応するエンゲージメントと人間らしい面白さ（humor / relatability / conversational / creativity、適度な controversy）です。
 行動データが薄い項目は現行重みを維持し、controversy や humor を安易に下げないでください。説教的で無難な投稿ばかりが上位に来る方向への変更は禁止です。
 出力フォーマット例:
-{"weights":{"sentiment":0.2,"informativeness":0.7,"humor":0.5,"relatability":0.6,"controversy":0.15,"creativity":0.5,"conversational":0.45,"depth":0.45,"qualityScore":0.85,"topicAffinity":1.2,"authorAffinity":1.0,"socialEngagement":0.55,"freshness":0.9,"freshnessDecayLambdaPerHour":0.12,"explorationRate":0.15},"rationale":"情報量と深さの高い投稿への滞在・いいねが多いため重視度を微増しました"}
+{"weights":{"sentiment":0.05,"informativeness":0.35,"humor":0.75,"relatability":0.45,"controversy":0.45,"creativity":0.7,"conversational":0.6,"depth":0.35,"qualityScore":0.35,"topicAffinity":1.2,"authorAffinity":1.0,"socialEngagement":0.55,"freshness":0.7,"freshnessDecayLambdaPerHour":0.06,"explorationRate":0.35},"rationale":"情報量と深さの高い投稿への滞在・いいねが多いため重視度を微増しました"}
 """.trimIndent()
 
         val routed = runCatching {

@@ -122,6 +122,7 @@ class AiContentGenerator(
          */
         topicHint: String? = null,
         createdAtOverrideMs: Long? = null,
+        tuningState: com.solis.sns.domain.algorithm.FeedTuningState? = null,
     ): PostEntity? {
         // Safety-hidden bodies must never enter generation context.
         val budget = GenerationContext.budgetFor(settings.dailyApiCallLimit)
@@ -231,10 +232,10 @@ class AiContentGenerator(
             if (!topicHint.isNullOrBlank()) {
                 appendLine("\n今回は「$topicHint」に関する投稿にしてください。あなたの言葉で自然に。")
             }
-            // Active owner prompt tuning also steers future generation,
-            // not only ranking of existing posts.
+            // Active owner prompt tuning steers future generation topics.
+            // Resident browsing interests stay persona-based.
             FeedPromptTuning.generationGuidance(
-                FeedPromptTuning.decode(settings.feedTuningJson),
+                tuningState ?: FeedPromptTuning.decode(settings.feedTuningJson),
                 clock.nowMs(),
                 random.nextDouble(),
             )?.let { appendLine("\n$it") }

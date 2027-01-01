@@ -54,6 +54,7 @@ import com.solis.sns.ui.SolisViewModel
 import com.solis.sns.ui.compose.ComposePostScreen
 import com.solis.sns.ui.detail.PostDetailScreen
 import com.solis.sns.ui.explore.ExploreScreen
+import com.solis.sns.ui.home.FeedTuningChatScreen
 import com.solis.sns.ui.home.HomeScreen
 import com.solis.sns.ui.notifications.NotificationsScreen
 import com.solis.sns.ui.profile.ProfileScreen
@@ -83,6 +84,7 @@ private object Routes {
     const val PROFILE = "profile/{accountId}"
     const val SETTINGS = "settings"
     const val SETTINGS_CHAT = "settings/chat"
+    const val FEED_TUNING_CHAT = "home/feed-tuning-chat"
     const val SETTINGS_PROVIDERS = "settings/providers"
     const val SETTINGS_ROUTING = "settings/routing"
     const val SETTINGS_ECOSYSTEM = "settings/ecosystem"
@@ -213,6 +215,7 @@ fun SolisNavHost(
                         onQuoteClick = { id -> navController.navigate("quote/$id") },
                         onProfileClick = { id -> navController.navigate("profile/$id") },
                         onSettingsClick = { navController.navigate(Routes.SETTINGS) },
+                        onOpenFeedTuningChat = { navController.navigate(Routes.FEED_TUNING_CHAT) },
                     )
                 }
                 composable(Routes.EXPLORE) {
@@ -314,6 +317,12 @@ fun SolisNavHost(
                         onOpenModeration = { navController.navigate(Routes.SETTINGS_MODERATION) },
                         onOpenTerms = { navController.navigate(Routes.SETTINGS_TERMS) },
                         onOpenSettingsChat = { navController.navigate(Routes.SETTINGS_CHAT) },
+                    )
+                }
+                composable(Routes.FEED_TUNING_CHAT) {
+                    FeedTuningChatScreen(
+                        viewModel = viewModel,
+                        onBack = { navController.popBackStack() },
                     )
                 }
                 composable(Routes.SETTINGS_CHAT) {

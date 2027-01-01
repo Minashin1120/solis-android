@@ -132,6 +132,7 @@ class SolisAppContainer(
     val interactionTracker = InteractionTracker(
         algorithmDao = database.algorithmDao(),
         postAnalysisDao = database.postAnalysisDao(),
+        postDao = database.postDao(),
         clock = clock,
     )
 
@@ -169,6 +170,10 @@ class SolisAppContainer(
         safetyFlagService = safetyFlagService,
     )
 
+    val personaEvolution = com.solis.sns.domain.simulation.PersonaEvolution(
+        accountDao = database.accountDao(),
+    )
+
     val simulationEngine = SimulationEngine(
         accountDao = database.accountDao(),
         postDao = database.postDao(),
@@ -178,6 +183,7 @@ class SolisAppContainer(
         safetyFlagDao = database.safetyFlagDao(),
         searchHistoryDao = database.searchHistoryDao(),
         algorithmDao = database.algorithmDao(),
+        personaEvolution = personaEvolution,
         preferences = preferences,
         feedRankingEngine = feedRankingEngine,
         postAnalysisService = postAnalysisService,

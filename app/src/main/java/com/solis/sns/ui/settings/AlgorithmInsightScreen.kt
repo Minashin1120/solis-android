@@ -38,6 +38,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import com.solis.sns.data.local.entity.ModelCapability
+import com.solis.sns.domain.algorithm.FeedPromptTuning
 import com.solis.sns.domain.algorithm.PersonalizationProfile
 import com.solis.sns.domain.algorithm.RankingWeights
 import com.solis.sns.domain.safety.SafetyBlockHistory
@@ -232,7 +233,8 @@ fun AlgorithmInsightScreen(
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
-                topics.sortedByDescending { it.positiveScore + it.negativeScore }
+                topics.filter { it.topic != FeedPromptTuning.EXPLICIT_PROFILE_KEY }
+                    .sortedByDescending { it.positiveScore + it.negativeScore }
                     .take(15).forEach { t ->
                         Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                             Text(

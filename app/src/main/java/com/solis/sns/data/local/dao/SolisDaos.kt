@@ -782,6 +782,15 @@ interface SettingsChatDao {
 
     @Query("DELETE FROM settings_chat_messages")
     suspend fun deleteAll()
+
+    @Query("DELETE FROM settings_chat_messages WHERE id = :id")
+    suspend fun deleteById(id: String)
+
+    @Query("DELETE FROM settings_chat_messages WHERE role IN ('user', 'assistant')")
+    suspend fun deleteSettingsChat()
+
+    @Query("DELETE FROM settings_chat_messages WHERE role IN ('tuning_user', 'tuning_assistant')")
+    suspend fun deleteTuningChat()
 }
 
 @Dao

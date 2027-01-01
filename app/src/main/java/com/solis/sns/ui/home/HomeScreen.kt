@@ -89,6 +89,7 @@ fun HomeScreen(
     onQuoteClick: (String) -> Unit = {},
     onProfileClick: (String) -> Unit,
     onSettingsClick: () -> Unit,
+    onOpenFeedTuningChat: () -> Unit = {},
 ) {
     val settings by viewModel.settings.collectAsState()
     val uiTokens = LocalSolisUiTokens.current
@@ -108,10 +109,6 @@ fun HomeScreen(
     val coroutineScope = rememberCoroutineScope()
     val isRunningCycle by viewModel.isRunningCycle.collectAsState()
     val appUpdateState by viewModel.appUpdateState.collectAsState()
-    val isFeedPromptSending by viewModel.isFeedPromptSending.collectAsState()
-    val pendingFeedTuning by viewModel.pendingFeedTuning.collectAsState()
-    var showFeedPromptDialog by rememberSaveable { mutableStateOf(false) }
-    var feedPromptInput by rememberSaveable { mutableStateOf("") }
 
     // Saveable so returning from compose/reply restores the tab and scroll
     // position instead of resetting the timeline to the top.
@@ -157,7 +154,7 @@ fun HomeScreen(
                 scored.post.repostOfPostId !in hiddenNotInterestedIds)
     }
     val feedLoaded = feedCache.containsKey(selectedTab)
-    LaunchedEffect(posts, analysesByPostId, accountsById, activeWeights, topicAffinities, authorAffinities, notInterestedPosts, followingIds, owner, selectedTab, settings.feedTuningJson) {
+    LaunchedEffect(posts, analysesByPostId, accountsById, activeWeights, topicAffinities, authorAffinities, notInterestedPosts, followingIds, owner, selectedTab) {
         delay(300)
         val tab = selectedTab
         val result = withContext(Dispatchers.Default) {
@@ -168,7 +165,9 @@ fun HomeScreen(
                     analysesByPostId = analysesByPostId,
                     accountsById = accountsById,
                     weights = activeWeights,
-                    topicAffinities = topicAffinities.associate {
+                    topicAffinities = topicAffinities
+                        .filter { it.topic != FeedPromptTuning.EXPLICIT_PROFILE_KEY }
+                        .associate {
                         it.topic.lowercase() to it.effectiveScore(System.currentTimeMillis())
                     },
                     authorAffinities = authorAffinities.associate {
@@ -182,7 +181,8 @@ fun HomeScreen(
                     // For You ranking only, after safety/mute exclusion.
                     FeedPromptTuning.apply(
                         ranked,
-                        FeedPromptTuning.decode(settings.feedTuningJson),
+                        FeedPromptTuning.stateFromProfile(topicAffinities)
+                            ?: FeedPromptTuning.decode(settings.feedTuningJson),
                         System.currentTimeMillis(),
                     )
                 }
@@ -206,7 +206,7 @@ fun HomeScreen(
         // Explicit owner actions (prompt tuning applied, not-interested
         // tapped) must be visible immediately, not after scrolling back
         // to the top: bypass order preservation when either changed.
-        val tuningKey = settings.feedTuningJson
+        val tuningKey = topicAffinities.firstOrNull { it.topic == FeedPromptTuning.EXPLICIT_PROFILE_KEY }?.eventCountsJson ?: settings.feedTuningJson
         val notInterestedKey = notInterestedPosts.size
         val explicitChange = lastTuningKey != tuningKey ||
             lastNotInterestedCount != notInterestedKey
@@ -257,7 +257,7 @@ fun HomeScreen(
                                 Icon(Icons.Filled.AutoAwesome, contentDescription = "今すぐAIサイクル実行")
                             }
                         }
-                        IconButton(onClick = { showFeedPromptDialog = true }) {
+                        IconButton(onClick = onOpenFeedTuningChat) {
                             Icon(
                                 Icons.Filled.Tune,
                                 contentDescription = "プロンプトでおすすめを調整",
@@ -448,84 +448,5 @@ fun HomeScreen(
                 }
             }
         }
-    if (showFeedPromptDialog) {
-        AlertDialog(
-            onDismissRequest = { if (!isFeedPromptSending) showFeedPromptDialog = false },
-            title = { Text("プロンプトでおすすめを調整") },
-            text = {
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text(
-                        "見たい投稿の内容や頻度をそのまま書いてください。" +
-                            "例:「コーヒーの投稿をたまーに見せて」「猫だけ見せて」" +
-                            "「愚痴は減らして、テックを半分くらい。今日だけ」",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                    OutlinedTextField(
-                        value = feedPromptInput,
-                        onValueChange = { feedPromptInput = it },
-                        placeholder = { Text("例: コーヒーの投稿をたまーに見せて") },
-                        modifier = Modifier.fillMaxWidth(),
-                        minLines = 2,
-                        enabled = !isFeedPromptSending,
-                    )
-                    if (settings.feedPromptModelConfigId.isNullOrBlank()) {
-                        Text(
-                            "使うモデルが未選択です。設定→アルゴリズム解析・統計で選んでください。",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.error,
-                        )
-                    }
-                }
-            },
-            confirmButton = {
-                TextButton(
-                    onClick = {
-                        viewModel.submitFeedPrompt(feedPromptInput)
-                        showFeedPromptDialog = false
-                        feedPromptInput = ""
-                    },
-                    enabled = !isFeedPromptSending && feedPromptInput.isNotBlank(),
-                ) {
-                    Text(if (isFeedPromptSending) "解釈中..." else "送信")
-                }
-            },
-            dismissButton = {
-                TextButton(
-                    onClick = { showFeedPromptDialog = false },
-                    enabled = !isFeedPromptSending,
-                ) { Text("キャンセル") }
-            },
-        )
-    }
-
-    pendingFeedTuning?.let { pending ->
-        AlertDialog(
-            onDismissRequest = { viewModel.discardPendingFeedTuning() },
-            title = { Text("興味を書き換えますか？") },
-            text = {
-                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    if (pending.rules.isEmpty()) {
-                        Text("興味の書き換えを解除して通常のおすすめに戻します。")
-                    } else {
-                        pending.describeJa(System.currentTimeMillis()).forEach { line ->
-                            Text("・$line", style = MaterialTheme.typography.bodyMedium)
-                        }
-                    }
-                }
-            },
-            confirmButton = {
-                TextButton(onClick = { viewModel.applyPendingFeedTuning() }) {
-                    Text("適用する")
-                }
-            },
-            dismissButton = {
-                TextButton(onClick = { viewModel.discardPendingFeedTuning() }) {
-                    Text("やめる")
-                }
-            },
-        )
-    }
-
-    }
+}
 }

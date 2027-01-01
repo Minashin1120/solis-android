@@ -62,6 +62,8 @@ import com.solis.sns.domain.settings.SettingsRegistry
 import com.solis.sns.domain.settings.SettingsSnapshot
 import com.solis.sns.domain.settings.ValidatedChange
 import com.solis.sns.ui.SolisViewModel
+import com.solis.sns.ui.components.ChatBubble
+import com.solis.sns.ui.components.ChatInputBar
 import com.solis.sns.ui.components.SolisTopAppBar
 import com.solis.sns.ui.solisAnimateItem
 import com.solis.sns.ui.theme.LocalSolisSemanticColors
@@ -257,53 +259,17 @@ fun SettingsChatScreen(
                 }
             }
 
-            Surface(
-                color = MaterialTheme.colorScheme.surface,
-                tonalElevation = 0.dp,
-            ) {
-                Column(modifier = Modifier.fillMaxWidth()) {
-                    HorizontalDivider(color = semantic.cardBorder)
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 12.dp, vertical = 8.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    ) {
-                        OutlinedTextField(
-                            value = input,
-                            onValueChange = { input = it },
-                            modifier = Modifier.weight(1f),
-                            placeholder = { Text("設定について質問・相談する") },
-                            maxLines = 4,
-                            shape = RoundedCornerShape(24.dp),
-                            colors = OutlinedTextFieldDefaults.colors(
-                                focusedContainerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f),
-                                unfocusedContainerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
-                                unfocusedBorderColor = Color.Transparent,
-                            ),
-                        )
-                        FilledIconButton(
-                            onClick = {
-                                val text = input
-                                input = ""
-                                viewModel.sendSettingsChatMessage(text)
-                            },
-                            enabled = !isSending && input.isNotBlank(),
-                        ) {
-                            Icon(Icons.AutoMirrored.Filled.Send, contentDescription = "送信")
-                        }
-                    }
-                    if (isSending) {
-                        Text(
-                            text = "応答を生成中...",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier.padding(start = 16.dp, bottom = 8.dp),
-                        )
-                    }
-                }
-            }
+            ChatInputBar(
+                input = input,
+                onInputChange = { input = it },
+                onSend = {
+                    val text = input
+                    input = ""
+                    viewModel.sendSettingsChatMessage(text)
+                },
+                sending = isSending,
+                placeholder = "設定について質問・相談する",
+            )
         }
     }
 
@@ -356,60 +322,23 @@ private fun SettingsChatMessageRow(
     onApply: (String) -> Unit,
     onDiscard: (String) -> Unit,
 ) {
-    val isUser = message.role == "user"
-    Row(
-        modifier = modifier.fillMaxWidth(),
-        horizontalArrangement = if (isUser) Arrangement.End else Arrangement.Start,
+    val pending = SettingsChatProtocol.decodePending(message.pendingChangesJson)
+    ChatBubble(
+        isUser = message.role == "user",
+        text = message.text,
+        modelLabel = message.modelLabel,
+        modifier = modifier,
     ) {
-        Column(
-            modifier = Modifier.widthIn(max = 320.dp),
-            horizontalAlignment = if (isUser) Alignment.End else Alignment.Start,
-        ) {
-            Surface(
-                shape = RoundedCornerShape(
-                    topStart = 18.dp,
-                    topEnd = 18.dp,
-                    bottomStart = if (isUser) 18.dp else 4.dp,
-                    bottomEnd = if (isUser) 4.dp else 18.dp,
-                ),
-                color = if (isUser) {
-                    MaterialTheme.colorScheme.primaryContainer
-                } else {
-                    MaterialTheme.colorScheme.surfaceVariant
-                },
-            ) {
-                Column(modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)) {
-                    Text(
-                        text = message.text,
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = if (isUser) {
-                            MaterialTheme.colorScheme.onPrimaryContainer
-                        } else {
-                            MaterialTheme.colorScheme.onSurfaceVariant
-                        },
-                    )
-                    if (!isUser && !message.modelLabel.isNullOrBlank()) {
-                        Spacer(Modifier.height(4.dp))
-                        Text(
-                            text = message.modelLabel,
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                    }
-                }
-            }
-            val pending = SettingsChatProtocol.decodePending(message.pendingChangesJson)
-            if (pending.changes.isNotEmpty() || pending.actions.isNotEmpty()) {
-                Spacer(Modifier.height(6.dp))
-                PendingChangesCard(
-                    proposals = pending.changes,
-                    actions = pending.actions,
-                    settings = settings,
-                    extendedDescriptors = extendedDescriptors,
-                    onApply = { onApply(message.id) },
-                    onDiscard = { onDiscard(message.id) },
-                )
-            }
+        if (pending.changes.isNotEmpty() || pending.actions.isNotEmpty()) {
+            Spacer(Modifier.height(6.dp))
+            PendingChangesCard(
+                proposals = pending.changes,
+                actions = pending.actions,
+                settings = settings,
+                extendedDescriptors = extendedDescriptors,
+                onApply = { onApply(message.id) },
+                onDiscard = { onDiscard(message.id) },
+            )
         }
     }
 }

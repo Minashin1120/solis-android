@@ -88,6 +88,7 @@ import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.flatMapLatest
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -201,7 +202,16 @@ class SolisViewModel(
         settingsChatDailyCallLimit = settings.settingsChatDailyCallLimit,
     )
 
+    // Settings assistant and feed-tuning chat share the chat table;
+    // roles separate the two conversations.
     val settingsChatMessages = db.settingsChatDao().observeAll()
+        .map { messages -> messages.filter { it.role == "user" || it.role == "assistant" } }
+        .stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
+
+    val feedTuningChatMessages = db.settingsChatDao().observeAll()
+        .map { messages ->
+            messages.filter { it.role == "tuning_user" || it.role == "tuning_assistant" }
+        }
         .stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
 
     val mcpTokens = db.mcpDao().observeTokens()
@@ -391,8 +401,47 @@ class SolisViewModel(
                     showMessage("プロンプト調整で使うモデルが未選択です（設定→アルゴリズム）")
                     return@launch
                 }
-                val active = FeedPromptTuning.decode(current.feedTuningJson)
+                val active = (container.interactionTracker.explicitTuningState()
+                    ?: FeedPromptTuning.decode(current.feedTuningJson))
                     ?.takeIf { it.isActive(container.clock.nowMs()) }
+                db.settingsChatDao().insert(
+                    SettingsChatMessageEntity(
+                        id = UUID.randomUUID().toString(),
+                        role = "tuning_user",
+                        text = text,
+                        createdAt = container.clock.nowMs(),
+                    ),
+                )
+                // Personal state the chat may answer questions about:
+                // learned interests, explicit rules, current weights.
+                // The general algorithm mechanism is not included.
+                val personalContext = buildString {
+                    val affinities = db.algorithmDao().getAllTopicAffinities()
+                        .filter { it.topic != FeedPromptTuning.EXPLICIT_PROFILE_KEY }
+                    val liked = affinities.filter { it.positiveScore > it.negativeScore }
+                        .sortedByDescending { it.positiveScore }.take(15)
+                    val disliked = affinities.filter { it.negativeScore > it.positiveScore }
+                        .sortedByDescending { it.negativeScore }.take(15)
+                    appendLine("好きな対象: " + liked.joinToString("、") {
+                        "${com.solis.sns.domain.algorithm.PersonalizationProfile.displayLabel(it.topic)}(+${"%.2f".format(it.positiveScore)}/-${"%.2f".format(it.negativeScore)})"
+                    }.ifBlank { "なし" })
+                    appendLine("嫌いな対象: " + disliked.joinToString("、") {
+                        "${com.solis.sns.domain.algorithm.PersonalizationProfile.displayLabel(it.topic)}(+${"%.2f".format(it.positiveScore)}/-${"%.2f".format(it.negativeScore)})"
+                    }.ifBlank { "なし" })
+                    val weights = container.selfImprovementEngine.getActiveWeights()
+                    appendLine(
+                        "現在の重み: ユーモア${weights.humor} 議論性${weights.controversy} " +
+                            "創作性${weights.creativity} 会話${weights.conversational} " +
+                            "共感${weights.relatability} 情報量${weights.informativeness} " +
+                            "品質${weights.qualityScore} 深さ${weights.depth} " +
+                            "好み一致${weights.topicAffinity} 著者${weights.authorAffinity} " +
+                            "反応数${weights.socialEngagement} 新しさ${weights.freshness} " +
+                            "探索率${weights.explorationRate}",
+                    )
+                    appendLine(
+                        "興味なし記録: ${db.algorithmDao().getAllNotInterestedPosts().size}件",
+                    )
+                }
                 val result = container.llmRouter.completeForFeedPrompt(
                     modelConfigId = modelConfigId,
                     request = LlmRequest(
@@ -400,7 +449,7 @@ class SolisViewModel(
                             LlmMessage(role = "system", text = FeedPromptTuning.systemPrompt()),
                             LlmMessage(
                                 role = "user",
-                                text = FeedPromptTuning.userPrompt(text, active),
+                                text = FeedPromptTuning.userPrompt(text, active, personalContext = personalContext),
                             ),
                         ),
                         maxTokens = 1200,
@@ -410,16 +459,46 @@ class SolisViewModel(
                     ),
                     settings = current,
                 )
-                val parsed = FeedPromptTuning.parseReply(
-                    text = result.response.text,
-                    sourcePrompt = text,
-                    nowMs = container.clock.nowMs(),
-                    current = active,
-                )
-                if (parsed == null) {
-                    showMessage("調整内容を解釈できませんでした。言い方を変えて試してください")
+                val answer = FeedPromptTuning.parseAnswer(result.response.text)
+                val parsed = if (answer == null) {
+                    FeedPromptTuning.parseReply(
+                        text = result.response.text,
+                        sourcePrompt = text,
+                        nowMs = container.clock.nowMs(),
+                        current = active,
+                    )
                 } else {
-                    _pendingFeedTuning.value = parsed
+                    null
+                }
+                when {
+                    answer != null -> db.settingsChatDao().insert(
+                        SettingsChatMessageEntity(
+                            id = UUID.randomUUID().toString(),
+                            role = "tuning_assistant",
+                            text = answer,
+                            modelLabel = result.label,
+                            createdAt = container.clock.nowMs(),
+                        ),
+                    )
+                    parsed != null -> {
+                        _pendingFeedTuning.value = parsed
+                        db.settingsChatDao().insert(
+                            SettingsChatMessageEntity(
+                                id = UUID.randomUUID().toString(),
+                                role = "tuning_assistant",
+                                text = if (parsed.rules.isEmpty()) {
+                                    "調整を解除して通常のおすすめに戻します。"
+                                } else {
+                                    parsed.describeJa(container.clock.nowMs())
+                                        .joinToString("\n") { "・$it" }
+                                },
+                                modelLabel = result.label,
+                                pendingChangesJson = FeedPromptTuning.encode(parsed),
+                                createdAt = container.clock.nowMs(),
+                            ),
+                        )
+                    }
+                    else -> showMessage("調整内容を解釈できませんでした。言い方を変えて試してください")
                 }
             } catch (e: CancellationException) {
                 throw e
@@ -434,15 +513,17 @@ class SolisViewModel(
     fun applyPendingFeedTuning() {
         val pending = _pendingFeedTuning.value ?: return
         _pendingFeedTuning.value = null
-        updateSettings {
-            it.copy(
-                feedTuningJson = if (pending.rules.isEmpty()) {
-                    ""
-                } else {
-                    FeedPromptTuning.encode(pending)
-                },
+        // Explicit tuning is written into the interest profile; the old
+        // settings JSON is cleared so the profile is the single store.
+        viewModelScope.launch(Dispatchers.IO) {
+            container.interactionTracker.applyExplicitTuning(pending, accounts.value)
+            // The tuning is also mixed into resident personas afterwards
+            // as new interests / dislikes.
+            container.personaEvolution.applyTuning(
+                pending, accounts.value, container.clock.nowMs(),
             )
         }
+        updateSettings { it.copy(feedTuningJson = "") }
         if (pending.rules.isNotEmpty()) {
             showMessage("おすすめの調整を適用しました")
             maybeBackfillFeedPosts(pending)
@@ -455,7 +536,40 @@ class SolisViewModel(
         _pendingFeedTuning.value = null
     }
 
+    /** Applies the tuning proposal attached to a chat message. */
+    fun applyFeedTuningMessage(messageId: String) {
+        viewModelScope.launch(Dispatchers.IO) {
+            val message = db.settingsChatDao().getById(messageId) ?: return@launch
+            val pending = FeedPromptTuning.decode(message.pendingChangesJson) ?: return@launch
+            container.interactionTracker.applyExplicitTuning(pending, accounts.value)
+            container.personaEvolution.applyTuning(
+                pending, accounts.value, container.clock.nowMs(),
+            )
+            db.settingsChatDao().insert(message.copy(pendingChangesJson = null))
+            updateSettings { it.copy(feedTuningJson = "") }
+            if (pending.rules.isNotEmpty()) {
+                maybeBackfillFeedPosts(pending)
+            }
+        }
+    }
+
+    fun discardFeedTuningMessage(messageId: String) {
+        viewModelScope.launch(Dispatchers.IO) {
+            val message = db.settingsChatDao().getById(messageId) ?: return@launch
+            db.settingsChatDao().insert(message.copy(pendingChangesJson = null))
+        }
+    }
+
+    fun clearFeedTuningChatHistory() {
+        viewModelScope.launch(Dispatchers.IO) {
+            db.settingsChatDao().deleteTuningChat()
+        }
+    }
+
     fun clearFeedTuning() {
+        viewModelScope.launch(Dispatchers.IO) {
+            container.interactionTracker.clearExplicitTuning()
+        }
         updateSettings { it.copy(feedTuningJson = "") }
         showMessage("おすすめの調整を解除しました")
     }
@@ -536,7 +650,7 @@ class SolisViewModel(
 
     fun clearSettingsChatHistory() {
         viewModelScope.launch(Dispatchers.IO) {
-            db.settingsChatDao().deleteAll()
+            db.settingsChatDao().deleteSettingsChat()
         }
     }
 

@@ -3,6 +3,7 @@ package com.solis.sns.domain.algorithm
 import com.solis.sns.core.time.Clock
 import com.solis.sns.data.local.dao.AlgorithmDao
 import com.solis.sns.data.local.dao.PostAnalysisDao
+import com.solis.sns.data.local.entity.AccountEntity
 import com.solis.sns.data.local.entity.NotInterestedPostEntity
 import com.solis.sns.data.local.entity.UserAuthorAffinityEntity
 import com.solis.sns.data.local.entity.UserInteractionEntity
@@ -185,6 +186,71 @@ class InteractionTracker(
                 algorithmDao.upsertTopicAffinity(previous)
             }
         }
+    }
+
+    /** Current explicit tuning rules, stored in the interest profile. */
+    suspend fun explicitTuningState(): FeedTuningState? =
+        FeedPromptTuning.stateFromProfile(algorithmDao.getAllTopicAffinities())
+
+    /**
+     * Writes explicit tuning into the interest profile: the accumulated
+     * rules go to the reserved profile row, and each rule also writes
+     * strong explicit evidence into the keyword/category/author affinity
+     * rows it targets, so learned interest and explicit instruction are
+     * one profile. Clearing removes the directive row; the evidence
+     * already written stays as ordinary learned interest.
+     */
+    suspend fun applyExplicitTuning(state: FeedTuningState, accounts: List<AccountEntity>) {
+        val now = clock.nowMs()
+        if (state.rules.isEmpty()) {
+            algorithmDao.deleteTopicAffinity(FeedPromptTuning.EXPLICIT_PROFILE_KEY)
+            return
+        }
+        val accountsByHandle = accounts.associateBy { it.handle.removePrefix("@").lowercase() }
+        for (rule in state.rules) {
+            val positive = rule.mode == FeedTuningMode.BOOST || rule.mode == FeedTuningMode.ONLY
+            val magnitude = 1.2 + 0.8 * rule.strength
+            fun explicitProfile(previous: AffinityProfile): AffinityProfile {
+                val base = PersonalizationProfile.decayed(previous, now)
+                return base.copy(
+                    positiveScore = if (positive) {
+                        maxOf(base.positiveScore, magnitude)
+                    } else {
+                        base.positiveScore
+                    },
+                    negativeScore = if (positive) {
+                        base.negativeScore
+                    } else {
+                        maxOf(base.negativeScore, magnitude)
+                    },
+                    interactionCount = base.interactionCount + 1,
+                    eventCounts = base.eventCounts +
+                        ("EXPLICIT_TUNING" to ((base.eventCounts["EXPLICIT_TUNING"] ?: 0) + 1)),
+                    lastPositiveAt = if (positive) now else base.lastPositiveAt,
+                    lastNegativeAt = if (positive) base.lastNegativeAt else now,
+                    updatedAt = now,
+                )
+            }
+            val topicKeys = rule.keywords.map { it.trim().lowercase() }.filter { it.isNotEmpty() } +
+                rule.categories.map { PostCategories.tag(it) }
+            for (key in topicKeys.distinct()) {
+                val previous = algorithmDao.getTopicAffinity(key)?.toProfile() ?: AffinityProfile()
+                algorithmDao.upsertTopicAffinity(explicitProfile(previous).toTopicEntity(key))
+            }
+            for (handle in rule.authorHandles) {
+                val account = accountsByHandle[handle.removePrefix("@").lowercase()] ?: continue
+                val previous = algorithmDao.getAuthorAffinity(account.id)?.toProfile()
+                    ?: AffinityProfile()
+                algorithmDao.upsertAuthorAffinity(
+                    explicitProfile(previous).toAuthorEntity(account.id),
+                )
+            }
+        }
+        algorithmDao.upsertTopicAffinity(FeedPromptTuning.explicitProfileRow(state, now))
+    }
+
+    suspend fun clearExplicitTuning() {
+        algorithmDao.deleteTopicAffinity(FeedPromptTuning.EXPLICIT_PROFILE_KEY)
     }
 
     suspend fun boostSearchTopicSoftly(keyword: String) {

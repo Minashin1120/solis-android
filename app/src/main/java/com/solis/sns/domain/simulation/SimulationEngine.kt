@@ -64,6 +64,7 @@ class SimulationEngine(
     private val searchHistoryDao: SearchHistoryDao,
     /** Owner interest profile access for not-interested diffusion suppression. */
     private val algorithmDao: AlgorithmDao? = null,
+    private val personaEvolution: PersonaEvolution? = null,
     private val preferences: AppPreferences,
     private val feedRankingEngine: FeedRankingEngine,
     private val postAnalysisService: PostAnalysisService,
@@ -156,6 +157,12 @@ class SimulationEngine(
         val notInterestedPosts = algorithmDao?.getAllNotInterestedPosts()
             ?.associate { it.postId to it.createdAt } ?: emptyMap()
         val analysesByPostId = postAnalysisDao.getAll().associateBy { it.postId }
+        // Explicit tuning lives in the interest profile; settings JSON is
+        // only a legacy fallback. It steers future generation topics,
+        // never resident browsing interests (persona-based).
+        val tuningState = algorithmDao?.getAllTopicAffinities()
+            ?.let { FeedPromptTuning.stateFromProfile(it) }
+            ?: FeedPromptTuning.decode(settings.feedTuningJson)
         val weights = selfImprovementEngine.getActiveWeights()
         // Trends come from recent posts only, age-decayed, with saturated
         // topics excluded; counting every analysis ever made turns one
@@ -184,6 +191,13 @@ class SimulationEngine(
         val actingAis = activeAis.shuffled(random).take(actorsCount)
 
         for (ai in actingAis) {
+            // Rare spontaneous persona evolution: new interest, fading
+            // interest, or a new dislike, written into the persona.
+            if (random.nextDouble() < PersonaEvolution.SPONTANEOUS_PROBABILITY) {
+                runCatching {
+                    personaEvolution?.maybeEvolve(ai, topTrends, now)
+                }
+            }
             val browseMode = feedRankingEngine.pickAiBrowseMode(
                 forYouPercent = settings.aiBrowseForYouPercent,
                 followingPercent = settings.aiBrowseFollowingPercent,
@@ -201,7 +215,6 @@ class SimulationEngine(
                 nowMs = now,
                 limit = GenerationContext.budgetFor(settings.dailyApiCallLimit).surroundingPosts,
                 notInterestedPosts = notInterestedPosts,
-                tuningState = FeedPromptTuning.decode(settings.feedTuningJson),
             )
 
             // Action A: Original post (always if timeline empty, otherwise pace probability)
@@ -213,6 +226,7 @@ class SimulationEngine(
                     topTrends = topTrends,
                     deferredSearchKeyword = searchTopic,
                     settings = settings,
+                    tuningState = tuningState,
                 )
                 if (newPost != null) {
                     postsCreated++

@@ -3,6 +3,7 @@ package com.solis.sns.domain.algorithm
 import com.solis.sns.data.local.entity.AccountEntity
 import com.solis.sns.data.local.entity.PostAnalysisEntity
 import com.solis.sns.data.local.entity.PostEntity
+import com.solis.sns.data.local.entity.UserTopicAffinityEntity
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
@@ -154,6 +155,8 @@ data class FeedTuningReply(
     val clearAll: Boolean = false,
     /** Indexes (as listed in the prompt) of existing rules to remove. */
     val removeRuleIndexes: List<Int> = emptyList(),
+    /** Answer to a question about the owner's own interest state. */
+    val answerJa: String = "",
 )
 
 /**
@@ -177,6 +180,66 @@ object FeedPromptTuning {
 
     fun encode(state: FeedTuningState): String = json.encodeToString(state)
 
+    /**
+     * Guidance steering future resident generation toward boosted topics
+     * (probabilistically, share-aware) and away from suppressed ones.
+     * Resident browsing interests stay persona-based; only generation
+     * is steered.
+     */
+    fun generationGuidance(
+        state: FeedTuningState?,
+        nowMs: Long,
+        roll: Double,
+    ): String? {
+        val rules = state?.activeRules(nowMs).orEmpty()
+        if (rules.isEmpty()) return null
+        val lines = mutableListOf<String>()
+        val boost = rules.filter {
+            it.mode == FeedTuningMode.BOOST || it.mode == FeedTuningMode.ONLY
+        }
+        val suppress = rules.filter {
+            it.mode == FeedTuningMode.SUPPRESS || it.mode == FeedTuningMode.EXCLUDE
+        }
+        for (rule in boost) {
+            val topics = (rule.keywords + rule.categories).distinct()
+            if (topics.isEmpty()) continue
+            val probability = rule.effectiveSharePercent?.div(100.0)
+                ?: (0.25 + 0.55 * rule.strength).coerceIn(0.0, 0.9)
+            if (roll < probability) {
+                lines += "今回は「${topics.joinToString("・")}」に自然に触れる投稿にしてください。あなたの言葉で。"
+            }
+        }
+        for (rule in suppress) {
+            val topics = (rule.keywords + rule.categories).distinct()
+            if (topics.isEmpty()) continue
+            lines += "「${topics.joinToString("・")}」の話題は避けてください。"
+        }
+        return lines.takeIf { it.isNotEmpty() }?.joinToString("\n")
+    }
+
+    /**
+     * Explicit tuning lives inside the interest profile itself: one
+     * reserved row in the topic-affinity table carries the accumulated
+     * rules, and applying a rule also writes explicit evidence into the
+     * keyword/category/author affinity rows it targets. There is no
+     * separate tuning store anymore (the old settings JSON is only read
+     * as a legacy fallback until the next adjustment migrates it).
+     */
+    const val EXPLICIT_PROFILE_KEY = "__explicit_tuning__"
+
+    fun stateFromProfile(rows: List<UserTopicAffinityEntity>): FeedTuningState? =
+        rows.firstOrNull { it.topic == EXPLICIT_PROFILE_KEY }
+            ?.let { decode(it.eventCountsJson) }
+
+    fun explicitProfileRow(state: FeedTuningState, nowMs: Long): UserTopicAffinityEntity =
+        UserTopicAffinityEntity(
+            topic = EXPLICIT_PROFILE_KEY,
+            score = 0.0,
+            interactionCount = state.rules.size,
+            updatedAt = nowMs,
+            eventCountsJson = encode(state),
+        )
+
     fun decode(raw: String?): FeedTuningState? {
         if (raw.isNullOrBlank()) return null
         return runCatching { json.decodeFromString<FeedTuningState>(raw) }.getOrNull()
@@ -184,13 +247,16 @@ object FeedPromptTuning {
 
     fun systemPrompt(): String = """
         あなたはSNSのおすすめタイムラインの表示調整を解釈する係です。
-        ユーザーの指示は既存の調整への追加・変更です。今回の指示を新しい表示ルールに変換してください。
+        ユーザーの指示は既存の調整への追加・変更、または自分の興味・調整・重みの現状についての質問です。
+        調整の指示は新しい表示ルールに変換してください。
+        自分の興味・調整・重みの現状についての質問には、渡された現状データだけをもとに answerJa で答え、rulesは空にしてください。
+        アルゴリズム全体の仕組み・設計・数式についての質問には答えず、answerJaで「自分の興味や調整の現状なら答えられます」と短く案内してください。
         既存ルールはそのまま残ります（あなたが再出力する必要はありません）。
         既存ルールの取り消しを求められた場合だけ、その番号を removeRuleIndexes に入れてください。
         JSONだけを返してください。説明文は不要です。
 
         出力JSON:
-        {"summaryJa":"調整内容の一言要約","durationHours":null,"clearAll":false,"removeRuleIndexes":[],
+        {"summaryJa":"調整内容の一言要約","durationHours":null,"clearAll":false,"removeRuleIndexes":[],"answerJa":"",
          "rules":[{"keywords":["コーヒー"],"categories":["食事"],"authorHandles":[],
                    "mode":"BOOST","strength":0.5,"targetSharePercent":10,"everyN":null,
                    "maxPerAuthor":null,"onlyWithImage":false,"minEngagement":null,
@@ -214,6 +280,7 @@ object FeedPromptTuning {
         instruction: String,
         current: FeedTuningState?,
         nowMs: Long = System.currentTimeMillis(),
+        personalContext: String = "",
     ): String {
         val existing = current?.activeRules(nowMs).orEmpty()
         val existingText = if (existing.isEmpty()) {
@@ -222,7 +289,20 @@ object FeedPromptTuning {
             "既存ルール:\n" + existing.mapIndexed { i, rule -> "$i: ${rule.describeJa()}" }
                 .joinToString("\n")
         }
-        return "$existingText\n指示: " + instruction.take(1000)
+        val contextText = if (personalContext.isBlank()) "" else "\n現状データ:\n$personalContext"
+        return "$existingText$contextText\n指示・質問: " + instruction.take(1000)
+    }
+
+    /** Extracts an answerJa reply (question about own state), if present. */
+    fun parseAnswer(text: String): String? {
+        val start = text.indexOf('{')
+        val end = text.lastIndexOf('}')
+        if (start < 0 || end <= start) return null
+        val reply = runCatching {
+            json.decodeFromString<FeedTuningReply>(text.substring(start, end + 1))
+        }.getOrNull() ?: return null
+        if (reply.rules.isNotEmpty() || reply.clearAll) return null
+        return reply.answerJa.trim().takeIf { it.isNotEmpty() }?.take(2000)
     }
 
     /** Parses and clamps a model reply; null when nothing usable came back. */
@@ -428,62 +508,6 @@ object FeedPromptTuning {
             }
             matched < desired
         }
-    }
-
-    /**
-     * Guidance for future post generation while tuning is active: BOOST /
-     * ONLY topics are woven in probabilistically (share-aware), SUPPRESS /
-     * EXCLUDE topics are avoided. Returns null when nothing applies.
-     * The resident never sees that this comes from owner tuning.
-     */
-    fun generationGuidance(state: FeedTuningState?, nowMs: Long, roll: Double): String? {
-        if (state == null || !state.isActive(nowMs)) return null
-        val wanted = state.activeRules(nowMs).filter {
-            it.mode == FeedTuningMode.BOOST || it.mode == FeedTuningMode.ONLY
-        }
-        val avoided = state.activeRules(nowMs).filter {
-            it.mode == FeedTuningMode.SUPPRESS || it.mode == FeedTuningMode.EXCLUDE
-        }
-        val lines = mutableListOf<String>()
-        for (rule in wanted) {
-            val topics = (rule.keywords + rule.categories).distinct()
-            if (topics.isEmpty()) continue
-            val share = rule.effectiveSharePercent
-            val probability = when {
-                rule.mode == FeedTuningMode.ONLY -> 0.8
-                share != null -> (share / 100.0).coerceIn(0.05, 0.8)
-                else -> 0.15 + 0.45 * rule.strength
-            }
-            if (roll < probability) {
-                lines += "今回は「${topics.joinToString("・")}」に自然に触れる投稿にしてください。無理に宣伝せず、あなたの日常や考えとして。"
-            }
-        }
-        val avoidTopics = avoided.flatMap { it.keywords + it.categories }.distinct()
-        if (avoidTopics.isNotEmpty()) {
-            lines += "次の話題は避けてください: ${avoidTopics.joinToString("・")}"
-        }
-        return lines.takeIf { it.isNotEmpty() }?.joinToString("\n")
-    }
-
-    /**
-     * Resident interest topics adjusted by active tuning: BOOST / ONLY
-     * topics join the resident's browsing interests, SUPPRESS / EXCLUDE
-     * topics drop out. Persona itself is not rewritten.
-     */
-    fun adjustedInterests(
-        interests: List<String>,
-        state: FeedTuningState?,
-        nowMs: Long,
-    ): List<String> {
-        if (state == null || !state.isActive(nowMs)) return interests
-        val avoided = state.activeRules(nowMs)
-            .filter { it.mode == FeedTuningMode.SUPPRESS || it.mode == FeedTuningMode.EXCLUDE }
-            .flatMap { it.keywords + it.categories }
-            .map { it.lowercase() }.toSet()
-        val wanted = state.activeRules(nowMs)
-            .filter { it.mode == FeedTuningMode.BOOST || it.mode == FeedTuningMode.ONLY }
-            .flatMap { it.keywords + it.categories }
-        return (interests.filter { it.lowercase() !in avoided } + wanted).distinct()
     }
 
     /** Topic hint handed to backfill generation for one rule. */
