@@ -37,6 +37,7 @@ class FeedRankingEngine(
     companion object {
         const val IN_NETWORK_BOOST = 0.35
         const val OWNER_POST_LIFT = 0.9
+        const val RESIDENT_NOT_INTERESTED_PENALTY = 3.0
         const val NEGATIVE_AUTHOR_MULTIPLIER = 2.2
 
         /** Negative topic/category/composite evidence counts extra, like authors. */
@@ -355,6 +356,8 @@ class FeedRankingEngine(
         limit: Int = 20,
         /** Owner's not-interested marks (postId -> marked-at ms); lowers diffusion. */
         notInterestedPosts: Map<String, Long> = emptyMap(),
+        /** This resident's own not-interested marks; sinks posts for them. */
+        residentNotInterestedIds: Set<String> = emptySet(),
     ): List<ScoredPost> {
         // Owner prompt tuning never bends resident interests.
         val aiInterests = parseTopics(viewerAi.interestTopicsJson)
@@ -504,6 +507,9 @@ class FeedRankingEngine(
                         // residents react to or repost it.
                         notInterestedPosts[post.id]?.let { markedAt ->
                             score += NotInterestedSuppression.penalty(markedAt, nowMs)
+                        }
+                        if (post.id in residentNotInterestedIds) {
+                            score -= RESIDENT_NOT_INTERESTED_PENALTY
                         }
                         ScoredPost(post, analysis, author, score, topics)
                     }

@@ -239,6 +239,40 @@ class AiContentGenerator(
                 clock.nowMs(),
                 random.nextDouble(),
             )?.let { appendLine("\n$it") }
+            // Widen the resident's field of view beyond their own
+            // interests: what is happening on this SNS itself (their
+            // engagement, popular posts, usability gripes, community
+            // events) is post material too.
+            val ownLikes = ownRecent.sumOf { it.likeCount }
+            val ownReplies = ownRecent.sumOf { it.replyCount }
+            val ownReposts = ownRecent.sumOf { it.repostCount }
+            appendLine(
+                "\nこのSNSでのあなたの最近の反応: いいね${ownLikes}件、返信${ownReplies}件、リポスト${ownReposts}件",
+            )
+            visibleSurroundingPosts
+                .maxByOrNull { it.likeCount + it.replyCount + it.repostCount + it.quoteCount }
+                ?.takeIf { it.likeCount + it.replyCount + it.repostCount + it.quoteCount >= 3 }
+                ?.let { popular ->
+                    appendLine(
+                        "今伸びている投稿: 「${popular.content.take(80)}」" +
+                            "（いいね${popular.likeCount} 返信${popular.replyCount} リポスト${popular.repostCount}）",
+                    )
+                }
+            val angleRoll = random.nextDouble()
+            val angle = when {
+                angleRoll < 0.12 ->
+                    "今回は自分の趣味ではなく、このSNS自体の出来事について投稿してください（使いにくさへの文句、機能への感想、運営への要望、TLの雰囲気など）。"
+                angleRoll < 0.24 ->
+                    "今回は自分の趣味ではなく、自分の投稿への反応やこのSNSでの出来事について投稿してください（いいねが来た喜び、誰も反応しない愚痴、伸びた投稿への感想など）。"
+                angleRoll < 0.36 ->
+                    "今回は自分の趣味ではなく、タイムラインで見かけた話題や他の住民の投稿への感想・ツッコミを投稿してください。"
+                angleRoll < 0.46 ->
+                    "今回は自分の趣味ではなく、日常の出来事や世間の話題について投稿してください。"
+                else -> null
+            }
+            if (angle != null && topicHint.isNullOrBlank()) {
+                appendLine("\n$angle")
+            }
             appendLine("\n上記は雰囲気の参考です。直近投稿の言い回しや定型句を繰り返さず、話題を無理に自分の趣味へ逸らさず、あなたらしい自然な日本語のSNS投稿を1件作成してください。")
         }
 

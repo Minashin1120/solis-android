@@ -53,11 +53,66 @@ class PersonaEvolution(
         }
     }
 
-    private suspend fun save(account: AccountEntity, notes: List<PersonaInterestNote>) {
+    fun notInterestedIds(account: AccountEntity): Set<String> {
+        val root = runCatching { json.parseToJsonElement(account.personaJson).jsonObject }
+            .getOrNull() ?: return emptySet()
+        val array = root["notInterestedPostIds"] as? JsonArray ?: return emptySet()
+        return array.mapNotNull {
+            (it as? JsonPrimitive)?.content
+        }.toSet()
+    }
+
+    /**
+     * A resident presses "not interested" on a post: the post sinks in
+     * that resident's own feed afterwards, and its topic is written
+     * into the persona as a new dislike.
+     */
+    suspend fun markNotInterested(
+        account: AccountEntity,
+        postId: String,
+        topics: List<String>,
+        nowMs: Long,
+    ) {
+        val ids = (notInterestedIds(account) + postId).toList().takeLast(200)
+        var notes = aged(seedNotes(account, nowMs), nowMs)
+        val topic = topics.firstOrNull { it.isNotBlank() }
+        if (topic != null && notes.none {
+                it.topic.equals(topic, ignoreCase = true) && it.kind == "dislike"
+            }
+        ) {
+            notes = notes.filterNot { it.topic.equals(topic, ignoreCase = true) } +
+                PersonaInterestNote(
+                    topic = topic,
+                    kind = "dislike",
+                    freshness = "new",
+                    note = "最近${topic}が苦手になってきた（新しめの嫌い）",
+                    updatedAtMs = nowMs,
+                )
+        }
+        save(account, notes.takeLast(MAX_NOTES), ids)
+    }
+
+    private suspend fun save(
+        account: AccountEntity,
+        notes: List<PersonaInterestNote>,
+        notInterestedIds: List<String>? = null,
+    ) {
         val root = runCatching { json.parseToJsonElement(account.personaJson).jsonObject }
             .getOrNull() ?: JsonObject(emptyMap())
         val merged = buildJsonObject {
-            root.forEach { (k, v) -> if (k != "interestNotes" && k != "interests") put(k, v) }
+            root.forEach { (k, v) ->
+                if (k != "interestNotes" && k != "interests" &&
+                    (notInterestedIds == null || k != "notInterestedPostIds")
+                ) {
+                    put(k, v)
+                }
+            }
+            if (notInterestedIds != null) {
+                put(
+                    "notInterestedPostIds",
+                    JsonArray(notInterestedIds.map { JsonPrimitive(it) }),
+                )
+            }
             put("interestNotes", json.parseToJsonElement(json.encodeToString(notes)))
             put(
                 "interests",

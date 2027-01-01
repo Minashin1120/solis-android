@@ -215,6 +215,8 @@ class SimulationEngine(
                 nowMs = now,
                 limit = GenerationContext.budgetFor(settings.dailyApiCallLimit).surroundingPosts,
                 notInterestedPosts = notInterestedPosts,
+                residentNotInterestedIds =
+                    personaEvolution?.notInterestedIds(ai) ?: emptySet(),
             )
 
             // Action A: Original post (always if timeline empty, otherwise pace probability)
@@ -274,7 +276,26 @@ class SimulationEngine(
                     true
                 }
 
-                if (delayedEnoughForHuman && passedHumanZeroGate && targetPost.analysisStatus != AnalysisStatus.SKIPPED_SAFETY) {
+                // Residents can press "not interested" themselves: a
+                // small chance instead of reacting, higher when the
+                // post's topics match none of their persona interests.
+                val targetTopics = feedRankingEngine.parseTopics(
+                    analysesByPostId[targetPost.id]?.topicsJson,
+                )
+                val interestMatch = targetTopics.any { topic ->
+                    feedRankingEngine.parseTopics(ai.interestTopicsJson)
+                        .any { it.equals(topic, ignoreCase = true) }
+                }
+                val notInterestedChance = if (interestMatch) 0.02 else 0.10
+                if (targetAuthor.id != ai.id &&
+                    random.nextDouble() < notInterestedChance
+                ) {
+                    runCatching {
+                        personaEvolution?.markNotInterested(
+                            ai, targetPost.id, targetTopics, now,
+                        )
+                    }
+                } else if (delayedEnoughForHuman && passedHumanZeroGate && targetPost.analysisStatus != AnalysisStatus.SKIPPED_SAFETY) {
                     val diffusion = notInterestedPosts[targetPost.id]
                         ?.let { NotInterestedSuppression.diffusionMultiplier(it, now) } ?: 1.0
                     // Like
