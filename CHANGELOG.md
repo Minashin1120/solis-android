@@ -2,6 +2,12 @@
 
 リリースノートはMarkdown形式で、絵文字は使わない。各リリースは次のテンプレートで記録する。
 
+## v1.0.17
+make not-interested and prompt tuning take effect immediately
+
+### 詳細
+- fix: make not-interested and prompt tuning take effect immediately
+
 ## v1.0.16
 relay watchdog auto-restart and Muse agent guide
 
