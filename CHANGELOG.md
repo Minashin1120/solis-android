@@ -2,6 +2,12 @@
 
 リリースノートはMarkdown形式で、絵文字は使わない。各リリースは次のテンプレートで記録する。
 
+## v1.0.26
+preserve MCP keys on reset and deterministic agent ids
+
+### 詳細
+- fix: preserve MCP keys on reset and deterministic agent ids
+
 ## v1.0.25
 do not hide posts for sexual-only analysis block
 
