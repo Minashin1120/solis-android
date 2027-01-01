@@ -4,6 +4,7 @@ import androidx.room.withTransaction
 import com.solis.sns.core.crypto.SecretCipher
 import com.solis.sns.core.media.MediaStorage
 import com.solis.sns.core.time.Clock
+import com.solis.sns.data.DataCategory
 import com.solis.sns.data.local.SolisDatabase
 import com.solis.sns.data.local.prefs.AppPreferences
 import com.solis.sns.data.local.entity.AccountEntity
@@ -51,6 +52,12 @@ data class ExportManifest(
     val includesSecrets: Boolean = false,
     /** True when this archive was written inside the password-encrypted container. */
     val encrypted: Boolean = false,
+    /**
+     * Names of [DataCategory] entries included in this archive.
+     * Empty means a legacy backup written before selective export,
+     * which always contained every category.
+     */
+    val includedCategories: List<String> = emptyList(),
     val mediaFiles: List<String> = emptyList(),
 )
 
@@ -79,8 +86,9 @@ data class SolisExportPayload(
     val apiUsageLogs: List<ApiUsageLogEntity>,
     /**
      * Secret-bearing section (API keys, provider/model config, MCP credential
-     * hashes and public keys, Device Instance ID, app settings). Only ever
-     * present inside a password-encrypted export; plain exports leave it null.
+     * hashes and public keys, Device Instance ID, app settings). Present only
+     * when the LLM-config, secrets, or app-settings category was selected,
+     * and only ever inside the password-encrypted container.
      */
     val secrets: ExportSecrets? = null,
 )
@@ -93,15 +101,15 @@ data class ImportSummary(
 )
 
 /**
- * Full portable export & import manager.
+ * Selective, always-encrypted export & import manager.
  *
- * Plain exports strictly exclude secrets: LLM API keys (`llm_providers`),
- * MCP tokens/hashes (`mcp_agent_tokens`), MCP audit/idempotency tables, and
- * `Device Instance ID`. A password-encrypted export (see
- * [EncryptedExportCrypto]) additionally carries an [ExportSecrets] section so
- * a device migration can restore providers, models, role routing, MCP
- * credentials, and app settings; the secrets exist in plaintext only inside
- * the encrypted container and in memory during export/import.
+ * Export requires a password: the archive is always wrapped in the
+ * password-encrypted container (see [EncryptedExportCrypto]), and only the
+ * [DataCategory] entries the user selected are written. Unselected
+ * categories are empty lists / a null secrets section, and the manifest
+ * records the selection so a replace-import only touches those categories.
+ * Import still accepts legacy plain ZIP backups (which contain every
+ * category and never carry secrets).
  */
 class DataExportManager(
     private val db: SolisDatabase,
@@ -116,95 +124,122 @@ class DataExportManager(
         encodeDefaults = true
     }
 
-    suspend fun buildPayload(includeSecrets: Boolean = false): SolisExportPayload {
-        val mediaFiles = mediaStorage.getMediaDir()
-            .listFiles()
-            ?.filter { it.isFile }
-            ?.map { it.name }
-            ?.sorted()
-            ?: emptyList()
+    suspend fun buildPayload(categories: Set<DataCategory> = DataCategory.ALL): SolisExportPayload {
+        require(categories.isNotEmpty()) { "エクスポート対象が選択されていません" }
+        val mediaFiles = if (DataCategory.POSTS_MEDIA in categories) {
+            mediaStorage.getMediaDir()
+                .listFiles()
+                ?.filter { it.isFile }
+                ?.map { it.name }
+                ?.sorted()
+                ?: emptyList()
+        } else {
+            emptyList()
+        }
+        val includeSecretsSection = categories.any {
+            it == DataCategory.LLM_CONFIG || it == DataCategory.SECRETS || it == DataCategory.APP_SETTINGS
+        }
 
         return SolisExportPayload(
             manifest = ExportManifest(
                 exportedAtEpochMs = clock.nowMs(),
-                includesSecrets = includeSecrets,
-                encrypted = includeSecrets,
+                includesSecrets = DataCategory.SECRETS in categories,
+                encrypted = true,
+                includedCategories = categories.map { it.name }.sorted(),
                 mediaFiles = mediaFiles,
             ),
-            accounts = db.accountDao().getAll(),
-            posts = db.postDao().getAll(),
-            postAnalyses = db.postAnalysisDao().getAll(),
-            userInteractions = db.algorithmDao().getAllInteractions(),
-            topicAffinities = db.algorithmDao().getAllTopicAffinities(),
-            authorAffinities = db.algorithmDao().getAllAuthorAffinities(),
-            weightVersions = db.algorithmDao().getAllWeightVersions(),
-            follows = db.engagementDao().getAllFollows(),
-            likes = db.engagementDao().getAllLikes(),
-            bookmarks = db.engagementDao().getAllBookmarks(),
-            notifications = db.engagementDao().getAllNotifications(),
-            mentions = db.mentionDao().getAll(),
-            notInterestedPosts = db.algorithmDao().getAllNotInterestedPosts(),
-            settingsChatMessages = db.settingsChatDao().getAll(),
-            safetyFlags = db.safetyFlagDao().getAll(),
-            searchHistory = db.searchHistoryDao().getAll(),
-            roleAssignments = db.llmConfigDao().getAllRoleAssignments(),
-            apiUsageLogs = db.apiUsageDao().getAll(),
-            secrets = if (includeSecrets) buildSecrets() else null,
+            accounts = if (DataCategory.RESIDENT_ACCOUNTS in categories) db.accountDao().getAll() else emptyList(),
+            posts = if (DataCategory.POSTS_MEDIA in categories) db.postDao().getAll() else emptyList(),
+            postAnalyses = if (DataCategory.POST_ANALYSES in categories) db.postAnalysisDao().getAll() else emptyList(),
+            userInteractions = if (DataCategory.ALGORITHM_LEARNING in categories) db.algorithmDao().getAllInteractions() else emptyList(),
+            topicAffinities = if (DataCategory.ALGORITHM_LEARNING in categories) db.algorithmDao().getAllTopicAffinities() else emptyList(),
+            authorAffinities = if (DataCategory.ALGORITHM_LEARNING in categories) db.algorithmDao().getAllAuthorAffinities() else emptyList(),
+            weightVersions = if (DataCategory.ALGORITHM_LEARNING in categories) db.algorithmDao().getAllWeightVersions() else emptyList(),
+            follows = if (DataCategory.ENGAGEMENT in categories) db.engagementDao().getAllFollows() else emptyList(),
+            likes = if (DataCategory.ENGAGEMENT in categories) db.engagementDao().getAllLikes() else emptyList(),
+            bookmarks = if (DataCategory.ENGAGEMENT in categories) db.engagementDao().getAllBookmarks() else emptyList(),
+            notifications = if (DataCategory.NOTIFICATIONS in categories) db.engagementDao().getAllNotifications() else emptyList(),
+            mentions = if (DataCategory.NOTIFICATIONS in categories) db.mentionDao().getAll() else emptyList(),
+            notInterestedPosts = if (DataCategory.ALGORITHM_LEARNING in categories) db.algorithmDao().getAllNotInterestedPosts() else emptyList(),
+            settingsChatMessages = if (DataCategory.SETTINGS_CHAT in categories) db.settingsChatDao().getAll() else emptyList(),
+            safetyFlags = if (DataCategory.SAFETY_FLAGS in categories) db.safetyFlagDao().getAll() else emptyList(),
+            searchHistory = if (DataCategory.SEARCH_HISTORY in categories) db.searchHistoryDao().getAll() else emptyList(),
+            roleAssignments = if (DataCategory.LLM_CONFIG in categories) db.llmConfigDao().getAllRoleAssignments() else emptyList(),
+            apiUsageLogs = if (DataCategory.API_USAGE in categories) db.apiUsageDao().getAll() else emptyList(),
+            secrets = if (includeSecretsSection) buildSecrets(categories) else null,
         )
     }
 
     /**
-     * Collects everything a plain export excludes. API keys are decrypted
+     * Collects the configuration/secret section for the selected categories.
+     * Providers are included when either LLM config or secrets are selected
+     * (API keys live on provider rows), but the plaintext key is only filled
+     * in when [DataCategory.SECRETS] is selected. API keys are decrypted
      * with the device KeyStore cipher here and re-encrypted on import; they
      * must only be serialized into the password-encrypted container.
      */
-    private suspend fun buildSecrets(): ExportSecrets {
+    private suspend fun buildSecrets(categories: Set<DataCategory>): ExportSecrets {
         val secretCipher = requireNotNull(cipher) { "暗号化エクスポートには暗号化基盤が必要です" }
         val prefs = requireNotNull(preferences) { "暗号化エクスポートには設定ストアが必要です" }
-        val providers = db.llmConfigDao().getAllProviders().map { provider ->
-            val plainKey = if (provider.encryptedApiKey.isBlank()) {
-                ""
-            } else {
-                runCatching { secretCipher.decrypt(provider.encryptedApiKey) }.getOrElse {
-                    throw IllegalStateException(
-                        "プロバイダー「${provider.displayName}」のAPIキーを復号できないため、" +
-                            "暗号化エクスポートを中止しました",
-                    )
+        val includeSecrets = DataCategory.SECRETS in categories
+        val providers = if (DataCategory.LLM_CONFIG in categories || includeSecrets) {
+            db.llmConfigDao().getAllProviders().map { provider ->
+                val plainKey = if (!includeSecrets || provider.encryptedApiKey.isBlank()) {
+                    ""
+                } else {
+                    runCatching { secretCipher.decrypt(provider.encryptedApiKey) }.getOrElse {
+                        throw IllegalStateException(
+                            "プロバイダー「${provider.displayName}」のAPIキーを復号できないため、" +
+                                "暗号化エクスポートを中止しました",
+                        )
+                    }
                 }
+                ExportProvider.fromEntity(provider, plainKey)
             }
-            ExportProvider.fromEntity(provider, plainKey)
+        } else {
+            emptyList()
         }
         return ExportSecrets(
             providers = providers,
-            models = db.llmConfigDao().getAllModels().map { ExportModel.fromEntity(it) },
-            mcpTokens = db.mcpDao().getAllTokens().map { ExportMcpToken.fromEntity(it) },
-            mcpAgentKeys = db.mcpDao().getAllAgentKeys().map { ExportMcpAgentKey.fromEntity(it) },
-            deviceInstanceId = prefs.getOrCreateDeviceInstanceId(),
-            mcpRelaySecret = prefs.getMcpRelaySecret(),
-            settings = ExportSettings.fromSettings(prefs.current()),
+            models = if (DataCategory.LLM_CONFIG in categories) {
+                db.llmConfigDao().getAllModels().map { ExportModel.fromEntity(it) }
+            } else {
+                emptyList()
+            },
+            mcpTokens = if (includeSecrets) {
+                db.mcpDao().getAllTokens().map { ExportMcpToken.fromEntity(it) }
+            } else {
+                emptyList()
+            },
+            mcpAgentKeys = if (includeSecrets) {
+                db.mcpDao().getAllAgentKeys().map { ExportMcpAgentKey.fromEntity(it) }
+            } else {
+                emptyList()
+            },
+            deviceInstanceId = if (includeSecrets) prefs.getOrCreateDeviceInstanceId() else null,
+            mcpRelaySecret = if (includeSecrets) prefs.getMcpRelaySecret() else "",
+            settings = if (DataCategory.APP_SETTINGS in categories) {
+                ExportSettings.fromSettings(prefs.current())
+            } else {
+                null
+            },
         )
     }
 
-    suspend fun exportJson(outputStream: OutputStream) {
-        val payload = buildPayload()
-        val encoded = json.encodeToString(payload).toByteArray(Charsets.UTF_8)
-        outputStream.write(encoded)
-        outputStream.flush()
-    }
-
     /**
-     * Writes the ZIP backup. With a [password], the payload additionally
-     * includes secrets and the whole archive is wrapped in the
-     * password-encrypted container; without one it stays the plain,
-     * secret-free ZIP. The caller owns (and should wipe) the password array.
+     * Writes the password-encrypted backup containing only [categories].
+     * Encryption is mandatory: there is no plain export path. The caller
+     * owns (and should wipe) the password array.
      */
-    suspend fun exportZip(outputStream: OutputStream, password: CharArray? = null) {
-        if (password == null) {
-            writeZipArchive(outputStream, buildPayload(includeSecrets = false))
-            return
-        }
+    suspend fun exportZip(
+        outputStream: OutputStream,
+        password: CharArray,
+        categories: Set<DataCategory> = DataCategory.ALL,
+    ) {
+        require(password.isNotEmpty()) { "エクスポートにはパスワードが必須です" }
+        require(categories.isNotEmpty()) { "エクスポート対象が選択されていません" }
         val plainZip = ByteArrayOutputStream()
-        writeZipArchive(plainZip, buildPayload(includeSecrets = true))
+        writeZipArchive(plainZip, buildPayload(categories))
         outputStream.write(EncryptedExportCrypto.encrypt(plainZip.toByteArray(), password))
         outputStream.flush()
     }
@@ -251,7 +286,7 @@ class DataExportManager(
     }
 
     /**
-     * Imports a plain ZIP backup, or a password-encrypted container when the
+     * Imports a legacy plain ZIP backup, or a password-encrypted container when the
      * magic matches. Encrypted files require [password]; a wrong password
      * throws [WrongExportPasswordException] before anything is applied.
      */
@@ -345,21 +380,29 @@ class DataExportManager(
             requireNotNull(cipher) { "秘密情報の復元には暗号化基盤が必要です" }
             requireNotNull(preferences) { "秘密情報の復元には設定ストアが必要です" }
         }
-        if (mode == ImportMode.REPLACE_ALL) {
+        // Legacy backups have no category list and always contain everything.
+        val included: Set<DataCategory> =
+            DataCategory.fromNames(payload.manifest.includedCategories)
+                .ifEmpty { DataCategory.ALL }
+        fun has(category: DataCategory) = category in included
+
+        if (mode == ImportMode.REPLACE_ALL && has(DataCategory.POSTS_MEDIA)) {
             mediaStorage.clearAllMedia()
         }
 
         val mediaDir = mediaStorage.getMediaDir()
         var mediaRestored = 0
-        val mediaCanonical = mediaDir.canonicalFile
-        for ((fileName, bytes) in mediaBytesByName) {
-            val dest = File(mediaDir, fileName).canonicalFile
-            require(dest.path.startsWith(mediaCanonical.path + File.separator)) {
-                "Zip Slip path traversal blocked for $fileName"
-            }
-            if (mode == ImportMode.REPLACE_ALL || !dest.exists()) {
-                dest.writeBytes(bytes)
-                mediaRestored++
+        if (has(DataCategory.POSTS_MEDIA)) {
+            val mediaCanonical = mediaDir.canonicalFile
+            for ((fileName, bytes) in mediaBytesByName) {
+                val dest = File(mediaDir, fileName).canonicalFile
+                require(dest.path.startsWith(mediaCanonical.path + File.separator)) {
+                    "Zip Slip path traversal blocked for $fileName"
+                }
+                if (mode == ImportMode.REPLACE_ALL || !dest.exists()) {
+                    dest.writeBytes(bytes)
+                    mediaRestored++
+                }
             }
         }
 
@@ -370,62 +413,99 @@ class DataExportManager(
         db.withTransaction {
             when (mode) {
                 ImportMode.REPLACE_ALL -> {
-                    db.safetyFlagDao().deleteAll()
-                    db.postDao().deleteAll()
-                    db.postAnalysisDao().deleteAll()
-                    db.engagementDao().deleteAllFollows()
-                    db.engagementDao().deleteAllLikes()
-                    db.engagementDao().deleteAllBookmarks()
-                    db.engagementDao().deleteAllNotifications()
-                    db.mentionDao().deleteAll()
-                    db.settingsChatDao().deleteAll()
-                    db.algorithmDao().deleteAllInteractions()
-                    db.algorithmDao().deleteAllTopicAffinities()
-                    db.algorithmDao().deleteAllAuthorAffinities()
-                    db.algorithmDao().deleteAllWeightVersions()
-                    db.algorithmDao().deleteAllNotInterestedPosts()
-                    db.searchHistoryDao().deleteAll()
-                    db.apiUsageDao().deleteAll()
-                    db.accountDao().deleteAll()
-
-                    // Enforce single human owner even if archive was manually edited
-                    var sawHuman = false
-                    val sanitizedAccounts = payload.accounts.map { acc ->
-                        if (acc.isHumanOwner) {
-                            if (!sawHuman) {
-                                sawHuman = true
-                                acc
+                    // Only the categories recorded in the manifest are
+                    // replaced; unselected categories keep current data.
+                    if (has(DataCategory.SAFETY_FLAGS)) db.safetyFlagDao().deleteAll()
+                    if (has(DataCategory.POSTS_MEDIA)) db.postDao().deleteAll()
+                    if (has(DataCategory.POST_ANALYSES)) db.postAnalysisDao().deleteAll()
+                    if (has(DataCategory.ENGAGEMENT)) {
+                        db.engagementDao().deleteAllFollows()
+                        db.engagementDao().deleteAllLikes()
+                        db.engagementDao().deleteAllBookmarks()
+                    }
+                    if (has(DataCategory.NOTIFICATIONS)) {
+                        db.engagementDao().deleteAllNotifications()
+                        db.mentionDao().deleteAll()
+                    }
+                    if (has(DataCategory.SETTINGS_CHAT)) db.settingsChatDao().deleteAll()
+                    if (has(DataCategory.ALGORITHM_LEARNING)) {
+                        db.algorithmDao().deleteAllInteractions()
+                        db.algorithmDao().deleteAllTopicAffinities()
+                        db.algorithmDao().deleteAllAuthorAffinities()
+                        db.algorithmDao().deleteAllWeightVersions()
+                        db.algorithmDao().deleteAllNotInterestedPosts()
+                    }
+                    if (has(DataCategory.SEARCH_HISTORY)) db.searchHistoryDao().deleteAll()
+                    if (has(DataCategory.API_USAGE)) db.apiUsageDao().deleteAll()
+                    if (has(DataCategory.RESIDENT_ACCOUNTS)) {
+                        // Residents are replaced wholesale; their MCP
+                        // credentials go with them (restored below when the
+                        // secrets category is also included).
+                        db.accountDao().getAll().filter { !it.isHumanOwner }.forEach { resident ->
+                            db.mcpDao().deleteTokensForAccount(resident.id)
+                            db.mcpDao().deleteAgentKeysForAccount(resident.id)
+                            db.accountDao().deleteNonHumanAccount(resident.id)
+                        }
+                        if (payload.accounts.any { it.isHumanOwner }) {
+                            db.accountDao().deleteHumanOwner()
+                        }
+                        // Enforce single human owner even if archive was manually edited
+                        var sawHuman = false
+                        val sanitizedAccounts = payload.accounts.map { acc ->
+                            if (acc.isHumanOwner) {
+                                if (!sawHuman) {
+                                    sawHuman = true
+                                    acc
+                                } else {
+                                    acc.copy(isHumanOwner = false)
+                                }
                             } else {
-                                acc.copy(isHumanOwner = false)
+                                acc
                             }
-                        } else {
-                            acc
+                        }
+                        sanitizedAccounts.forEach {
+                            db.accountDao().upsert(it)
+                            accountsInserted++
                         }
                     }
-                    sanitizedAccounts.forEach {
-                        db.accountDao().upsert(it)
-                        accountsInserted++
+                    if (has(DataCategory.POSTS_MEDIA)) {
+                        val remappedPosts = payload.posts.map { remapPostMediaPaths(it, mediaDir) }
+                        remappedPosts.forEach {
+                            db.postDao().upsert(it)
+                            postsInserted++
+                        }
                     }
-                    val remappedPosts = payload.posts.map { remapPostMediaPaths(it, mediaDir) }
-                    remappedPosts.forEach {
-                        db.postDao().upsert(it)
-                        postsInserted++
+                    if (has(DataCategory.POST_ANALYSES)) {
+                        db.postAnalysisDao().insertAllIgnore(payload.postAnalyses)
                     }
-                    db.postAnalysisDao().insertAllIgnore(payload.postAnalyses)
-                    db.algorithmDao().insertInteractions(payload.userInteractions)
-                    db.algorithmDao().insertTopicAffinities(payload.topicAffinities)
-                    db.algorithmDao().insertAuthorAffinities(payload.authorAffinities)
-                    db.algorithmDao().insertWeightVersions(payload.weightVersions)
-                    db.engagementDao().insertFollows(payload.follows)
-                    db.engagementDao().insertLikes(payload.likes)
-                    db.engagementDao().insertBookmarks(payload.bookmarks)
-                    db.engagementDao().insertNotifications(payload.notifications)
-                    db.safetyFlagDao().insertAllIgnore(payload.safetyFlags)
-                    db.mentionDao().insertAllIgnore(payload.mentions)
-                    db.algorithmDao().insertNotInterestedPosts(payload.notInterestedPosts)
-                    db.settingsChatDao().insertAll(payload.settingsChatMessages)
-                    db.searchHistoryDao().insertAllIgnore(payload.searchHistory)
-                    db.apiUsageDao().insertAllIgnore(payload.apiUsageLogs)
+                    if (has(DataCategory.ALGORITHM_LEARNING)) {
+                        db.algorithmDao().insertInteractions(payload.userInteractions)
+                        db.algorithmDao().insertTopicAffinities(payload.topicAffinities)
+                        db.algorithmDao().insertAuthorAffinities(payload.authorAffinities)
+                        db.algorithmDao().insertWeightVersions(payload.weightVersions)
+                        db.algorithmDao().insertNotInterestedPosts(payload.notInterestedPosts)
+                    }
+                    if (has(DataCategory.ENGAGEMENT)) {
+                        db.engagementDao().insertFollows(payload.follows)
+                        db.engagementDao().insertLikes(payload.likes)
+                        db.engagementDao().insertBookmarks(payload.bookmarks)
+                    }
+                    if (has(DataCategory.NOTIFICATIONS)) {
+                        db.engagementDao().insertNotifications(payload.notifications)
+                        db.mentionDao().insertAllIgnore(payload.mentions)
+                    }
+                    if (has(DataCategory.SAFETY_FLAGS)) {
+                        db.safetyFlagDao().insertAllIgnore(payload.safetyFlags)
+                    }
+                    if (has(DataCategory.SETTINGS_CHAT)) {
+                        db.settingsChatDao().insertAll(payload.settingsChatMessages)
+                    }
+                    if (has(DataCategory.SEARCH_HISTORY)) {
+                        db.searchHistoryDao().insertAllIgnore(payload.searchHistory)
+                    }
+                    if (has(DataCategory.API_USAGE)) {
+                        db.apiUsageDao().insertAllIgnore(payload.apiUsageLogs)
+                    }
                 }
 
                 ImportMode.MERGE -> {
@@ -436,114 +516,138 @@ class DataExportManager(
                     val mergeRemap = mutableMapOf<String, String>()
                     authorIdRemap = mergeRemap
 
-                    for (incoming in payload.accounts) {
-                        if (incoming.isHumanOwner && existingHuman != null) {
-                            // Keep existing human owner; remap incoming human's posts/follows/likes to existing owner
-                            mergeRemap[incoming.id] = existingHuman.id
-                            continue
+                    if (has(DataCategory.RESIDENT_ACCOUNTS)) {
+                        for (incoming in payload.accounts) {
+                            if (incoming.isHumanOwner && existingHuman != null) {
+                                // Keep existing human owner; remap incoming human's posts/follows/likes to existing owner
+                                mergeRemap[incoming.id] = existingHuman.id
+                                continue
+                            }
+                            if (incoming.id in existingIds) {
+                                continue
+                            }
+                            val safeHandle = deduplicateHandle(incoming.handle, existingHandles)
+                            existingHandles.add(safeHandle.lowercase())
+                            existingIds.add(incoming.id)
+                            db.accountDao().upsert(incoming.copy(handle = safeHandle))
+                            accountsInserted++
                         }
-                        if (incoming.id in existingIds) {
-                            continue
-                        }
-                        val safeHandle = deduplicateHandle(incoming.handle, existingHandles)
-                        existingHandles.add(safeHandle.lowercase())
-                        existingIds.add(incoming.id)
-                        db.accountDao().upsert(incoming.copy(handle = safeHandle))
-                        accountsInserted++
                     }
 
                     val existingPostIds = db.postDao().getAll().map { it.id }.toSet()
-                    for (incomingPost in payload.posts) {
-                        if (incomingPost.id in existingPostIds) continue
-                        val remappedAuthor = authorIdRemap[incomingPost.authorId] ?: incomingPost.authorId
-                        val remapped = remapPostMediaPaths(incomingPost.copy(authorId = remappedAuthor), mediaDir)
-                        db.postDao().upsert(remapped)
-                        postsInserted++
+                    if (has(DataCategory.POSTS_MEDIA)) {
+                        for (incomingPost in payload.posts) {
+                            if (incomingPost.id in existingPostIds) continue
+                            val remappedAuthor = authorIdRemap[incomingPost.authorId] ?: incomingPost.authorId
+                            val remapped = remapPostMediaPaths(incomingPost.copy(authorId = remappedAuthor), mediaDir)
+                            db.postDao().upsert(remapped)
+                            postsInserted++
+                        }
                     }
 
-                    db.postAnalysisDao().insertAllIgnore(payload.postAnalyses)
-                    db.algorithmDao().insertInteractions(
-                        payload.userInteractions.map {
-                            it.copy(authorId = authorIdRemap[it.authorId] ?: it.authorId)
-                        },
-                    )
-                    db.algorithmDao().insertTopicAffinities(payload.topicAffinities)
-                    db.algorithmDao().insertAuthorAffinities(
-                        payload.authorAffinities.map {
-                            it.copy(authorId = authorIdRemap[it.authorId] ?: it.authorId)
-                        },
-                    )
-                    db.algorithmDao().insertWeightVersions(payload.weightVersions)
-                    db.engagementDao().insertFollows(
-                        payload.follows.mapNotNull { f ->
-                            val fr = authorIdRemap[f.followerId] ?: f.followerId
-                            val fe = authorIdRemap[f.followeeId] ?: f.followeeId
-                            if (fr == fe) null else f.copy(followerId = fr, followeeId = fe)
-                        },
-                    )
-                    db.engagementDao().insertLikes(
-                        payload.likes.map { l ->
-                            l.copy(accountId = authorIdRemap[l.accountId] ?: l.accountId)
-                        },
-                    )
-                    db.engagementDao().insertBookmarks(payload.bookmarks)
-                    db.engagementDao().insertNotifications(
-                        payload.notifications.map { n ->
-                            n.copy(
-                                actorAccountId = authorIdRemap[n.actorAccountId] ?: n.actorAccountId,
-                                recipientAccountId = n.recipientAccountId?.let { authorIdRemap[it] ?: it },
-                            )
-                        },
-                    )
-                    val mergedPostIds = existingPostIds + payload.posts.map { it.id }
-                    db.safetyFlagDao().insertAllIgnore(
-                        payload.safetyFlags.mapNotNull { flag ->
-                            val authorId = authorIdRemap[flag.authorAccountId]
-                                ?: flag.authorAccountId
-                            if (flag.postId in mergedPostIds && authorId in existingIds) {
-                                flag.copy(authorAccountId = authorId)
-                            } else {
-                                null
-                            }
-                        },
-                    )
-                    db.mentionDao().insertAllIgnore(
-                        payload.mentions.map { m ->
-                            m.copy(mentionedAccountId = authorIdRemap[m.mentionedAccountId] ?: m.mentionedAccountId)
-                        },
-                    )
-                    db.algorithmDao().insertNotInterestedPosts(
-                        payload.notInterestedPosts.map { n ->
-                            n.copy(authorId = authorIdRemap[n.authorId] ?: n.authorId)
-                        },
-                    )
-                    db.settingsChatDao().insertAll(payload.settingsChatMessages)
-                    db.searchHistoryDao().insertAllIgnore(payload.searchHistory)
-                    db.apiUsageDao().insertAllIgnore(payload.apiUsageLogs)
+                    if (has(DataCategory.POST_ANALYSES)) {
+                        db.postAnalysisDao().insertAllIgnore(payload.postAnalyses)
+                    }
+                    if (has(DataCategory.ALGORITHM_LEARNING)) {
+                        db.algorithmDao().insertInteractions(
+                            payload.userInteractions.map {
+                                it.copy(authorId = authorIdRemap[it.authorId] ?: it.authorId)
+                            },
+                        )
+                        db.algorithmDao().insertTopicAffinities(payload.topicAffinities)
+                        db.algorithmDao().insertAuthorAffinities(
+                            payload.authorAffinities.map {
+                                it.copy(authorId = authorIdRemap[it.authorId] ?: it.authorId)
+                            },
+                        )
+                        db.algorithmDao().insertWeightVersions(payload.weightVersions)
+                        db.algorithmDao().insertNotInterestedPosts(
+                            payload.notInterestedPosts.map { n ->
+                                n.copy(authorId = authorIdRemap[n.authorId] ?: n.authorId)
+                            },
+                        )
+                    }
+                    if (has(DataCategory.ENGAGEMENT)) {
+                        db.engagementDao().insertFollows(
+                            payload.follows.mapNotNull { f ->
+                                val fr = authorIdRemap[f.followerId] ?: f.followerId
+                                val fe = authorIdRemap[f.followeeId] ?: f.followeeId
+                                if (fr == fe) null else f.copy(followerId = fr, followeeId = fe)
+                            },
+                        )
+                        db.engagementDao().insertLikes(
+                            payload.likes.map { l ->
+                                l.copy(accountId = authorIdRemap[l.accountId] ?: l.accountId)
+                            },
+                        )
+                        db.engagementDao().insertBookmarks(payload.bookmarks)
+                    }
+                    if (has(DataCategory.NOTIFICATIONS)) {
+                        db.engagementDao().insertNotifications(
+                            payload.notifications.map { n ->
+                                n.copy(
+                                    actorAccountId = authorIdRemap[n.actorAccountId] ?: n.actorAccountId,
+                                    recipientAccountId = n.recipientAccountId?.let { authorIdRemap[it] ?: it },
+                                )
+                            },
+                        )
+                        db.mentionDao().insertAllIgnore(
+                            payload.mentions.map { m ->
+                                m.copy(mentionedAccountId = authorIdRemap[m.mentionedAccountId] ?: m.mentionedAccountId)
+                            },
+                        )
+                    }
+                    if (has(DataCategory.SAFETY_FLAGS)) {
+                        val mergedPostIds = existingPostIds + payload.posts.map { it.id }
+                        db.safetyFlagDao().insertAllIgnore(
+                            payload.safetyFlags.mapNotNull { flag ->
+                                val authorId = authorIdRemap[flag.authorAccountId]
+                                    ?: flag.authorAccountId
+                                if (flag.postId in mergedPostIds && authorId in existingIds) {
+                                    flag.copy(authorAccountId = authorId)
+                                } else {
+                                    null
+                                }
+                            },
+                        )
+                    }
+                    if (has(DataCategory.SETTINGS_CHAT)) {
+                        db.settingsChatDao().insertAll(payload.settingsChatMessages)
+                    }
+                    if (has(DataCategory.SEARCH_HISTORY)) {
+                        db.searchHistoryDao().insertAllIgnore(payload.searchHistory)
+                    }
+                    if (has(DataCategory.API_USAGE)) {
+                        db.apiUsageDao().insertAllIgnore(payload.apiUsageLogs)
+                    }
                 }
             }
 
             if (secrets != null) {
-                restoreSecretsToDb(payload, secrets, mode, authorIdRemap)
+                restoreSecretsToDb(payload, secrets, mode, authorIdRemap, included)
             }
         }
 
         if (secrets != null) {
             val prefs = requireNotNull(preferences)
-            secrets.settings?.let { exported ->
-                prefs.update { exported.toSettings() }
+            if (has(DataCategory.APP_SETTINGS)) {
+                secrets.settings?.let { exported ->
+                    prefs.update { exported.toSettings() }
+                }
             }
-            // Relay secret rides only inside the encrypted container.
-            // Restore after settings so a relay-host change during the
-            // settings update cannot clear it; older backups without the
-            // field clear any existing secret instead of carrying it over.
-            if (secrets.mcpRelaySecret.isNotBlank()) {
-                prefs.setMcpRelaySecret(secrets.mcpRelaySecret)
-            } else {
-                prefs.clearMcpRelaySecret()
-            }
-            secrets.deviceInstanceId?.takeIf { it.isNotBlank() }?.let { instanceId ->
-                prefs.restoreDeviceInstanceId(instanceId)
+            if (has(DataCategory.SECRETS)) {
+                // Relay secret rides only inside the encrypted container.
+                // Restore after settings so a relay-host change during the
+                // settings update cannot clear it; older backups without the
+                // field clear any existing secret instead of carrying it over.
+                if (secrets.mcpRelaySecret.isNotBlank()) {
+                    prefs.setMcpRelaySecret(secrets.mcpRelaySecret)
+                } else {
+                    prefs.clearMcpRelaySecret()
+                }
+                secrets.deviceInstanceId?.takeIf { it.isNotBlank() }?.let { instanceId ->
+                    prefs.restoreDeviceInstanceId(instanceId)
+                }
             }
         }
 
@@ -557,49 +661,61 @@ class DataExportManager(
 
     /**
      * Restores provider/model/role/MCP configuration from an encrypted
-     * backup. API keys are re-encrypted with this device's KeyStore cipher.
-     * MCP bearer tokens come back as hashes, so a token an agent already
-     * holds becomes valid again once the Device Instance ID is also restored.
+     * backup, limited to the categories recorded in the manifest. API keys
+     * are re-encrypted with this device's KeyStore cipher. MCP bearer tokens
+     * come back as hashes, so a token an agent already holds becomes valid
+     * again once the Device Instance ID is also restored.
      */
     private suspend fun restoreSecretsToDb(
         payload: SolisExportPayload,
         secrets: ExportSecrets,
         mode: ImportMode,
         authorIdRemap: Map<String, String>,
+        included: Set<DataCategory>,
     ) {
         val secretCipher = requireNotNull(cipher)
         if (mode == ImportMode.REPLACE_ALL) {
-            db.llmConfigDao().deleteAllRoleAssignments()
-            db.llmConfigDao().deleteAllModels()
-            db.llmConfigDao().deleteAllProviders()
-            db.mcpDao().deleteAllTokens()
-            db.mcpDao().deleteAllAgentKeys()
-        }
-        secrets.providers.forEach { provider ->
-            db.llmConfigDao().upsertProvider(
-                provider.toEntity(
-                    encryptedApiKey = if (provider.apiKey.isBlank()) {
-                        ""
-                    } else {
-                        secretCipher.encrypt(provider.apiKey)
-                    },
-                ),
-            )
-        }
-        secrets.models.forEach { db.llmConfigDao().upsertModel(it.toEntity()) }
-        payload.roleAssignments.forEach { db.llmConfigDao().upsertRoleAssignment(it) }
-
-        val knownAccountIds = db.accountDao().getAll().map { it.id }.toSet()
-        secrets.mcpTokens.forEach { token ->
-            val bound = authorIdRemap[token.boundAccountId] ?: token.boundAccountId
-            if (bound in knownAccountIds) {
-                db.mcpDao().upsertToken(token.toEntity(boundAccountId = bound))
+            if (DataCategory.LLM_CONFIG in included) {
+                db.llmConfigDao().deleteAllRoleAssignments()
+                db.llmConfigDao().deleteAllModels()
+                db.llmConfigDao().deleteAllProviders()
+            }
+            if (DataCategory.SECRETS in included) {
+                db.mcpDao().deleteAllTokens()
+                db.mcpDao().deleteAllAgentKeys()
             }
         }
-        secrets.mcpAgentKeys.forEach { key ->
-            val bound = authorIdRemap[key.boundAccountId] ?: key.boundAccountId
-            if (bound in knownAccountIds) {
-                db.mcpDao().upsertAgentKey(key.toEntity(boundAccountId = bound))
+        if (DataCategory.LLM_CONFIG in included || DataCategory.SECRETS in included) {
+            secrets.providers.forEach { provider ->
+                db.llmConfigDao().upsertProvider(
+                    provider.toEntity(
+                        encryptedApiKey = if (provider.apiKey.isBlank()) {
+                            ""
+                        } else {
+                            secretCipher.encrypt(provider.apiKey)
+                        },
+                    ),
+                )
+            }
+        }
+        if (DataCategory.LLM_CONFIG in included) {
+            secrets.models.forEach { db.llmConfigDao().upsertModel(it.toEntity()) }
+            payload.roleAssignments.forEach { db.llmConfigDao().upsertRoleAssignment(it) }
+        }
+
+        if (DataCategory.SECRETS in included) {
+            val knownAccountIds = db.accountDao().getAll().map { it.id }.toSet()
+            secrets.mcpTokens.forEach { token ->
+                val bound = authorIdRemap[token.boundAccountId] ?: token.boundAccountId
+                if (bound in knownAccountIds) {
+                    db.mcpDao().upsertToken(token.toEntity(boundAccountId = bound))
+                }
+            }
+            secrets.mcpAgentKeys.forEach { key ->
+                val bound = authorIdRemap[key.boundAccountId] ?: key.boundAccountId
+                if (bound in knownAccountIds) {
+                    db.mcpDao().upsertAgentKey(key.toEntity(boundAccountId = bound))
+                }
             }
         }
     }

@@ -11,6 +11,7 @@ import com.solis.sns.core.time.TimeContext
 import com.solis.sns.core.update.AppUpdateInstallOutcome
 import com.solis.sns.core.update.AppUpdateInstallResult
 import com.solis.sns.core.update.AppUpdateInstaller
+import com.solis.sns.data.DataCategory
 import com.solis.sns.data.export.ExportPasswordRequiredException
 import com.solis.sns.data.export.ImportMode
 import com.solis.sns.data.export.WrongExportPasswordException
@@ -2081,31 +2082,32 @@ class SolisViewModel(
     // --- Data Export / Import & Resets ---
 
     /**
-     * Exports the backup. A non-null [password] (entered and confirmed in the
-     * UI beforehand) produces the password-encrypted archive including API
-     * keys and settings; null keeps the plain secret-free ZIP. The password
-     * array is wiped here and never stored or sent anywhere.
+     * Exports the selected [categories] as a password-encrypted backup.
+     * Encryption is mandatory; the password array is wiped here and never
+     * stored or sent anywhere.
      */
-    fun exportAllData(context: Context, destUri: Uri, password: CharArray? = null) {
+    fun exportAllData(
+        context: Context,
+        destUri: Uri,
+        password: CharArray,
+        categories: Set<DataCategory> = DataCategory.ALL,
+    ) {
         viewModelScope.launch(Dispatchers.IO) {
             try {
                 runCatching {
                     context.contentResolver.openOutputStream(destUri)?.use { out ->
-                        container.dataExportManager.exportZip(out, password)
+                        container.dataExportManager.exportZip(out, password, categories)
                     } ?: error("出力先を開けませんでした")
                 }.onSuccess {
                     showMessage(
-                        if (password != null) {
-                            "暗号化エクスポートしました（APIキー・設定を含む。パスワードを忘れると復元できません）"
-                        } else {
-                            "全データをエクスポートしました（APIキー・MCPトークンは除外）"
-                        },
+                        "暗号化エクスポートしました（${categories.size}カテゴリ。" +
+                            "パスワードを忘れると復元できません）",
                     )
                 }.onFailure {
                     showMessage("エクスポート失敗: ${it.message}")
                 }
             } finally {
-                password?.fill('\u0000')
+                password.fill('\u0000')
             }
         }
     }
@@ -2164,30 +2166,56 @@ class SolisViewModel(
         shortDwellRecordedPostIds.clear()
     }
 
-    fun resetSocialDataKeepKeys() {
+    /**
+     * Erases only the selected [categories]. Selecting every category is
+     * the factory reset: owner account, preferences, and MCP state are
+     * wiped too. Media files follow [DataCategory.POSTS_MEDIA]; preferences
+     * follow [DataCategory.APP_SETTINGS]; the relay secret follows
+     * [DataCategory.SECRETS] (or app settings, which clears everything).
+     */
+    fun resetSelectedData(categories: Set<DataCategory>) {
+        if (categories.isEmpty()) return
+        val factoryReset = categories.containsAll(DataCategory.ALL)
         viewModelScope.launch(Dispatchers.IO) {
-            db.resetSocialData(preserveProvidersAndKeys = true)
-            container.mediaStorage.clearAllMedia()
-            container.selfImprovementEngine.ensureInitialWeights()
+            if (factoryReset ||
+                DataCategory.SECRETS in categories ||
+                DataCategory.APP_SETTINGS in categories
+            ) {
+                McpForegroundService.stop(container.appContext)
+                container.mcpServer.stop("停止中")
+                container.mcpRelayClient.stop()
+            }
+            db.resetCategories(categories, deleteOwner = factoryReset)
+            if (DataCategory.POSTS_MEDIA in categories) {
+                container.mediaStorage.clearAllMedia()
+            }
+            if (DataCategory.ALGORITHM_LEARNING in categories) {
+                container.selfImprovementEngine.ensureInitialWeights()
+            }
+            if (DataCategory.APP_SETTINGS in categories) {
+                container.preferences.resetAllPreferences()
+                _mcpRelaySecretConfigured.value = false
+            } else if (DataCategory.SECRETS in categories) {
+                container.preferences.clearMcpRelaySecret()
+                _mcpRelaySecretConfigured.value = false
+            }
+            if (factoryReset) {
+                _deviceInstanceId.value = container.mcpAuthManager.getOrCreateInstanceId()
+            }
             clearSessionFeedState()
-            showMessage("SNSデータを初期化しました（APIキー・モデル設定は保持）")
+            showMessage(
+                if (factoryReset) {
+                    "全データを完全初期化しました"
+                } else {
+                    "選択した${categories.size}カテゴリを初期化しました"
+                },
+            )
         }
     }
 
-    fun factoryResetAll() {
-        viewModelScope.launch(Dispatchers.IO) {
-            McpForegroundService.stop(container.appContext)
-            container.mcpServer.stop("停止中")
-            container.mcpRelayClient.stop()
-            db.resetSocialData(preserveProvidersAndKeys = false)
-            container.mediaStorage.clearAllMedia()
-            container.preferences.resetAllPreferences()
-            clearSessionFeedState()
-            _deviceInstanceId.value = container.mcpAuthManager.getOrCreateInstanceId()
-            _mcpRelaySecretConfigured.value = false
-            showMessage("全データを完全初期化しました")
-        }
-    }
+    fun resetSocialDataKeepKeys() = resetSelectedData(DataCategory.SNS_RESET)
+
+    fun factoryResetAll() = resetSelectedData(DataCategory.ALL)
 
 
     // --- In-app updates (GitHub Releases) ---

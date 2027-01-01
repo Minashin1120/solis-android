@@ -5,6 +5,7 @@ import android.database.sqlite.SQLiteConstraintException
 import com.solis.sns.core.crypto.InMemorySecretCipher
 import com.solis.sns.core.media.MediaStorage
 import com.solis.sns.core.time.FakeClock
+import com.solis.sns.data.DataCategory
 import com.solis.sns.data.local.SolisDatabase
 import com.solis.sns.data.local.entity.AccountEntity
 import com.solis.sns.data.local.entity.LlmModelConfigEntity
@@ -18,6 +19,7 @@ import com.solis.sns.data.local.entity.NotificationEntity
 import com.solis.sns.data.local.entity.NotInterestedPostEntity
 import com.solis.sns.data.local.entity.UserTopicAffinityEntity
 import com.solis.sns.data.local.entity.PostEntity
+import com.solis.sns.data.local.entity.SearchHistoryEntity
 import com.solis.sns.data.local.entity.SafetyFlagEntity
 import com.solis.sns.data.local.entity.SettingsChatMessageEntity
 import kotlinx.coroutines.test.runTest
@@ -93,7 +95,7 @@ class DataExportManagerTest {
     }
 
     @Test
-    fun exportZipExcludesSecretsAndRestoresBothReplaceAndMergeModes() = runTest {
+    fun exportWithoutSecretsCategoryExcludesSecretsAndRestoresBothModes() = runTest {
         val secretApiKey = "sk-SUPER-SECRET-DO-NOT-EXPORT"
         val secretMcpHash = "deadbeefcafebabe1234567890"
 
@@ -151,11 +153,19 @@ class DataExportManagerTest {
             ),
         )
 
-        val zipBytes = ByteArrayOutputStream().also { manager.exportZip(it) }.toByteArray()
+        val zipBytes = ByteArrayOutputStream().also {
+            manager.exportZip(
+                it,
+                "backup-password".toCharArray(),
+                DataCategory.ALL - DataCategory.SECRETS,
+            )
+        }.toByteArray()
+        assertTrue(manager.isEncryptedExport(ByteArrayInputStream(zipBytes)))
 
-        // Verify ZIP contains no secret API keys or MCP token hashes
+        // Verify the decrypted ZIP contains no secret API keys or MCP token hashes
+        val decryptedZip = EncryptedExportCrypto.decrypt(zipBytes, "backup-password".toCharArray())
         var allZipText = ""
-        ZipInputStream(ByteArrayInputStream(zipBytes)).use { zis ->
+        ZipInputStream(ByteArrayInputStream(decryptedZip)).use { zis ->
             var entry = zis.nextEntry
             while (entry != null) {
                 if (entry.name.endsWith(".json")) {
@@ -172,7 +182,7 @@ class DataExportManagerTest {
         db.resetSocialData(preserveProvidersAndKeys = false)
         assertEquals(0, db.accountDao().getAll().size)
 
-        val replaceSummary = manager.importZip(ByteArrayInputStream(zipBytes), ImportMode.REPLACE_ALL)
+        val replaceSummary = manager.importZip(ByteArrayInputStream(zipBytes), ImportMode.REPLACE_ALL, "backup-password".toCharArray())
         assertEquals(ImportMode.REPLACE_ALL, replaceSummary.mode)
         assertEquals(2, replaceSummary.accountsImported)
         assertEquals(1, replaceSummary.postsImported)
@@ -200,7 +210,7 @@ class DataExportManagerTest {
             ),
         )
 
-        val mergeSummary = manager.importZip(ByteArrayInputStream(zipBytes), ImportMode.MERGE)
+        val mergeSummary = manager.importZip(ByteArrayInputStream(zipBytes), ImportMode.MERGE, "backup-password".toCharArray())
         assertEquals(ImportMode.MERGE, mergeSummary.mode)
         assertEquals(1, db.accountDao().countHumanOwners())
         assertEquals("human_local", db.accountDao().getHumanOwner()?.id)
@@ -300,11 +310,13 @@ class DataExportManagerTest {
             ),
         )
 
-        val zipBytes = ByteArrayOutputStream().also { manager.exportZip(it) }.toByteArray()
+        val zipBytes = ByteArrayOutputStream()
+            .also { manager.exportZip(it, "backup-password".toCharArray()) }
+            .toByteArray()
         db.resetSocialData(preserveProvidersAndKeys = false)
         assertEquals(0, db.settingsChatDao().getAll().size)
 
-        manager.importZip(ByteArrayInputStream(zipBytes), ImportMode.REPLACE_ALL)
+        manager.importZip(ByteArrayInputStream(zipBytes), ImportMode.REPLACE_ALL, "backup-password".toCharArray())
 
         assertEquals(listOf("human_rt"), db.mentionDao().getByPostId("post_rt").map { it.mentionedAccountId })
         val restoredNotifications = db.engagementDao().getAllNotifications()
@@ -349,12 +361,14 @@ class DataExportManagerTest {
             NotInterestedPostEntity(postId = "post_ni", authorId = "ai_ni", createdAt = clock.nowMs()),
         )
 
-        val zipBytes = ByteArrayOutputStream().also { manager.exportZip(it) }.toByteArray()
+        val zipBytes = ByteArrayOutputStream()
+            .also { manager.exportZip(it, "backup-password".toCharArray()) }
+            .toByteArray()
         db.resetSocialData(preserveProvidersAndKeys = true)
         assertEquals(0, db.algorithmDao().getAllNotInterestedPosts().size)
         assertEquals(0, db.algorithmDao().getAllTopicAffinities().size)
 
-        manager.importZip(ByteArrayInputStream(zipBytes), ImportMode.REPLACE_ALL)
+        manager.importZip(ByteArrayInputStream(zipBytes), ImportMode.REPLACE_ALL, "backup-password".toCharArray())
 
         val restoredMark = db.algorithmDao().getAllNotInterestedPosts().single()
         assertEquals("post_ni", restoredMark.postId)
@@ -527,5 +541,193 @@ class DataExportManagerTest {
         preferences.update { it.copy(mcpRelayUrl = "wss://other.example.com/relay") }
         assertEquals("", preferences.getMcpRelaySecret())
         assertFalse(preferences.hasMcpRelaySecret())
+    }
+
+    @Test
+    fun selectiveExportOnlyIncludesSelectedCategories() = runTest {
+        db.accountDao().insert(
+            AccountEntity(
+                id = "human_sel",
+                handle = "owner_sel",
+                displayName = "Owner Sel",
+                isHumanOwner = true,
+                createdAt = clock.nowMs(),
+            ),
+        )
+        db.postDao().upsert(
+            PostEntity(
+                id = "post_sel",
+                authorId = "human_sel",
+                content = "選択エクスポート対象の投稿",
+                createdAt = clock.nowMs(),
+            ),
+        )
+        db.searchHistoryDao().upsert(
+            SearchHistoryEntity(
+                id = "search_sel",
+                query = "秘密の検索語",
+                normalizedQuery = "秘密の検索語",
+                lastSearchedAt = clock.nowMs(),
+            ),
+        )
+
+        val payload = manager.buildPayload(setOf(DataCategory.POSTS_MEDIA))
+        assertEquals(listOf("post_sel"), payload.posts.map { it.id })
+        assertTrue(payload.accounts.isEmpty())
+        assertTrue(payload.searchHistory.isEmpty())
+        assertNull(payload.secrets)
+        assertEquals(listOf("POSTS_MEDIA"), payload.manifest.includedCategories)
+        assertFalse(payload.manifest.includesSecrets)
+        assertTrue(payload.manifest.encrypted)
+    }
+
+    @Test
+    fun exportRequiresPasswordAndAtLeastOneCategory() = runTest {
+        assertThrows(IllegalArgumentException::class.java) {
+            kotlinx.coroutines.runBlocking {
+                manager.exportZip(ByteArrayOutputStream(), CharArray(0))
+            }
+        }
+        assertThrows(IllegalArgumentException::class.java) {
+            kotlinx.coroutines.runBlocking {
+                manager.exportZip(
+                    ByteArrayOutputStream(),
+                    "backup-password".toCharArray(),
+                    emptySet(),
+                )
+            }
+        }
+    }
+
+    @Test
+    fun partialReplaceImportKeepsUnselectedCategories() = runTest {
+        db.accountDao().insert(
+            AccountEntity(
+                id = "human_part",
+                handle = "owner_part",
+                displayName = "Owner Part",
+                isHumanOwner = true,
+                createdAt = clock.nowMs(),
+            ),
+        )
+        db.postDao().upsert(
+            PostEntity(
+                id = "post_part",
+                authorId = "human_part",
+                content = "置き換え対象の投稿",
+                createdAt = clock.nowMs(),
+            ),
+        )
+        val container = ByteArrayOutputStream().also {
+            manager.exportZip(
+                it,
+                "backup-password".toCharArray(),
+                setOf(DataCategory.POSTS_MEDIA),
+            )
+        }.toByteArray()
+
+        // Local state gains a search entry and a different post after export.
+        db.searchHistoryDao().upsert(
+            SearchHistoryEntity(
+                id = "search_part",
+                query = "残るはずの検索",
+                normalizedQuery = "残るはずの検索",
+                lastSearchedAt = clock.nowMs(),
+            ),
+        )
+        db.postDao().upsert(
+            PostEntity(
+                id = "post_local_only",
+                authorId = "human_part",
+                content = "ローカルだけの投稿",
+                createdAt = clock.nowMs(),
+            ),
+        )
+
+        manager.importZip(
+            ByteArrayInputStream(container),
+            ImportMode.REPLACE_ALL,
+            "backup-password".toCharArray(),
+        )
+
+        // Posts were replaced, search history and accounts were untouched.
+        assertEquals(listOf("post_part"), db.postDao().getAll().map { it.id })
+        assertEquals(listOf("search_part"), db.searchHistoryDao().getAll().map { it.id })
+        assertNotNull(db.accountDao().getHumanOwner())
+    }
+
+    @Test
+    fun selectiveResetOnlyErasesSelectedCategories() = runTest {
+        db.accountDao().insert(
+            AccountEntity(
+                id = "human_reset",
+                handle = "owner_reset",
+                displayName = "Owner Reset",
+                isHumanOwner = true,
+                createdAt = clock.nowMs(),
+            ),
+        )
+        db.accountDao().insert(
+            AccountEntity(
+                id = "ai_reset",
+                handle = "ai_reset",
+                displayName = "AI Reset",
+                createdAt = clock.nowMs(),
+            ),
+        )
+        db.postDao().upsert(
+            PostEntity(
+                id = "post_reset",
+                authorId = "ai_reset",
+                content = "消える投稿",
+                createdAt = clock.nowMs(),
+            ),
+        )
+        db.searchHistoryDao().upsert(
+            SearchHistoryEntity(
+                id = "search_reset",
+                query = "残る検索",
+                normalizedQuery = "残る検索",
+                lastSearchedAt = clock.nowMs(),
+            ),
+        )
+        db.llmConfigDao().upsertProvider(
+            LlmProviderEntity(
+                id = "prov_reset",
+                providerType = "OPENAI",
+                displayName = "OpenAI",
+                baseUrl = "https://api.openai.com/v1",
+                encryptedApiKey = cipher.encrypt("sk-reset-test"),
+                createdAt = clock.nowMs(),
+            ),
+        )
+        db.mcpDao().upsertToken(
+            McpAgentTokenEntity(
+                id = "tok_reset",
+                agentName = "ExternalAgent",
+                boundAccountId = "ai_reset",
+                tokenHashSha256 = "hash-reset",
+                tokenPrefix = "solis_mcp_reset",
+                createdAt = clock.nowMs(),
+            ),
+        )
+
+        // Posts only: residents, search, provider, and token survive.
+        db.resetCategories(setOf(DataCategory.POSTS_MEDIA))
+        assertEquals(0, db.postDao().getAll().size)
+        assertNotNull(db.accountDao().getById("ai_reset"))
+        assertEquals(1, db.searchHistoryDao().getAll().size)
+        assertEquals(1, db.mcpDao().getAllTokens().size)
+
+        // Secrets only: API key blanked and MCP token gone, provider row kept.
+        db.resetCategories(setOf(DataCategory.SECRETS))
+        assertEquals("", db.llmConfigDao().getProviderById("prov_reset")?.encryptedApiKey)
+        assertEquals(0, db.mcpDao().getAllTokens().size)
+
+        // Residents: AI account goes, owner stays.
+        db.resetCategories(setOf(DataCategory.RESIDENT_ACCOUNTS))
+        assertNull(db.accountDao().getById("ai_reset"))
+        assertNotNull(db.accountDao().getHumanOwner())
+        assertEquals(1, db.searchHistoryDao().getAll().size)
     }
 }

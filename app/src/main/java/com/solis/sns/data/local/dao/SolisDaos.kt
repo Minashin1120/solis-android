@@ -82,6 +82,10 @@ interface AccountDao {
     @Query("DELETE FROM accounts WHERE id = :accountId AND isHumanOwner = 0")
     suspend fun deleteNonHumanAccount(accountId: String)
 
+    /** Only for replace-import / factory reset paths that recreate the owner. */
+    @Query("DELETE FROM accounts WHERE isHumanOwner = 1")
+    suspend fun deleteHumanOwner()
+
     @Query("DELETE FROM accounts")
     suspend fun deleteAll()
 }
@@ -478,6 +482,10 @@ interface LlmConfigDao {
 
     @Query("DELETE FROM llm_providers WHERE id = :providerId")
     suspend fun deleteProvider(providerId: String)
+
+    /** Wipes stored API keys while keeping provider registration rows. */
+    @Query("UPDATE llm_providers SET encryptedApiKey = ''")
+    suspend fun clearAllApiKeys()
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun upsertModel(model: LlmModelConfigEntity)

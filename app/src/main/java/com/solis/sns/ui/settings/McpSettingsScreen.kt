@@ -185,7 +185,7 @@ fun McpSettingsScreen(
                 Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text("MCPリレー（WSS・追加モード）", style = MaterialTheme.typography.titleSmall)
                     Text(
-                        "スマホからリレーサーバーへ外向きWSS接続を張り、リレーがエージェントの署名付きMCPリクエストを中継します。ここにはスマホ用リレーシークレットを保存します（エージェントには別のエージェント用シークレットを配布し、X-Solis-Relay-Secretで送信します）。シークレットはAndroidKeyStoreで暗号化して保存し、設定アシスタントには含めません。エクスポートではパスワード暗号化バックアップにのみ含まれ、通常エクスポートには含まれません。リレーURLのホストを変更するとシークレットはクリアされるため再入力が必要です。",
+                        "スマホからリレーサーバーへ外向きWSS接続を張り、リレーがエージェントの署名付きMCPリクエストを中継します。ここにはスマホ用リレーシークレットを保存します（エージェントには別のエージェント用シークレットを配布し、X-Solis-Relay-Secretで送信します）。シークレットはAndroidKeyStoreで暗号化して保存し、設定アシスタントには含めません。エクスポートでは「秘密情報」カテゴリを選択した暗号化バックアップにのみ含まれます。リレーURLのホストを変更するとシークレットはクリアされるため再入力が必要です。",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )

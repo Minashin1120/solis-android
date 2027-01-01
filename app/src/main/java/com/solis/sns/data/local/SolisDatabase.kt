@@ -7,6 +7,7 @@ import androidx.room.RoomDatabase
 import androidx.room.migration.Migration
 import androidx.room.withTransaction
 import androidx.sqlite.db.SupportSQLiteDatabase
+import com.solis.sns.data.DataCategory
 import com.solis.sns.data.local.dao.AccountDao
 import com.solis.sns.data.local.dao.AlgorithmDao
 import com.solis.sns.data.local.dao.ApiUsageDao
@@ -115,45 +116,74 @@ abstract class SolisDatabase : RoomDatabase() {
     }
 
     /**
-     * Resets SNS social content while optionally preserving registered LLM API providers,
-     * models, role routing, and MCP tokens.
+     * Erases only the selected [categories] from the database. Media files
+     * and app preferences live outside the DB and are handled by the caller.
+     *
+     * The human owner account is kept unless [deleteOwner] is true (factory
+     * reset, i.e. every category selected). Deleting residents also deletes
+     * their MCP tokens/public keys. Deleting LLM config removes provider
+     * rows and therefore their API keys; deleting only secrets blanks the
+     * stored API keys and removes MCP credentials/audit/idempotency rows
+     * while keeping provider/model registration.
      */
-    suspend fun resetSocialData(preserveProvidersAndKeys: Boolean) {
+    suspend fun resetCategories(categories: Set<DataCategory>, deleteOwner: Boolean = false) {
+        if (categories.isEmpty()) return
+        fun has(category: DataCategory) = category in categories
         withTransaction {
-            postDao().deleteAll()
-            postAnalysisDao().deleteAll()
-            engagementDao().deleteAllFollows()
-            engagementDao().deleteAllLikes()
-            engagementDao().deleteAllBookmarks()
-            engagementDao().deleteAllNotifications()
-            mentionDao().deleteAll()
-            safetyFlagDao().deleteAll()
-            algorithmDao().deleteAllInteractions()
-            algorithmDao().deleteAllTopicAffinities()
-            algorithmDao().deleteAllAuthorAffinities()
-            algorithmDao().deleteAllNotInterestedPosts()
-            algorithmDao().deleteAllWeightVersions()
-            searchHistoryDao().deleteAll()
-            apiUsageDao().deleteAll()
-            settingsChatDao().deleteAll()
-            if (preserveProvidersAndKeys) {
-                // Keep human owner account and LLM configs, remove AI residents
-                val all = accountDao().getAll()
-                all.filter { !it.isHumanOwner }.forEach {
-                    mcpDao().deleteTokensForAccount(it.id)
-                    mcpDao().deleteAgentKeysForAccount(it.id)
-                    accountDao().deleteNonHumanAccount(it.id)
+            if (has(DataCategory.SAFETY_FLAGS)) safetyFlagDao().deleteAll()
+            if (has(DataCategory.POSTS_MEDIA)) postDao().deleteAll()
+            if (has(DataCategory.POST_ANALYSES)) postAnalysisDao().deleteAll()
+            if (has(DataCategory.ENGAGEMENT)) {
+                engagementDao().deleteAllFollows()
+                engagementDao().deleteAllLikes()
+                engagementDao().deleteAllBookmarks()
+            }
+            if (has(DataCategory.NOTIFICATIONS)) {
+                engagementDao().deleteAllNotifications()
+                mentionDao().deleteAll()
+            }
+            if (has(DataCategory.SETTINGS_CHAT)) settingsChatDao().deleteAll()
+            if (has(DataCategory.ALGORITHM_LEARNING)) {
+                algorithmDao().deleteAllInteractions()
+                algorithmDao().deleteAllTopicAffinities()
+                algorithmDao().deleteAllAuthorAffinities()
+                algorithmDao().deleteAllNotInterestedPosts()
+                algorithmDao().deleteAllWeightVersions()
+            }
+            if (has(DataCategory.SEARCH_HISTORY)) searchHistoryDao().deleteAll()
+            if (has(DataCategory.API_USAGE)) apiUsageDao().deleteAll()
+            if (has(DataCategory.RESIDENT_ACCOUNTS)) {
+                accountDao().getAll().filter { !it.isHumanOwner }.forEach { resident ->
+                    mcpDao().deleteTokensForAccount(resident.id)
+                    mcpDao().deleteAgentKeysForAccount(resident.id)
+                    accountDao().deleteNonHumanAccount(resident.id)
                 }
-            } else {
-                accountDao().deleteAll()
+                if (deleteOwner) accountDao().deleteAll()
+            }
+            if (has(DataCategory.LLM_CONFIG)) {
                 llmConfigDao().deleteAllModels()
                 llmConfigDao().deleteAllProviders()
                 llmConfigDao().deleteAllRoleAssignments()
+            }
+            if (has(DataCategory.SECRETS)) {
+                if (!has(DataCategory.LLM_CONFIG)) llmConfigDao().clearAllApiKeys()
                 mcpDao().deleteAllTokens()
                 mcpDao().deleteAllAgentKeys()
                 mcpDao().deleteAllAuditLogs()
                 mcpDao().deleteAllIdempotencyKeys()
             }
+        }
+    }
+
+    /**
+     * Legacy presets kept for existing callers/tests: SNS reset keeping
+     * providers/keys, or full factory reset of every table.
+     */
+    suspend fun resetSocialData(preserveProvidersAndKeys: Boolean) {
+        if (preserveProvidersAndKeys) {
+            resetCategories(DataCategory.SNS_RESET)
+        } else {
+            resetCategories(DataCategory.ALL, deleteOwner = true)
         }
     }
 

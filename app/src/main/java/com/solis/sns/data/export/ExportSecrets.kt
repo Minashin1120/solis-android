@@ -14,8 +14,10 @@ import com.solis.sns.data.local.prefs.ThemeMode
 import kotlinx.serialization.Serializable
 
 /**
- * Secret-bearing part of a backup. Present only inside a password-encrypted
- * export (`EncryptedExportCrypto`); plain exports never carry this section.
+ * Configuration/secret part of a backup. Present only inside the
+ * password-encrypted export (`EncryptedExportCrypto`) when the LLM-config,
+ * secrets, or app-settings category was selected; secret fields stay empty
+ * unless the secrets category was selected.
  *
  * MCP bearer tokens are stored on-device as SHA-256 hashes only, so the
  * plaintext token cannot be exported — but restoring the hash (together with

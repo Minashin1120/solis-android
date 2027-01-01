@@ -14,6 +14,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
@@ -29,6 +30,7 @@ import androidx.compose.material.icons.filled.Search
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.Checkbox
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
@@ -59,6 +61,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
+import com.solis.sns.data.DataCategory
 import com.solis.sns.data.export.ImportMode
 import com.solis.sns.data.local.prefs.SolisSettings
 import com.solis.sns.domain.settings.SettingCategory
@@ -99,14 +102,8 @@ fun SettingsScreen(
     var showExportDialog by remember { mutableStateOf(false) }
     // Held only until the document picker returns; never persisted.
     var pendingExportPassword by remember { mutableStateOf<String?>(null) }
-    var showResetSocialConfirm by remember { mutableStateOf(false) }
-    var showFactoryResetConfirm by remember { mutableStateOf(false) }
-
-    val exportLauncher = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.CreateDocument("application/zip"),
-    ) { uri ->
-        if (uri != null) viewModel.exportAllData(context, uri)
-    }
+    var pendingExportCategories by remember { mutableStateOf<Set<DataCategory>>(DataCategory.ALL) }
+    var showResetDialog by remember { mutableStateOf(false) }
 
     val encryptedExportLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.CreateDocument("application/octet-stream"),
@@ -114,7 +111,7 @@ fun SettingsScreen(
         val password = pendingExportPassword
         pendingExportPassword = null
         if (uri != null && password != null) {
-            viewModel.exportAllData(context, uri, password.toCharArray())
+            viewModel.exportAllData(context, uri, password.toCharArray(), pendingExportCategories)
         }
     }
 
@@ -323,8 +320,7 @@ fun SettingsScreen(
                         DataSection(
                             onExport = { showExportDialog = true },
                             onImport = { importLauncher.launch(arrayOf("application/zip", "application/octet-stream", "*/*")) },
-                            onResetSocial = { showResetSocialConfirm = true },
-                            onFactoryReset = { showFactoryResetConfirm = true },
+                            onReset = { showResetDialog = true },
                         )
                     }
                 }
@@ -371,17 +367,21 @@ fun SettingsScreen(
         var exportPassword by remember { mutableStateOf("") }
         var exportPasswordConfirm by remember { mutableStateOf("") }
         var exportPasswordError by remember { mutableStateOf<String?>(null) }
+        var exportCategories by remember { mutableStateOf<Set<DataCategory>>(DataCategory.ALL) }
         AlertDialog(
             onDismissRequest = { showExportDialog = false },
-            title = { Text("エクスポート方式を選択") },
+            title = { Text("暗号化エクスポート") },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text(
-                        "通常エクスポートはAPIキー・MCPトークン・設定を含みません。" +
-                            "暗号化エクスポートはパスワードで保護したうえで、APIキー・" +
-                            "プロバイダー/モデル設定・役割ルーティング・MCP認証情報・" +
-                            "アプリ設定まで含めます。パスワードを忘れると復元できません。",
+                        "エクスポートはパスワード暗号化が必須です。含めるデータを選択してください。" +
+                            "秘密情報を外すとAPIキー・MCP認証情報・リレーシークレットは含まれません。" +
+                            "パスワードを忘れると復元できません。",
                         style = MaterialTheme.typography.bodySmall,
+                    )
+                    CategoryCheckboxList(
+                        selected = exportCategories,
+                        onSelectedChange = { exportCategories = it },
                     )
                     OutlinedTextField(
                         value = exportPassword,
@@ -414,24 +414,20 @@ fun SettingsScreen(
                             color = MaterialTheme.colorScheme.error,
                         )
                     }
-                    OutlinedButton(
-                        onClick = {
-                            showExportDialog = false
-                            exportLauncher.launch("solis_backup.zip")
-                        },
-                        modifier = Modifier.fillMaxWidth(),
-                    ) { Text("通常エクスポート（秘密情報なし）") }
                 }
             },
             confirmButton = {
                 Button(onClick = {
                     when {
+                        exportCategories.isEmpty() ->
+                            exportPasswordError = "エクスポート対象を1つ以上選択してください"
                         exportPassword.length < 8 ->
                             exportPasswordError = "パスワードは8文字以上にしてください"
                         exportPassword != exportPasswordConfirm ->
                             exportPasswordError = "パスワードが一致しません"
                         else -> {
                             pendingExportPassword = exportPassword
+                            pendingExportCategories = exportCategories
                             showExportDialog = false
                             encryptedExportLauncher.launch("solis_backup_encrypted.solisenc")
                         }
@@ -512,41 +508,105 @@ fun SettingsScreen(
         )
     }
 
-    if (showResetSocialConfirm) {
+    if (showResetDialog) {
+        var resetCategories by remember { mutableStateOf<Set<DataCategory>>(DataCategory.ALL) }
+        val isFactoryReset = resetCategories.containsAll(DataCategory.ALL)
         AlertDialog(
-            onDismissRequest = { showResetSocialConfirm = false },
-            title = { Text("SNSデータをリセットしますか？") },
-            text = { Text("全AI住人・全投稿・画像・学習履歴が消去され、空のタイムラインに戻ります。オーナーアカウント・APIキー・8ロール設定は保持されます。") },
-            confirmButton = {
-                Button(onClick = {
-                    viewModel.resetSocialDataKeepKeys()
-                    showResetSocialConfirm = false
-                }) { Text("リセット実行") }
+            onDismissRequest = { showResetDialog = false },
+            title = { Text("データを初期化") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        "消去するデータを選択してください。オーナーアカウントは全選択" +
+                            "（完全初期化）のときだけ消えます。この操作は取り消せません。",
+                        style = MaterialTheme.typography.bodySmall,
+                    )
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        OutlinedButton(onClick = { resetCategories = DataCategory.ALL }) {
+                            Text("全選択")
+                        }
+                        OutlinedButton(onClick = { resetCategories = DataCategory.SNS_RESET }) {
+                            Text("SNSのみ")
+                        }
+                        OutlinedButton(onClick = { resetCategories = emptySet() }) {
+                            Text("全解除")
+                        }
+                    }
+                    CategoryCheckboxList(
+                        selected = resetCategories,
+                        onSelectedChange = { resetCategories = it },
+                    )
+                    if (isFactoryReset) {
+                        Text(
+                            "完全初期化：APIキー・MCP認証情報・全設定を含め、初回セットアップ画面に戻ります。",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.error,
+                        )
+                    }
+                }
             },
-            dismissButton = {
-                TextButton(onClick = { showResetSocialConfirm = false }) { Text("キャンセル") }
-            },
-        )
-    }
-
-    if (showFactoryResetConfirm) {
-        AlertDialog(
-            onDismissRequest = { showFactoryResetConfirm = false },
-            title = { Text("完全初期化しますか？") },
-            text = { Text("すべてのSNSデータ・APIキー・MCPトークン・設定を削除し、初回セットアップ画面に戻ります。") },
             confirmButton = {
                 Button(
                     onClick = {
-                        viewModel.factoryResetAll()
-                        showFactoryResetConfirm = false
+                        viewModel.resetSelectedData(resetCategories)
+                        showResetDialog = false
                     },
-                    colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error),
-                ) { Text("完全初期化") }
+                    enabled = resetCategories.isNotEmpty(),
+                    colors = if (isFactoryReset) {
+                        ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error)
+                    } else {
+                        ButtonDefaults.buttonColors()
+                    },
+                ) { Text(if (isFactoryReset) "完全初期化" else "選択したデータを初期化") }
             },
             dismissButton = {
-                TextButton(onClick = { showFactoryResetConfirm = false }) { Text("キャンセル") }
+                TextButton(onClick = { showResetDialog = false }) { Text("キャンセル") }
             },
         )
+    }
+}
+
+@Composable
+private fun CategoryCheckboxList(
+    selected: Set<DataCategory>,
+    onSelectedChange: (Set<DataCategory>) -> Unit,
+) {
+    Column(
+        modifier = Modifier
+            .heightIn(max = 300.dp)
+            .verticalScroll(rememberScrollState()),
+    ) {
+        DataCategory.entries.forEach { category ->
+            val checked = category in selected
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clickable {
+                        onSelectedChange(
+                            if (checked) selected - category else selected + category,
+                        )
+                    }
+                    .padding(vertical = 2.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Checkbox(
+                    checked = checked,
+                    onCheckedChange = { on ->
+                        onSelectedChange(
+                            if (on) selected + category else selected - category,
+                        )
+                    },
+                )
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(category.labelJa, style = MaterialTheme.typography.bodyMedium)
+                    Text(
+                        category.descriptionJa,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+            }
+        }
     }
 }
 
@@ -772,8 +832,7 @@ private fun SettingControlRow(
 private fun DataSection(
     onExport: () -> Unit,
     onImport: () -> Unit,
-    onResetSocial: () -> Unit,
-    onFactoryReset: () -> Unit,
+    onReset: () -> Unit,
 ) {
     Column(
         modifier = Modifier.padding(16.dp),
@@ -784,33 +843,27 @@ private fun DataSection(
                 onClick = onExport,
                 modifier = Modifier.weight(1f),
             ) {
-                Text("全データエクスポート")
+                Text("暗号化エクスポート")
             }
             OutlinedButton(
                 onClick = onImport,
                 modifier = Modifier.weight(1f),
             ) {
-                Text("ZIPインポート")
+                Text("バックアップをインポート")
             }
         }
         Text(
-            text = "通常エクスポートには投稿・住人・分析・検索履歴・画像が含まれ、APIキーとMCPトークンは除外されます。パスワード暗号化エクスポートではAPIキー・設定まで含めて移行できます。",
+            text = "エクスポートはパスワード暗号化が必須で、含めるデータをカテゴリごとに選択できます。旧形式の平文ZIPバックアップもインポートできます。",
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
         Spacer(Modifier.height(4.dp))
         OutlinedButton(
-            onClick = onResetSocial,
-            modifier = Modifier.fillMaxWidth(),
-        ) {
-            Text("SNSデータをリセット（APIキー・モデル設定は保持）")
-        }
-        OutlinedButton(
-            onClick = onFactoryReset,
+            onClick = onReset,
             colors = ButtonDefaults.outlinedButtonColors(contentColor = MaterialTheme.colorScheme.error),
             modifier = Modifier.fillMaxWidth(),
         ) {
-            Text("完全初期化（全データ・APIキー・MCP設定を削除）")
+            Text("データを初期化（対象を選択）")
         }
     }
 }
