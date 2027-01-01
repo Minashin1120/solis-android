@@ -68,6 +68,35 @@ class PostAnalysisService(
     ): PostAnalysisEntity? {
         if (post.isHiddenBySafety) return null
         val author = accountDao.getById(post.authorId)
+        // Thread context: ancestor chain, quoted post, and the same
+        // author's immediately preceding posts (split-post evasion).
+        // Safety and analysis judge the target post in this context,
+        // not in isolation.
+        val ancestors = mutableListOf<PostEntity>()
+        var cursorId = post.replyToPostId
+        while (cursorId != null && ancestors.size < 5) {
+            val parent = postDao.getById(cursorId) ?: break
+            ancestors += parent
+            cursorId = parent.replyToPostId
+        }
+        val quoted = post.quoteOfPostId?.let { postDao.getById(it) }
+        val splitSiblings = postDao.getByAuthor(post.authorId, 6)
+            .filter {
+                it.id != post.id &&
+                    post.createdAt - it.createdAt in 0..30 * 60_000L
+            }
+            .sortedBy { it.createdAt }
+            .takeLast(3)
+        val threadContext = buildString {
+            ancestors.asReversed().forEach { appendLine("[スレッド] ${it.content}") }
+            quoted?.let { appendLine("[引用元] ${it.content}") }
+            splitSiblings.forEach { appendLine("[直前の同著者投稿] ${it.content}") }
+        }
+        val checkedText = if (threadContext.isBlank()) {
+            post.content
+        } else {
+            threadContext + "[対象投稿] " + post.content
+        }
         val imageUris = extractImageUris(post)
         val visionLimit = settings.maxVisionImagesPerPost.coerceIn(1, 4)
         val imageInputs = imageUris.take(visionLimit).mapNotNull { path ->
@@ -80,9 +109,9 @@ class PostAnalysisService(
         // safety-hidden and recorded/notified as a safety flag, and the
         // external analysis call is skipped so its body never leaves the
         // device as analysis context.
-        val preCheck = safetyFlagService?.check(post.content, imageInputs)
+        val preCheck = safetyFlagService?.check(checkedText, imageInputs)
             ?: run {
-                val local = OutputSafetyFilter.inspectPostText(post.content)
+                val local = OutputSafetyFilter.inspectPostText(checkedText)
                 if (!local.allowed) {
                     com.solis.sns.domain.safety.SafetyFlagCheck(
                         allowed = false,
@@ -91,7 +120,7 @@ class PostAnalysisService(
                         source = com.solis.sns.data.local.entity.SafetyFlagSource.LOCAL_FILTER,
                     )
                 } else {
-                    val mod = router.moderateIfConfigured(post.content, imageInputs)
+                    val mod = router.moderateIfConfigured(checkedText, imageInputs)
                     if (!mod.allowed) {
                         com.solis.sns.domain.safety.SafetyFlagCheck(
                             allowed = false,
@@ -139,7 +168,11 @@ JSON出力例:
                 TimeContext.currentLine(clock.nowMs(), clock.zoneId()) +
                     "。この投稿は${TimeContext.relativeAgeLabel(post.createdAt, clock.nowMs())}のものです。",
             )
-            appendLine("投稿本文:")
+            if (threadContext.isNotBlank()) {
+                appendLine("スレッド文脈（対象投稿の意味判断用。分析対象は下の対象投稿のみ）:")
+                appendLine(threadContext)
+            }
+            appendLine("対象投稿本文:")
             appendLine(post.content)
             if (imageInputs.isNotEmpty()) {
                 appendLine("添付画像: ${imageInputs.size}枚（画像の内容も読み取り、imageCaption と topics に反映してください）")
