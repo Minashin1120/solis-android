@@ -123,7 +123,10 @@ class SafetyFlagService(
     private val clock: Clock,
     private val json: Json = Json { ignoreUnknownKeys = true },
 ) {
-    private val appealMutex = Mutex()
+    // Serializes flag recording and appeals so concurrent analysis of the
+    // same post cannot create duplicate flags/notifications, and an appeal
+    // overturn cannot race a re-flag for the same reason.
+    private val flagMutex = Mutex()
 
     /** Stage 1 local filter, then Stage 2 moderation when configured. */
     suspend fun check(
@@ -193,14 +196,26 @@ class SafetyFlagService(
         reactionEligible: Boolean = true,
         check: SafetyFlagCheck? = null,
         checkedContentSnapshot: String? = null,
-    ): SafetyFlagEntity {
+    ): SafetyFlagEntity = flagMutex.withLock {
+        // An overturned flag for the same post/category/source must not be
+        // re-created by a later (re-)analysis of the same content: the
+        // appeal already decided this exact reason. Return it without
+        // hiding the post or notifying again.
+        safetyFlagDao.getOverturnedForPost(post.id, category, source)?.let { overturned ->
+            // Callers may have hidden the post before recording; undo that
+            // unless another active flag still holds it hidden.
+            if (safetyFlagDao.getActiveForPost(post.id) == null) {
+                postDao.setHiddenBySafety(post.id, false)
+            }
+            return@withLock overturned
+        }
         if (!post.isHiddenBySafety) {
             postDao.setHiddenBySafety(post.id, true)
         }
         safetyFlagDao.getActiveForPost(post.id)?.let { existing ->
             val enriched = enrichSnapshot(existing, post, author, check, checkedContentSnapshot)
             if (enriched != existing) safetyFlagDao.upsert(enriched)
-            return enriched
+            return@withLock enriched
         }
         val now = clock.nowMs()
         val flag = SafetyFlagEntity(
@@ -238,7 +253,7 @@ class SafetyFlagService(
         safetyFlagDao.upsert(flag)
         engagementDao.upsertNotification(
             NotificationEntity(
-                id = "notif_${UUID.randomUUID()}",
+                id = "notif_safety_flag_${flag.id}",
                 type = "SAFETY_FLAG",
                 actorAccountId = author.id,
                 recipientAccountId = author.id,
@@ -249,7 +264,7 @@ class SafetyFlagService(
                 safetyFlagId = flag.id,
             ),
         )
-        return flag
+        flag
     }
 
     /**
@@ -262,7 +277,7 @@ class SafetyFlagService(
     suspend fun appeal(
         flagId: String,
         osNotificationsEnabled: Boolean = false,
-    ): SafetyAppealResult = appealMutex.withLock {
+    ): SafetyAppealResult = flagMutex.withLock {
         val flag = safetyFlagDao.getById(flagId)
             ?: return@withLock SafetyAppealResult(
                 SafetyAppealOutcomeType.NOT_FOUND,
@@ -368,6 +383,8 @@ class SafetyFlagService(
         val updatedPost = if (decision) {
             val visible = post.copy(
                 isHiddenBySafety = false,
+                // Adult content stays visible but blurred after an overturn.
+                isAdult = post.isAdult || (flag.sexualScore ?: 0.0) >= 0.5,
                 analysisStatus = if (flag.source == SafetyFlagSource.ANALYSIS) {
                     AnalysisStatus.DONE
                 } else {
@@ -408,7 +425,7 @@ class SafetyFlagService(
         }
         engagementDao.upsertNotification(
             NotificationEntity(
-                id = "notif_${UUID.randomUUID()}",
+                id = "notif_safety_appeal_${flag.id}_${updatedFlag.appealCount}",
                 type = "SAFETY_APPEAL_RESULT",
                 actorAccountId = flag.authorAccountId,
                 recipientAccountId = flag.authorAccountId,

@@ -12,6 +12,8 @@ import com.solis.sns.data.local.entity.RouteBlockHistoryEntity
 import com.solis.sns.data.local.entity.SafetyFlagEntity
 import com.solis.sns.data.local.entity.SafetyFlagSource
 import com.solis.sns.data.local.entity.SafetyFlagStatus
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.test.runTest
 import org.junit.After
 import org.junit.Assert.assertEquals
@@ -333,5 +335,61 @@ class SafetyFlagServiceTest {
         assertFalse(assistant.contains("秘密の対象"))
         assertFalse(assistant.contains("post_1"))
         assertFalse(assistant.contains("ai_1"))
+    }
+
+    @Test
+    fun concurrentRecordFlagCreatesOneFlagAndOneNotification() = runTest {
+        seedAccounts()
+        val flagged = post("post_race", owner.id, "自殺しろ")
+        db.postDao().upsert(flagged)
+        val flags = (1..8).map {
+            async {
+                service.recordFlag(
+                    flagged, owner, "SELF_HARM", "禁止表現を検出 (SELF_HARM)",
+                    SafetyFlagSource.LOCAL_FILTER,
+                )
+            }
+        }.awaitAll()
+        assertEquals(1, flags.map { it.id }.toSet().size)
+        assertEquals(1, db.safetyFlagDao().getAll().size)
+        assertEquals(
+            1,
+            db.engagementDao().getAllNotifications().count { it.type == "SAFETY_FLAG" },
+        )
+    }
+
+    @Test
+    fun overturnedFlagIsNotRecreatedForSameReason() = runTest {
+        seedAccounts()
+        val flagged = post("post_overturned", owner.id, "普通の投稿です", hidden = false)
+        db.postDao().upsert(flagged)
+        val overturned = SafetyFlagEntity(
+            id = "flag_overturned",
+            postId = flagged.id,
+            authorAccountId = owner.id,
+            category = "ANALYSIS_BLOCKED",
+            reason = "投稿分析で安全判定BLOCKED",
+            source = SafetyFlagSource.ANALYSIS,
+            status = SafetyFlagStatus.OVERTURNED,
+            appealCount = 1,
+            createdAt = clock.nowMs(),
+            updatedAt = clock.nowMs(),
+        )
+        db.safetyFlagDao().upsert(overturned)
+        // Re-analysis tries to flag the same post for the same reason and
+        // has already hidden it before recording.
+        db.postDao().setHiddenBySafety(flagged.id, true)
+        val again = service.recordFlag(
+            post = flagged.copy(isHiddenBySafety = true),
+            author = owner,
+            category = "ANALYSIS_BLOCKED",
+            reason = "投稿分析で安全判定BLOCKED",
+            source = SafetyFlagSource.ANALYSIS,
+            sideEffectsApplied = true,
+        )
+        assertEquals(overturned.id, again.id)
+        assertEquals(1, db.safetyFlagDao().getAll().size)
+        assertFalse(db.postDao().getById(flagged.id)!!.isHiddenBySafety)
+        assertTrue(db.engagementDao().getAllNotifications().isEmpty())
     }
 }

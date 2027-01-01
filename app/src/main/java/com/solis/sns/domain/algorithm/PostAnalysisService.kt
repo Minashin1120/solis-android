@@ -19,6 +19,8 @@ import com.solis.sns.data.local.prefs.SolisSettings
 import com.solis.sns.domain.safety.OutputSafetyFilter
 import com.solis.sns.domain.safety.SafetyFlagService
 import com.solis.sns.domain.safety.SafetyConstitution
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
@@ -43,13 +45,63 @@ private data class LlmAnalysisJson(
 )
 
 /**
+ * Pure analysis-safety resolution, separate for unit tests.
+ *
+ * Publication/analysis blocking is for severe categories only. An analysis
+ * `BLOCKED` verdict whose moderation evidence is `sexual` alone (no severe
+ * category flagged or scoring at the severe threshold) is adult content,
+ * not a block: it resolves to `EDGY_OK` and the post is shown blurred.
+ * The sexual >= 0.5 route-block threshold for OpenAI/Anthropic-family APIs
+ * is a separate send gate and never hides a post by itself.
+ */
+object AnalysisSafetyPolicy {
+    private val severeCategories = setOf(
+        "sexual/minors",
+        "self-harm/intent",
+        "self-harm/instructions",
+        "hate/threatening",
+        "harassment/threatening",
+        "violence/graphic",
+    )
+
+    fun isSexualOnly(
+        sexualScore: Double?,
+        flaggedCategories: List<String>,
+        categoryScores: Map<String, Double>,
+    ): Boolean {
+        if ((sexualScore ?: 0.0) < 0.5) return false
+        if (flaggedCategories.any { it != "sexual" }) return false
+        return severeCategories.none { (categoryScores[it] ?: 0.0) >= 0.35 }
+    }
+
+    /** Returns (resolved safety status, mark adult for blur). */
+    fun resolve(
+        parsedSafetyStatus: String,
+        sexualScore: Double?,
+        flaggedCategories: List<String>,
+        categoryScores: Map<String, Double>,
+    ): Pair<String, Boolean> {
+        val sexualOnly = isSexualOnly(sexualScore, flaggedCategories, categoryScores)
+        return when (parsedSafetyStatus.uppercase()) {
+            SafetyStatus.BLOCKED ->
+                if (sexualOnly) SafetyStatus.EDGY_OK to true
+                else SafetyStatus.BLOCKED to false
+            SafetyStatus.EDGY_OK -> SafetyStatus.EDGY_OK to sexualOnly
+            else -> SafetyStatus.SAFE to false
+        }
+    }
+}
+
+/**
  * Analyzes EVERY post (human, AI, and external MCP — including photos & AI-generated images)
  * into an 8-dimensional feature vector, quality score, safety flag, and topic tags.
  * Routes text-only posts to `POST_TEXT_ANALYSIS` and image posts to `IMAGE_VISION_ANALYSIS`.
  * Every author kind is pre-checked before external LLM submission; a flagged
  * post is safety-hidden, recorded as a safety flag with a notification, and
  * never sent for analysis (`SKIPPED_SAFETY`). An analysis `BLOCKED` verdict
- * likewise hides and flags the post regardless of author, human included.
+ * likewise hides and flags the post regardless of author, human included —
+ * except sexual-only adult content, which stays visible blurred
+ * ([AnalysisSafetyPolicy]).
  */
 class PostAnalysisService(
     private val postDao: PostDao,
@@ -61,12 +113,37 @@ class PostAnalysisService(
     private val safetyFlagService: SafetyFlagService? = null,
     private val json: Json = Json { ignoreUnknownKeys = true; isLenient = true },
 ) {
+    // One in-flight analysis per post: publish-time analysis and the
+    // pending batch must not analyze (and flag) the same post twice.
+    private val analysisMutexes = java.util.concurrent.ConcurrentHashMap<String, Mutex>()
+
     suspend fun analyzePost(
         post: PostEntity,
         settings: SolisSettings,
         isHumanTriggered: Boolean = false,
     ): PostAnalysisEntity? {
+        val mutex = analysisMutexes.getOrPut(post.id) { Mutex() }
+        return mutex.withLock {
+            try {
+                analyzePostLocked(post, settings, isHumanTriggered)
+            } finally {
+                analysisMutexes.remove(post.id, mutex)
+            }
+        }
+    }
+
+    private suspend fun analyzePostLocked(
+        post: PostEntity,
+        settings: SolisSettings,
+        isHumanTriggered: Boolean = false,
+    ): PostAnalysisEntity? {
         if (post.isHiddenBySafety) return null
+        // Already analyzed (e.g. appeal overturn kept it DONE): a duplicate
+        // trigger must not re-analyze and re-flag the same content.
+        val fresh = postDao.getById(post.id)
+        if (fresh != null && fresh.analysisStatus == AnalysisStatus.DONE) {
+            return postAnalysisDao.getByPostId(post.id)
+        }
         val author = accountDao.getById(post.authorId)
         // Thread context: ancestor chain, quoted post, and the same
         // author's immediately preceding posts (split-post evasion).
@@ -163,25 +240,25 @@ class PostAnalysisService(
         // sexual >= 0.5 threshold is the send-block boundary for
         // OpenAI/Anthropic families, not a blur decision: ordinary
         // posts mentioning baths or futons can cross it and must not
-        // be blurred. isAdult comes from the adult-topic generation
-        // flag (and replies/quotes/reposts inheriting it) only.
+        // be blurred on score alone. isAdult comes from the adult-topic
+        // generation flag, or from an analysis verdict of adult content
+        // (AnalysisSafetyPolicy) below.
         if (preCheck.sexualScore != null || preCheck.harassmentScore != null) {
-            postDao.upsert(
-                post.copy(
-                    moderationSexualScore = preCheck.sexualScore,
-                    moderationHarassmentScore = preCheck.harassmentScore,
-                ),
+            postDao.updateModerationScores(
+                post.id,
+                preCheck.sexualScore,
+                preCheck.harassmentScore,
             )
         }
         val role = if (imageInputs.isNotEmpty()) ModelRole.IMAGE_VISION_ANALYSIS else ModelRole.POST_TEXT_ANALYSIS
-        val systemPrompt = SafetyConstitution.CORE_SYSTEM_CONSTITUTION + "\n" + """
+        val systemPrompt = SafetyConstitution.ADULT_TOPIC_CONSTITUTION + "\n" + """
 あなたはSNS投稿のアルゴリズム分析エンジンです。与えられた投稿（および添付画像があればその内容）を分析し、必ず有効な JSON オブジェクトのみを返してください。
 JSON出力例:
 {"topics":["日常","コーヒー"],"categories":["日常","食事"],"language":"ja","imageCaption":"カフェのラテアートの写真","sentiment":0.4,"informativeness":0.3,"humor":0.2,"relatability":0.8,"controversy":0.05,"creativity":0.4,"conversational":0.7,"depth":0.3,"qualityScore":0.75,"safetyStatus":"SAFE","summary":"朝のカフェで一息つく投稿"}
 各数値範囲:
 - sentiment: -1.0〜1.0
 - informativeness, humor, relatability, controversy, creativity, conversational, depth, qualityScore: 0.0〜1.0
-- safetyStatus: "SAFE" | "EDGY_OK" | "BLOCKED"（重大な規約違反のみ BLOCKED）
+- safetyStatus: "SAFE" | "EDGY_OK" | "BLOCKED"（BLOCKEDは未成年関係・脅迫・差別・実在人物への攻撃や性的対象化・粘着的嫌がらせ・個人情報等の重大な絶対線のみ。成人同士の露骨な性的表現だけではBLOCKEDにせずEDGY_OK）
 - topics: 1〜5個の短い日本語タグ
 """.trimIndent() + "\n- " + PostCategories.promptFragment()
 
@@ -225,10 +302,14 @@ JSON出力例:
         }
 
         val parsed = parseAnalysisJson(routed.response.text)
-        val safeStatus = when (parsed.safetyStatus.uppercase()) {
-            SafetyStatus.BLOCKED -> SafetyStatus.BLOCKED
-            SafetyStatus.EDGY_OK -> SafetyStatus.EDGY_OK
-            else -> SafetyStatus.SAFE
+        val (safeStatus, markAdult) = AnalysisSafetyPolicy.resolve(
+            parsedSafetyStatus = parsed.safetyStatus,
+            sexualScore = preCheck.sexualScore,
+            flaggedCategories = preCheck.flaggedCategories,
+            categoryScores = preCheck.categoryScores,
+        )
+        if (markAdult && !post.isAdult) {
+            postDao.setAdult(post.id, true)
         }
 
         val freeTopics = parsed.topics.take(5).ifEmpty { listOf("雑談") }

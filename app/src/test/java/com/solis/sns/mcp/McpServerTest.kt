@@ -508,6 +508,17 @@ class McpServerTest {
         override suspend fun setHiddenBySafety(postId: String, hidden: Boolean) {
             items.value = items.value.map { if (it.id == postId) it.copy(isHiddenBySafety = hidden) else it }
         }
+        override suspend fun setAdult(postId: String, adult: Boolean) {
+            items.value = items.value.map { if (it.id == postId) it.copy(isAdult = adult) else it }
+        }
+        override suspend fun updateModerationScores(postId: String, sexualScore: Double?, harassmentScore: Double?) {
+            items.value = items.value.map {
+                if (it.id == postId) it.copy(
+                    moderationSexualScore = sexualScore,
+                    moderationHarassmentScore = harassmentScore,
+                ) else it
+            }
+        }
         override suspend fun incrementLikeCount(postId: String, delta: Int) {
             items.value = items.value.map { if (it.id == postId) it.copy(likeCount = (it.likeCount + delta).coerceAtLeast(0)) else it }
         }
@@ -673,6 +684,11 @@ class McpServerTest {
         override suspend fun getActiveForPost(postId: String) =
             items.value.filter { it.postId == postId && it.status != "OVERTURNED" }
                 .maxByOrNull { it.createdAt }
+        override suspend fun getOverturnedForPost(postId: String, category: String, source: String) =
+            items.value.filter {
+                it.postId == postId && it.category == category &&
+                    it.source == source && it.status == "OVERTURNED"
+            }.maxByOrNull { it.createdAt }
         override suspend fun getAllUnprocessedReactions() =
             items.value.filter { !it.isReactionProcessed && it.reactionEligible }
                 .sortedBy { it.createdAt }

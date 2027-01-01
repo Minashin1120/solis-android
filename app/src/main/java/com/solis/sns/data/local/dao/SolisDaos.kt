@@ -155,6 +155,15 @@ interface PostDao {
     @Query("UPDATE posts SET isHiddenBySafety = :hidden WHERE id = :postId")
     suspend fun setHiddenBySafety(postId: String, hidden: Boolean)
 
+    @Query("UPDATE posts SET isAdult = :adult WHERE id = :postId")
+    suspend fun setAdult(postId: String, adult: Boolean)
+
+    @Query(
+        "UPDATE posts SET moderationSexualScore = :sexualScore, " +
+            "moderationHarassmentScore = :harassmentScore WHERE id = :postId",
+    )
+    suspend fun updateModerationScores(postId: String, sexualScore: Double?, harassmentScore: Double?)
+
     @Query("UPDATE posts SET likeCount = likeCount + :delta WHERE id = :postId")
     suspend fun incrementLikeCount(postId: String, delta: Int)
 
@@ -829,6 +838,14 @@ interface SafetyFlagDao {
             "ORDER BY createdAt DESC LIMIT 1",
     )
     suspend fun getActiveForPost(postId: String): SafetyFlagEntity?
+
+    /** Overturned flag for the same post/category/source, if any. */
+    @Query(
+        "SELECT * FROM safety_flags WHERE postId = :postId AND category = :category " +
+            "AND source = :source AND status = 'OVERTURNED' " +
+            "ORDER BY createdAt DESC LIMIT 1",
+    )
+    suspend fun getOverturnedForPost(postId: String, category: String, source: String): SafetyFlagEntity?
 
     @Query(
         "SELECT * FROM safety_flags WHERE isReactionProcessed = 0 AND reactionEligible = 1 " +
