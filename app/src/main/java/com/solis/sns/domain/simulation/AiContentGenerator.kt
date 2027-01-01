@@ -20,6 +20,7 @@ import com.solis.sns.data.local.entity.PostEntity
 import com.solis.sns.data.local.entity.SafetyStatus
 import com.solis.sns.data.local.entity.SafetyFlagEntity
 import com.solis.sns.data.local.prefs.SolisSettings
+import com.solis.sns.domain.algorithm.FeedPromptTuning
 import com.solis.sns.domain.algorithm.PostAnalysisService
 import com.solis.sns.domain.mention.MentionService
 import com.solis.sns.domain.safety.OutputSafetyFilter
@@ -230,6 +231,13 @@ class AiContentGenerator(
             if (!topicHint.isNullOrBlank()) {
                 appendLine("\n今回は「$topicHint」に関する投稿にしてください。あなたの言葉で自然に。")
             }
+            // Active owner prompt tuning also steers future generation,
+            // not only ranking of existing posts.
+            FeedPromptTuning.generationGuidance(
+                FeedPromptTuning.decode(settings.feedTuningJson),
+                clock.nowMs(),
+                random.nextDouble(),
+            )?.let { appendLine("\n$it") }
             appendLine("\n上記は雰囲気の参考です。直近投稿の言い回しや定型句を繰り返さず、話題を無理に自分の趣味へ逸らさず、あなたらしい自然な日本語のSNS投稿を1件作成してください。")
         }
 

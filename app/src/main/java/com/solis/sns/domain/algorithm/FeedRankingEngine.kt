@@ -262,8 +262,12 @@ class FeedRankingEngine(
         limit: Int = 20,
         /** Owner's not-interested marks (postId -> marked-at ms); lowers diffusion. */
         notInterestedPosts: Map<String, Long> = emptyMap(),
+        /** Active owner prompt tuning; bends resident browsing interests. */
+        tuningState: FeedTuningState? = null,
     ): List<ScoredPost> {
-        val aiInterests = parseTopics(viewerAi.interestTopicsJson).map { it.lowercase() }.toSet()
+        val aiInterests = FeedPromptTuning.adjustedInterests(
+            parseTopics(viewerAi.interestTopicsJson), tuningState, nowMs,
+        ).map { it.lowercase() }.toSet()
         val postsById = posts.associateBy { it.id }
 
         // Replies are first-class browse candidates: a resident can see

@@ -20,6 +20,7 @@ import com.solis.sns.data.local.prefs.AppPreferences
 import com.solis.sns.data.local.prefs.SearchTopicStrength
 import com.solis.sns.data.local.prefs.SolisSettings
 import com.solis.sns.domain.algorithm.AlgorithmSelfImprovementEngine
+import com.solis.sns.domain.algorithm.FeedPromptTuning
 import com.solis.sns.domain.algorithm.FeedRankingEngine
 import com.solis.sns.domain.algorithm.NotInterestedSuppression
 import com.solis.sns.domain.algorithm.PostAnalysisService
@@ -200,6 +201,7 @@ class SimulationEngine(
                 nowMs = now,
                 limit = GenerationContext.budgetFor(settings.dailyApiCallLimit).surroundingPosts,
                 notInterestedPosts = notInterestedPosts,
+                tuningState = FeedPromptTuning.decode(settings.feedTuningJson),
             )
 
             // Action A: Original post (always if timeline empty, otherwise pace probability)

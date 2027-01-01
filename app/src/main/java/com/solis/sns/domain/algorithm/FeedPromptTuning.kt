@@ -385,6 +385,62 @@ object FeedPromptTuning {
         }
     }
 
+    /**
+     * Guidance for future post generation while tuning is active: BOOST /
+     * ONLY topics are woven in probabilistically (share-aware), SUPPRESS /
+     * EXCLUDE topics are avoided. Returns null when nothing applies.
+     * The resident never sees that this comes from owner tuning.
+     */
+    fun generationGuidance(state: FeedTuningState?, nowMs: Long, roll: Double): String? {
+        if (state == null || !state.isActive(nowMs)) return null
+        val wanted = state.rules.filter {
+            it.mode == FeedTuningMode.BOOST || it.mode == FeedTuningMode.ONLY
+        }
+        val avoided = state.rules.filter {
+            it.mode == FeedTuningMode.SUPPRESS || it.mode == FeedTuningMode.EXCLUDE
+        }
+        val lines = mutableListOf<String>()
+        for (rule in wanted) {
+            val topics = (rule.keywords + rule.categories).distinct()
+            if (topics.isEmpty()) continue
+            val share = rule.effectiveSharePercent
+            val probability = when {
+                rule.mode == FeedTuningMode.ONLY -> 0.8
+                share != null -> (share / 100.0).coerceIn(0.05, 0.8)
+                else -> 0.15 + 0.45 * rule.strength
+            }
+            if (roll < probability) {
+                lines += "今回は「${topics.joinToString("・")}」に自然に触れる投稿にしてください。無理に宣伝せず、あなたの日常や考えとして。"
+            }
+        }
+        val avoidTopics = avoided.flatMap { it.keywords + it.categories }.distinct()
+        if (avoidTopics.isNotEmpty()) {
+            lines += "次の話題は避けてください: ${avoidTopics.joinToString("・")}"
+        }
+        return lines.takeIf { it.isNotEmpty() }?.joinToString("\n")
+    }
+
+    /**
+     * Resident interest topics adjusted by active tuning: BOOST / ONLY
+     * topics join the resident's browsing interests, SUPPRESS / EXCLUDE
+     * topics drop out. Persona itself is not rewritten.
+     */
+    fun adjustedInterests(
+        interests: List<String>,
+        state: FeedTuningState?,
+        nowMs: Long,
+    ): List<String> {
+        if (state == null || !state.isActive(nowMs)) return interests
+        val avoided = state.rules
+            .filter { it.mode == FeedTuningMode.SUPPRESS || it.mode == FeedTuningMode.EXCLUDE }
+            .flatMap { it.keywords + it.categories }
+            .map { it.lowercase() }.toSet()
+        val wanted = state.rules
+            .filter { it.mode == FeedTuningMode.BOOST || it.mode == FeedTuningMode.ONLY }
+            .flatMap { it.keywords + it.categories }
+        return (interests.filter { it.lowercase() !in avoided } + wanted).distinct()
+    }
+
     /** Topic hint handed to backfill generation for one rule. */
     fun backfillTopicHint(rule: FeedTuningRule): String = buildList {
         addAll(rule.keywords)
