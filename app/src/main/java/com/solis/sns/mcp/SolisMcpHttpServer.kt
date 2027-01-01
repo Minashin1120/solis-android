@@ -210,6 +210,7 @@ class SolisMcpHttpServer(
                         output,
                         authResult.httpStatus,
                         """{"error":"${authResult.reason.replace("\"", "'")}"}""",
+                        retryAfterSec = authResult.retryAfterSec,
                     )
                     return
                 }
@@ -247,7 +248,12 @@ class SolisMcpHttpServer(
         return baos.toString(Charsets.UTF_8.name())
     }
 
-    private fun writeHttpResponse(output: OutputStream, status: Int, bodyJson: String) {
+    private fun writeHttpResponse(
+        output: OutputStream,
+        status: Int,
+        bodyJson: String,
+        retryAfterSec: Long? = null,
+    ) {
         val reason = when (status) {
             200 -> "OK"
             400 -> "Bad Request"
@@ -265,6 +271,9 @@ class SolisMcpHttpServer(
             append("Content-Type: application/json; charset=utf-8\r\n")
             append("Content-Length: ${bodyBytes.size}\r\n")
             append("MCP-Protocol-Version: ${McpJsonRpcHandler.MCP_PROTOCOL_VERSION}\r\n")
+            if (status == 429 && retryAfterSec != null && retryAfterSec > 0L) {
+                append("Retry-After: $retryAfterSec\r\n")
+            }
             append("Connection: close\r\n")
             append("\r\n")
         }

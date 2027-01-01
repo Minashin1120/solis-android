@@ -216,6 +216,31 @@ test('forwards whitelisted headers and byte-exact body then returns response', a
   }
 });
 
+test('forwards phone 429 retryAfterSec as Retry-After header', async () => {
+  const { relay, port } = await startRelay();
+  const phone = await connectPhone(port);
+  try {
+    phone.on('message', (data) => {
+      const msg = JSON.parse(data.toString());
+      if (msg.type === 'request') {
+        phone.send(JSON.stringify({
+          type: 'response',
+          id: msg.id,
+          status: 429,
+          bodyBase64: Buffer.from('{"error":"locked out"}').toString('base64'),
+          retryAfterSec: 600,
+        }));
+      }
+    });
+    const res = await postMcp(port, '{}');
+    assert.equal(res.status, 429);
+    assert.equal(res.headers.get('retry-after'), '600');
+  } finally {
+    phone.terminate();
+    await relay.close();
+  }
+});
+
 test('rejects agent requests carrying Origin with 403', async () => {
   const { relay, port, logs } = await startRelay();
   const phone = await connectPhone(port);

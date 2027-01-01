@@ -75,7 +75,13 @@ function readBody(req, maxBytes) {
   });
 }
 
-function respondRaw(res, status, bodyBuffer, { includeMcpHeaders = true } = {}) {
+function normalizeRetryAfterSec(value, status) {
+  return status === 429 && Number.isInteger(value) && value >= 1 && value <= 3600
+    ? value
+    : null;
+}
+
+function respondRaw(res, status, bodyBuffer, { includeMcpHeaders = true, retryAfterSec = null } = {}) {
   if (res.writableEnded) return;
   const headers = {
     'Content-Type': 'application/json; charset=utf-8',
@@ -83,6 +89,8 @@ function respondRaw(res, status, bodyBuffer, { includeMcpHeaders = true } = {}) 
     'Connection': 'close',
   };
   if (includeMcpHeaders) headers['MCP-Protocol-Version'] = MCP_PROTOCOL_VERSION;
+  const retryAfter = normalizeRetryAfterSec(retryAfterSec, status);
+  if (retryAfter !== null) headers['Retry-After'] = String(retryAfter);
   try {
     res.writeHead(status, headers);
     res.end(bodyBuffer);
@@ -377,11 +385,11 @@ export function createRelayServer(config = {}) {
       id,
       ws,
       instanceId,
-      complete(status, bodyBuffer) {
+      complete(status, bodyBuffer, retryAfterSec = null) {
         if (settled) return;
         settled = true;
         clearPending();
-        respondRaw(res, status, bodyBuffer);
+        respondRaw(res, status, bodyBuffer, { retryAfterSec });
         log('mcp_response', status, bodyBuffer.length);
       },
       fail(status, message) {
@@ -639,7 +647,7 @@ export function createRelayServer(config = {}) {
           pending.fail(502, 'Invalid response body');
           return;
         }
-        pending.complete(status, bodyBuffer);
+        pending.complete(status, bodyBuffer, normalizeRetryAfterSec(msg.retryAfterSec, status));
         return;
       }
       if (msg.type === 'event') {

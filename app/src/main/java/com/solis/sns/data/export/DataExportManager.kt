@@ -452,14 +452,19 @@ class DataExportManager(
                         db.llmConfigDao().clearAllBudgetPauses()
                     }
                     if (has(DataCategory.RESIDENT_ACCOUNTS)) {
-                        // Residents are replaced wholesale; their MCP
-                        // credentials go with them (restored below when the
-                        // secrets category is also included).
-                        db.accountDao().getAll().filter { !it.isHumanOwner }.forEach { resident ->
-                            db.mcpDao().deleteTokensForAccount(resident.id)
-                            db.mcpDao().deleteAgentKeysForAccount(resident.id)
-                            db.accountDao().deleteNonHumanAccount(resident.id)
-                        }
+                        // Residents are replaced wholesale. External-agent
+                        // accounts and their MCP credentials belong to the
+                        // secrets category: without it they are kept (a
+                        // payload copy of the account still upserts below),
+                        // with it they are replaced/restored below.
+                        val keepExternalAgents = !has(DataCategory.SECRETS)
+                        db.accountDao().getAll()
+                            .filter { !it.isHumanOwner && !(keepExternalAgents && it.isExternalAgent) }
+                            .forEach { resident ->
+                                db.mcpDao().deleteTokensForAccount(resident.id)
+                                db.mcpDao().deleteAgentKeysForAccount(resident.id)
+                                db.accountDao().deleteNonHumanAccount(resident.id)
+                            }
                         if (payload.accounts.any { it.isHumanOwner }) {
                             db.accountDao().deleteHumanOwner()
                         }

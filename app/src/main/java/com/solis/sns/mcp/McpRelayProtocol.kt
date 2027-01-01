@@ -114,12 +114,22 @@ object McpRelayProtocol {
             put("secret", secret)
         }.toString()
 
-    fun encodeResponseFrame(id: String, status: Int, bodyBytes: ByteArray): String =
+    fun encodeResponseFrame(
+        id: String,
+        status: Int,
+        bodyBytes: ByteArray,
+        retryAfterSec: Long? = null,
+    ): String =
         buildJsonObject {
             put("type", "response")
             put("id", id)
             put("status", status)
             put("bodyBase64", Base64.getEncoder().encodeToString(bodyBytes))
+            // Only a phone-side 429 lockout carries this; relays validate the
+            // range again before emitting it as the Retry-After header.
+            if (status == 429 && retryAfterSec != null && retryAfterSec in 1..3600L) {
+                put("retryAfterSec", retryAfterSec)
+            }
         }.toString()
 
     /** Metadata-only notification event; never carries post/notification bodies. */

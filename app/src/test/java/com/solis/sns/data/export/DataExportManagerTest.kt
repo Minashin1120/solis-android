@@ -14,6 +14,7 @@ import com.solis.sns.data.local.entity.LlmProviderEntity
 import com.solis.sns.data.local.entity.ModelRoleAssignmentEntity
 import com.solis.sns.data.local.prefs.ActivityPace
 import com.solis.sns.data.local.prefs.AppPreferences
+import com.solis.sns.data.local.entity.McpAgentKeyEntity
 import com.solis.sns.data.local.entity.McpAgentTokenEntity
 import com.solis.sns.data.local.entity.MentionEntity
 import com.solis.sns.data.local.entity.NotificationEntity
@@ -817,5 +818,69 @@ class DataExportManagerTest {
         assertNull(db.accountDao().getById("ai_reset"))
         assertNotNull(db.accountDao().getHumanOwner())
         assertEquals(1, db.searchHistoryDao().getAll().size)
+    }
+
+    @Test
+    fun snsResetKeepsExternalAgentAndMcpKeys() = runTest {
+        db.accountDao().insert(
+            AccountEntity(
+                id = "human_keep",
+                handle = "owner_keep",
+                displayName = "Owner Keep",
+                isHumanOwner = true,
+                createdAt = clock.nowMs(),
+            ),
+        )
+        db.accountDao().insert(
+            AccountEntity(
+                id = "ai_keep",
+                handle = "ai_keep",
+                displayName = "AI Keep",
+                createdAt = clock.nowMs(),
+            ),
+        )
+        db.accountDao().insert(
+            AccountEntity(
+                id = "ext_keep",
+                handle = "ext_keep",
+                displayName = "External Keep",
+                isExternalAgent = true,
+                createdAt = clock.nowMs(),
+            ),
+        )
+        db.mcpDao().upsertAgentKey(
+            McpAgentKeyEntity(
+                id = "key_keep",
+                agentName = "External Keep",
+                boundAccountId = "ext_keep",
+                publicKeyEd25519 = "test-public-key",
+                fingerprintSha256 = "test-fingerprint",
+                createdAt = clock.nowMs(),
+            ),
+        )
+        db.mcpDao().upsertToken(
+            McpAgentTokenEntity(
+                id = "tok_keep",
+                agentName = "External Keep",
+                boundAccountId = "ext_keep",
+                tokenHashSha256 = "hash-keep",
+                tokenPrefix = "solis_mcp_keep",
+                createdAt = clock.nowMs(),
+            ),
+        )
+
+        // SNS reset (no secrets): AI resident goes, external agent and its
+        // MCP public key / token stay registered.
+        db.resetCategories(DataCategory.SNS_RESET)
+        assertNull(db.accountDao().getById("ai_keep"))
+        assertNotNull(db.accountDao().getById("ext_keep"))
+        assertEquals(1, db.mcpDao().getAllAgentKeys().size)
+        assertEquals(1, db.mcpDao().getAllTokens().size)
+
+        // Factory reset (all categories incl. secrets): everything goes.
+        db.resetCategories(DataCategory.ALL, deleteOwner = true)
+        assertNull(db.accountDao().getById("ext_keep"))
+        assertEquals(0, db.mcpDao().getAllAgentKeys().size)
+        assertEquals(0, db.mcpDao().getAllTokens().size)
     }
 }

@@ -12,6 +12,7 @@ import {
   isValidInstanceId,
   matchesSecretHash,
   normalizeResponseStatus,
+  normalizeRetryAfterSec,
   parseRelayConfig,
   recordAuthFailureWindow,
   utf8ByteLength,
@@ -39,13 +40,15 @@ function jsonResponse(status, body, { includeMcpHeaders = true } = {}) {
   return new Response(bytes, { status, headers });
 }
 
-function rawMcpResponse(status, bodyBytes) {
+function rawMcpResponse(status, bodyBytes, retryAfterSec = null) {
   let finalStatus = Number.isInteger(status) ? status : 502;
   if (finalStatus < 200 || finalStatus > 599) finalStatus = 502;
   const headers = {
     'Content-Type': 'application/json; charset=utf-8',
     'MCP-Protocol-Version': MCP_PROTOCOL_VERSION,
   };
+  const retryAfter = normalizeRetryAfterSec(retryAfterSec, finalStatus);
+  if (retryAfter !== null) headers['Retry-After'] = String(retryAfter);
   const nullBody = finalStatus === 204 || finalStatus === 205 || finalStatus === 304;
   return new Response(nullBody ? null : bodyBytes, { status: finalStatus, headers });
 }
@@ -461,12 +464,12 @@ export class SolisRelayDO extends DurableObject {
         id,
         ws,
         instanceId,
-        complete(status, bodyBytes) {
+        complete(status, bodyBytes, retryAfterSec = null) {
           if (settled) return;
           settled = true;
           cleanup();
           logEvent('mcp_response', status, bodyBytes.byteLength);
-          resolve({ status, bodyBytes });
+          resolve({ status, bodyBytes, retryAfterSec });
         },
         fail(status, message) {
           if (settled) return;
@@ -494,7 +497,7 @@ export class SolisRelayDO extends DurableObject {
     if (result.error) {
       return jsonResponse(result.status, { error: result.error });
     }
-    return rawMcpResponse(result.status, result.bodyBytes);
+    return rawMcpResponse(result.status, result.bodyBytes, result.retryAfterSec);
   }
 
   // ---- Hibernation WebSocket API handlers ----
@@ -613,7 +616,7 @@ export class SolisRelayDO extends DurableObject {
         pending.fail(502, 'Invalid response body');
         return;
       }
-      pending.complete(status, bodyBytes);
+      pending.complete(status, bodyBytes, normalizeRetryAfterSec(msg.retryAfterSec, status));
       return;
     }
     if (msg.type === 'event') {

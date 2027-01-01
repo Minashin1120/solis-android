@@ -87,6 +87,8 @@ sealed class McpAuthResult {
     data class Denied(
         val httpStatus: Int,
         val reason: String,
+        /** Seconds until a 429 lockout lifts; null for other denials. */
+        val retryAfterSec: Long? = null,
     ) : McpAuthResult()
 }
 
@@ -267,7 +269,11 @@ class McpAuthManager(
         }
 
         val entity = McpAgentKeyEntity(
-            id = "mcp_key_${UUID.randomUUID()}",
+            // Deterministic from the public-key fingerprint (domain-separated
+            // hash, so the ID does not reveal the fingerprint itself):
+            // re-registering the same key after a reset/revocation restores
+            // the same Agent ID the client already sends.
+            id = deterministicAgentKeyId(fingerprint),
             agentName = cleanName,
             boundAccountId = account.id,
             publicKeyEd25519 = Ed25519.encodeBase64Url(publicKey),
@@ -281,6 +287,12 @@ class McpAuthManager(
             createdAt = now,
         )
         mcpDao.upsertAgentKey(entity)
+        // Owner-initiated (re)registration clears lockouts accumulated while
+        // the key was missing: unknown-agent failures on relay share one
+        // bucket, and failures recorded against this Agent ID must not block
+        // the freshly registered key either.
+        failuresByKey.remove(UNKNOWN_RELAY_FAILURE_KEY)
+        failuresByKey.remove("agent:${entity.id}")
         return RegisteredMcpAgentKey(entity, account, getOrCreateInstanceId())
     }
 
@@ -305,7 +317,7 @@ class McpAuthManager(
         // 1) Check temporary brute-force lockout
         val existingFail = failuresByKey[clientIp]
         if (existingFail != null && now < existingFail.lockedUntilMs) {
-            return McpAuthResult.Denied(429, "Too many failed authentication attempts; temporarily locked out")
+            return lockedOut(existingFail, now)
         }
 
         // 2) Block unexpected browser Origin headers (prevents CSRF / DNS rebinding from web tabs)
@@ -410,7 +422,7 @@ class McpAuthManager(
         val failureKey = signedFailureKey(transport, clientIp, agentKeyEntity?.id)
         val existingFail = failuresByKey[failureKey]
         if (existingFail != null && now < existingFail.lockedUntilMs) {
-            return McpAuthResult.Denied(429, "Too many failed authentication attempts; temporarily locked out")
+            return lockedOut(existingFail, now)
         }
 
         // Browser-originated requests are never legitimate signed MCP clients.
@@ -529,9 +541,16 @@ class McpAuthManager(
         agentKeyId: String?,
     ): String = when {
         !agentKeyId.isNullOrBlank() -> "agent:$agentKeyId"
-        transport == McpTransport.RELAY -> "relay-agent:unknown"
+        transport == McpTransport.RELAY -> UNKNOWN_RELAY_FAILURE_KEY
         else -> "ip:$clientIp"
     }
+
+    private fun lockedOut(record: FailureRecord, nowMs: Long): McpAuthResult.Denied =
+        McpAuthResult.Denied(
+            httpStatus = 429,
+            reason = "Too many failed authentication attempts; temporarily locked out",
+            retryAfterSec = ((record.lockedUntilMs - nowMs + 999L) / 1000L).coerceAtLeast(1L),
+        )
 
     private fun recordFailure(key: String, nowMs: Long) {
         val prev = failuresByKey[key]
@@ -579,6 +598,21 @@ class McpAuthManager(
 
     companion object {
         const val MAX_AUTH_FAILURES = 5
+        const val UNKNOWN_RELAY_FAILURE_KEY = "relay-agent:unknown"
+
+        /**
+         * Stable Agent ID for a registered public key: `mcp_key_` plus the
+         * SHA-256 hex of a domain-separated fingerprint string. The same
+         * public key always yields the same ID, so clients keep working
+         * after the key is re-registered (reset, revocation, restore).
+         */
+        fun deterministicAgentKeyId(fingerprintSha256: String): String {
+            val normalized = fingerprintSha256.replace(":", "").lowercase()
+            val digest = MessageDigest.getInstance("SHA-256")
+                .digest("solis-mcp-agent-key-id-v1\n$normalized".toByteArray(Charsets.UTF_8))
+            return "mcp_key_" + digest.joinToString("") { "%02x".format(it) }
+        }
+
         const val LOCKOUT_DURATION_MS = 10 * 60 * 1000L // 10 minutes
         const val MAX_CLOCK_SKEW_SEC = 60L
         const val NONCE_RETENTION_MS = 10 * 60 * 1000L

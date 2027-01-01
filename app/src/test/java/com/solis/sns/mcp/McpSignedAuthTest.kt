@@ -337,11 +337,103 @@ class McpSignedAuthTest {
                 signedHeaders(keyA.entity.id, keyPairA, "valid-a-1234"),
             )
             assertTrue(lockedA is McpAuthResult.Denied && lockedA.httpStatus == 429)
+            assertEquals(600L, (lockedA as McpAuthResult.Denied).retryAfterSec)
             val allowedB = attempt(
                 keyB.entity.id,
                 signedHeaders(keyB.entity.id, keyPairB, "valid-b-1234"),
             )
             assertTrue(allowedB is McpAuthResult.Authorized)
+        } finally {
+            scope.cancel()
+        }
+    }
+
+    @Test
+    fun `re-registering same key restores deterministic agent id and clears unknown lockout`() = runBlocking {
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+        try {
+            val clock = FakeClock(1_700_000_000_000L)
+            val prefs = makePrefs(scope)
+            val accountDao = McpServerTest.FakeAccountDao()
+            val mcpDao = McpServerTest.FakeMcpDao()
+            val auth = McpAuthManager(mcpDao, accountDao, prefs, clock)
+            val keyPair = generateKeyPair()
+            val raw = rawPublicKey(keyPair)
+            val fingerprint = Ed25519.fingerprintSha256(raw)
+            val agentId = McpAuthManager.deterministicAgentKeyId(fingerprint)
+            assertEquals(agentId, McpAuthManager.deterministicAgentKeyId(fingerprint.uppercase()))
+            val instanceId = auth.getOrCreateInstanceId()
+            val body = """{"jsonrpc":"2.0","id":1,"method":"tools/list"}""".toByteArray(Charsets.UTF_8)
+            val nowSec = clock.nowMs() / 1000
+
+            fun signature(nonce: String): String {
+                val canonical = McpAuthManager.canonicalSignedString(
+                    method = "POST",
+                    path = "/mcp",
+                    instanceId = instanceId,
+                    agentId = agentId,
+                    timestampSec = nowSec,
+                    nonce = nonce,
+                    bodyBytes = body,
+                )
+                val signer = Signature.getInstance("Ed25519")
+                signer.initSign(keyPair.private)
+                signer.update(canonical.toByteArray(Charsets.UTF_8))
+                return Ed25519.encodeBase64Url(signer.sign())
+            }
+
+            suspend fun attempt(nonce: String): McpAuthResult = auth.authenticateSigned(
+                clientIp = McpRelayClient.RELAY_CLIENT_IP,
+                localAddress = null,
+                method = "POST",
+                path = "/mcp",
+                hostHeader = null,
+                originHeader = null,
+                instanceIdHeader = instanceId,
+                agentIdHeader = agentId,
+                timestampHeader = nowSec.toString(),
+                nonceHeader = nonce,
+                signatureHeader = signature(nonce),
+                bodyBytes = body,
+                expectedBoundHosts = emptySet(),
+                transport = McpTransport.RELAY,
+            )
+
+            // Key missing (e.g. after a reset): unknown-agent failures lock
+            // the shared relay bucket and 429 carries Retry-After seconds.
+            repeat(McpAuthManager.MAX_AUTH_FAILURES) { index ->
+                val denied = attempt("unknown-$index-1234")
+                assertTrue(denied is McpAuthResult.Denied && denied.httpStatus == 401)
+            }
+            val locked = attempt("unknown-locked-1234")
+            assertTrue(locked is McpAuthResult.Denied && locked.httpStatus == 429)
+            assertEquals(600L, (locked as McpAuthResult.Denied).retryAfterSec)
+
+            // Owner re-registers the same public key: same deterministic
+            // Agent ID, and the unknown-agent lockout is cleared.
+            val registered = auth.registerAgentKey(
+                agentName = "Muse",
+                handleInput = "muse",
+                bio = "",
+                publicKeyInput = Ed25519.encodeBase64Url(raw),
+                scopes = setOf("read", "write"),
+            )
+            assertEquals(agentId, registered.entity.id)
+            assertTrue(attempt("after-register-1234") is McpAuthResult.Authorized)
+
+            // Revoke + re-register (bound to the same account) keeps the ID.
+            auth.revokeAgentKey(registered.entity.id)
+            val reRegistered = auth.registerAgentKey(
+                agentName = "Muse",
+                handleInput = "muse",
+                bio = "",
+                publicKeyInput = Ed25519.encodeBase64Url(raw),
+                scopes = setOf("read", "write"),
+                existingAccountId = registered.account.id,
+            )
+            assertEquals(agentId, reRegistered.entity.id)
+            assertEquals(registered.account.id, reRegistered.account.id)
+            assertTrue(attempt("after-reregister-1234") is McpAuthResult.Authorized)
         } finally {
             scope.cancel()
         }

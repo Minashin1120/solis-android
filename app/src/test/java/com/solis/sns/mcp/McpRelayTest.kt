@@ -71,6 +71,16 @@ class McpRelayTest {
             body,
             Base64.getDecoder().decode(response["bodyBase64"]!!.jsonPrimitive.content),
         )
+        assertFalse(response.containsKey("retryAfterSec"))
+
+        val locked = Json.parseToJsonElement(
+            McpRelayProtocol.encodeResponseFrame("req-2", 429, body, retryAfterSec = 600L),
+        ).jsonObject
+        assertEquals("600", locked["retryAfterSec"]!!.jsonPrimitive.content)
+        val notLocked = Json.parseToJsonElement(
+            McpRelayProtocol.encodeResponseFrame("req-3", 200, body, retryAfterSec = 600L),
+        ).jsonObject
+        assertFalse(notLocked.containsKey("retryAfterSec"))
 
         val event = Json.parseToJsonElement(
             McpRelayProtocol.encodeNotificationEventFrame(

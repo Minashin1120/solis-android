@@ -518,7 +518,8 @@ fun SettingsScreen(
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text(
                         "消去するデータを選択してください。オーナーアカウントは全選択" +
-                            "（完全初期化）のときだけ消えます。この操作は取り消せません。",
+                            "（完全初期化）のときだけ消えます。外部エージェントとMCP公開鍵・トークンは" +
+                            "「秘密情報」を選択したときだけ消えます。この操作は取り消せません。",
                         style = MaterialTheme.typography.bodySmall,
                     )
                     Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {

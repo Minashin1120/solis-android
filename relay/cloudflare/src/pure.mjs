@@ -282,6 +282,13 @@ export function normalizeResponseStatus(status) {
   return Number.isInteger(status) && status >= 100 && status <= 599 ? status : 502;
 }
 
+/** Phone-supplied 429 lockout hint; only a bounded integer is forwarded. */
+export function normalizeRetryAfterSec(value, status) {
+  return status === 429 && Number.isInteger(value) && value >= 1 && value <= 3600
+    ? value
+    : null;
+}
+
 export function bytesToBase64(bytes) {
   const chunkSize = 0x8000;
   let binary = '';

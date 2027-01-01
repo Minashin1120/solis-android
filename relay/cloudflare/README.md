@@ -181,6 +181,7 @@ Use `npx wrangler tail` to follow structured Worker logs (only `ts`, `event`, `s
 | `403 Instance not allowed` or close `4003` | `RELAY_INSTANCE_ID` does not match the phone/agent `X-Solis-Instance-Id` | Correct `[vars]` and redeploy, or use the matching device instance ID |
 | `429 Too many failed authentication attempts` or close `4029` | More than 10 authentication failures/min from the IP | Wait for the 60-second window; a correct secret still succeeds and clears the bucket |
 | `429 Rate limit exceeded` | More than 120 authenticated requests/min from the IP | Wait for the window to reset; check for a retry loop |
+| `429 Too many failed authentication attempts; temporarily locked out` with `Retry-After` | Phone-side signed-auth lockout (5 failures, 10 minutes), forwarded from the phone | Wait `Retry-After` seconds; re-registering the public key in the app clears the unknown-agent lockout, and the Agent ID is deterministic per public key |
 | `429 Too many concurrent requests for this instance` | More than 8 in-flight requests for the instance | Reduce agent concurrency; wait for responses/timeouts |
 | `503 Phone not connected` / close `4000` replacement | Phone MCP server not enabled/connected, wrong path `/relay`, or another connection with the same instance replaced it | Enable relay mode in Solis; verify URL ends in `/relay`; check only one phone uses the instance ID |
 | WebSocket close `4008 Hello timeout` | Hello frame not sent within 10 s or exceeds 16 KiB | Check network latency and client hello handling |

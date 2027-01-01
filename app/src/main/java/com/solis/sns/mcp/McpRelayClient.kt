@@ -369,9 +369,11 @@ class McpRelayClient(
 
         val status: Int
         val responseBytes: ByteArray
+        var retryAfterSec: Long? = null
         when (authResult) {
             is McpAuthResult.Denied -> {
                 status = authResult.httpStatus
+                retryAfterSec = authResult.retryAfterSec
                 responseBytes = """{"error":"${authResult.reason.replace("\"", "'")}"}"""
                     .toByteArray(Charsets.UTF_8)
             }
@@ -390,7 +392,7 @@ class McpRelayClient(
                 responseBytes = response.toByteArray(Charsets.UTF_8)
             }
         }
-        var encoded = McpRelayProtocol.encodeResponseFrame(frame.id, status, responseBytes)
+        var encoded = McpRelayProtocol.encodeResponseFrame(frame.id, status, responseBytes, retryAfterSec)
         if (encoded.toByteArray(Charsets.UTF_8).size > McpRelayProtocol.MAX_FRAME_BYTES) {
             encoded = McpRelayProtocol.encodeResponseFrame(
                 frame.id,

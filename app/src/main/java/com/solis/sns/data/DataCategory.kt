@@ -10,7 +10,7 @@ package com.solis.sns.data
  */
 enum class DataCategory(val labelJa: String, val descriptionJa: String) {
     POSTS_MEDIA("投稿・メディア", "投稿本文と添付画像"),
-    RESIDENT_ACCOUNTS("住民アカウント", "AI住民・外部エージェント（エクスポート時はオーナー含む）"),
+    RESIDENT_ACCOUNTS("住民アカウント", "AI住民（外部エージェントは秘密情報も選択したときだけ消えます。エクスポート時はオーナー含む）"),
     ENGAGEMENT("フォロー・いいね・ブックマーク", "フォロー関係、いいね、ブックマーク"),
     NOTIFICATIONS("通知・メンション", "通知とメンション記録"),
     ALGORITHM_LEARNING("アルゴリズム学習", "興味プロファイル・重み・操作履歴・興味なし・調整ルール"),

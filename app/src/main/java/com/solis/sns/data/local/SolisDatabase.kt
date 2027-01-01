@@ -124,8 +124,12 @@ abstract class SolisDatabase : RoomDatabase() {
      * and app preferences live outside the DB and are handled by the caller.
      *
      * The human owner account is kept unless [deleteOwner] is true (factory
-     * reset, i.e. every category selected). Deleting residents also deletes
-     * their MCP tokens/public keys. Deleting LLM config removes provider
+     * reset, i.e. every category selected). External-agent accounts and
+     * their MCP tokens/public keys belong to [DataCategory.SECRETS]: a
+     * resident reset that does not select secrets keeps them, so an SNS
+     * reset never silently unregisters an agent. They are removed only
+     * when secrets are selected too (which includes the factory reset).
+     * Deleting LLM config removes provider
      * rows and therefore their API keys; deleting only secrets blanks the
      * stored API keys and removes MCP credentials/audit/idempotency rows
      * while keeping provider/model registration.
@@ -164,11 +168,14 @@ abstract class SolisDatabase : RoomDatabase() {
                 llmConfigDao().clearAllBudgetPauses()
             }
             if (has(DataCategory.RESIDENT_ACCOUNTS)) {
-                accountDao().getAll().filter { !it.isHumanOwner }.forEach { resident ->
-                    mcpDao().deleteTokensForAccount(resident.id)
-                    mcpDao().deleteAgentKeysForAccount(resident.id)
-                    accountDao().deleteNonHumanAccount(resident.id)
-                }
+                val keepExternalAgents = !has(DataCategory.SECRETS)
+                accountDao().getAll()
+                    .filter { !it.isHumanOwner && !(keepExternalAgents && it.isExternalAgent) }
+                    .forEach { resident ->
+                        mcpDao().deleteTokensForAccount(resident.id)
+                        mcpDao().deleteAgentKeysForAccount(resident.id)
+                        accountDao().deleteNonHumanAccount(resident.id)
+                    }
                 if (deleteOwner) accountDao().deleteAll()
             }
             if (has(DataCategory.LLM_CONFIG)) {

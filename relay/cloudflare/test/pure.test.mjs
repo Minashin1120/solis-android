@@ -16,6 +16,7 @@ import {
   isValidInstanceId,
   matchesSecretHash,
   normalizeResponseStatus,
+  normalizeRetryAfterSec,
   normalizeSecretHash,
   parseRelayConfig,
   recordAuthFailureWindow,
@@ -246,4 +247,16 @@ test('response status normalization defaults to 502 outside HTTP status range', 
   assert.equal(normalizeResponseStatus(600), 502);
   assert.equal(normalizeResponseStatus('200'), 502);
   assert.equal(normalizeResponseStatus(null), 502);
+});
+
+test('retry-after normalization only forwards bounded integers on 429', () => {
+  assert.equal(normalizeRetryAfterSec(600, 429), 600);
+  assert.equal(normalizeRetryAfterSec(1, 429), 1);
+  assert.equal(normalizeRetryAfterSec(3600, 429), 3600);
+  assert.equal(normalizeRetryAfterSec(0, 429), null);
+  assert.equal(normalizeRetryAfterSec(3601, 429), null);
+  assert.equal(normalizeRetryAfterSec(1.5, 429), null);
+  assert.equal(normalizeRetryAfterSec('600', 429), null);
+  assert.equal(normalizeRetryAfterSec(600, 200), null);
+  assert.equal(normalizeRetryAfterSec(undefined, 429), null);
 });
