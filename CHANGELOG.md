@@ -2,6 +2,21 @@
 
 リリースノートはMarkdown形式で、絵文字は使わない。各リリースは次のテンプレートで記録する。
 
+## v1.0.18
+guard placed in wrong function
+
+### 詳細
+- fix: guard placed in wrong function
+- fix: empty tuning reply is not a clear, per-rule expiry test
+- feat: thread-aware safety check and analysis
+- test: update expectations for accumulating tuning and rebalanced ranking
+- feat: resident not-interested and wider resident field of view
+- fix: wrong return label in search browse
+- feat: configurable resident reaction candidate count
+- fix: owner posts actually reach residents
+- fix: compile errors from tuning chat batch
+- feat: tuning chat, interest-profile integration, persona evolution, community-aware self-improvement
+
 ## v1.0.17
 make not-interested and prompt tuning take effect immediately
 
