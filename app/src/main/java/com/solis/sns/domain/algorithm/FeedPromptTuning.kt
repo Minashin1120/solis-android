@@ -282,6 +282,7 @@ object FeedPromptTuning {
         nowMs: Long = System.currentTimeMillis(),
         personalContext: String = "",
     ): String {
+        if (newRules.isEmpty() && reply.removeRuleIndexes.isEmpty()) return null
         val existing = current?.activeRules(nowMs).orEmpty()
         val existingText = if (existing.isEmpty()) {
             "既存ルール: なし"

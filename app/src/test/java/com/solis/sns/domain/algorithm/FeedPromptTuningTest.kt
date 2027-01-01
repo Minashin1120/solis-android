@@ -180,10 +180,13 @@ class FeedPromptTuningTest {
         val ranked = listOf(scored("1", "猫", 1.0), scored("2", "犬", 0.5))
         val state = FeedTuningState(
             rules = listOf(
-                FeedTuningRule(keywords = listOf("猫"), mode = FeedTuningMode.ONLY),
+                FeedTuningRule(
+                    keywords = listOf("猫"),
+                    mode = FeedTuningMode.ONLY,
+                    expiresAtMs = now - 1L,
+                ),
             ),
             updatedAtMs = now - 10_000L,
-            expiresAtMs = now - 1L,
         )
         assertEquals(2, FeedPromptTuning.apply(ranked, state, now).size)
     }
