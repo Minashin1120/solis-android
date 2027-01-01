@@ -2,6 +2,13 @@
 
 リリースノートはMarkdown形式で、絵文字は使わない。各リリースは次のテンプレートで記録する。
 
+## v1.0.16
+relay watchdog auto-restart and Muse agent guide
+
+### 詳細
+- feat: relay watchdog auto-restart and Muse agent guide
+- docs: add official documentation index
+
 ## v1.0.15
 unescape release feed notes twice
 
