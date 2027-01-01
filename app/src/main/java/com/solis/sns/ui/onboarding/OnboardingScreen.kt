@@ -243,6 +243,27 @@ fun OnboardingScreen(
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
 
+                    // Route gate needs OpenAI Moderation. Without a moderation-capable
+                    // provider (OpenAI / OpenRouter) the gate is fail-closed, so
+                    // OpenAI/Anthropic-family models cannot be used at all.
+                    if (providers.none { it.providerType == "OPENAI" || it.providerType == "OPENROUTER" }) {
+                        SolisSectionCard(containerColor = MaterialTheme.colorScheme.errorContainer) {
+                            Text(
+                                "OpenAI API が未設定です",
+                                style = MaterialTheme.typography.titleSmall,
+                                color = MaterialTheme.colorScheme.onErrorContainer,
+                            )
+                            Text(
+                                "投稿内容の安全判定（Moderation）に OpenAI API キーを使います。" +
+                                    "設定しない場合、判定できないため OpenAI系・Anthropic系モデルへの送信がすべて止まります" +
+                                    "（その住民の投稿生成はスキップ、投稿分析などは他プロバイダーへ振替、なければ停止し、遮断のたびに通知が出ます）。" +
+                                    "それ以外のプロバイダーのモデルは通常通り使えます。後から設定画面で追加もできます。",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onErrorContainer,
+                            )
+                        }
+                    }
+
                     val selectedPreset = ProviderPresets.presets.firstOrNull { it.providerType == selectedPresetType }
                         ?: ProviderPresets.presets.first()
                     FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
