@@ -2,6 +2,7 @@ package com.solis.sns.data.update
 
 import com.solis.sns.domain.update.AppRelease
 import com.solis.sns.domain.update.AppUpdateException
+import com.solis.sns.domain.update.GitHubReleaseFeedParser
 import com.solis.sns.domain.update.GitHubReleaseParser
 import com.solis.sns.domain.update.ReleaseHistoryEntry
 import com.solis.sns.domain.update.Sha256Sums
@@ -26,24 +27,53 @@ import kotlin.coroutines.resumeWithException
  * Fetches the latest Solis release from GitHub and downloads its APK after
  * verifying the published SHA-256 checksum. No credentials are sent; the
  * repository and release assets are public.
+ *
+ * Unauthenticated REST API requests are limited to 60/hour per IP, which a
+ * shared carrier/VPN address can exhaust without Solis doing anything
+ * wrong. When the API answers 403/429 (rate limit) or a server error, the
+ * latest-release check falls back to the `releases.atom` feed on
+ * github.com, which does not consume the REST quota. Text responses are
+ * also revalidated with ETag/`If-None-Match` within the process so repeat
+ * checks transfer no body when nothing changed (note: GitHub only exempts
+ * *authenticated* 304 responses from the primary rate limit, so this is a
+ * bandwidth/latency saving, not a quota saving).
  */
 class GitHubAppUpdateClient(
     private val httpClient: OkHttpClient,
     private val currentVersionName: String,
     private val latestReleaseUrl: String = LATEST_RELEASE_URL,
     private val releaseHistoryUrl: String = RELEASE_HISTORY_URL,
+    private val releaseFeedUrl: String = RELEASE_FEED_URL,
     private val requireHttps: Boolean = true,
     private val allowedHosts: Set<String>? = DEFAULT_ALLOWED_HOSTS,
 ) {
     suspend fun fetchLatestRelease(): AppRelease {
-        val body = executeText(
-            request(latestReleaseUrl)
-                .header("Accept", "application/vnd.github+json")
-                .header("X-GitHub-Api-Version", "2022-11-28")
-                .build(),
-            maxBytes = MAX_RELEASE_JSON_BYTES,
-        )
-        val release = GitHubReleaseParser.parseLatestRelease(body)
+        val release = try {
+            val body = executeText(
+                request(latestReleaseUrl)
+                    .header("Accept", "application/vnd.github+json")
+                    .header("X-GitHub-Api-Version", "2022-11-28")
+                    .build(),
+                maxBytes = MAX_RELEASE_JSON_BYTES,
+            )
+            GitHubReleaseParser.parseLatestRelease(body)
+        } catch (error: AppUpdateException) {
+            val code = error.httpCode
+            if (code == null || !(error.isRateLimited || code >= 500)) throw error
+            // Rate-limited or GitHub-side failure: the Atom feed on
+            // github.com still tells us the newest release and its notes.
+            val feedBody = try {
+                executeText(
+                    request(releaseFeedUrl)
+                        .header("Accept", "application/atom+xml")
+                        .build(),
+                    maxBytes = MAX_FEED_BYTES,
+                )
+            } catch (_: Exception) {
+                throw error
+            }
+            GitHubReleaseFeedParser.parseLatestRelease(feedBody)
+        }
         validateDownloadUrl(release.htmlUrl)
         validateDownloadUrl(release.apkAsset.downloadUrl)
         validateDownloadUrl(release.checksumAsset.downloadUrl)
@@ -161,16 +191,38 @@ class GitHubAppUpdateClient(
         }
     }
 
+    /**
+     * In-process ETag cache for text responses (release JSON, history,
+     * feed, checksum file), keyed by URL. There is deliberately no
+     * on-disk HTTP cache: a stale "latest release" answer is exactly the
+     * failure mode this avoids, and 304 revalidation keeps it fresh.
+     */
+    private val textCache = mutableMapOf<String, Pair<String, String>>()
+
     private suspend fun executeText(request: Request, maxBytes: Long): String {
-        val response = execute(request)
+        val url = request.url.toString()
+        val cached = synchronized(textCache) { textCache[url] }
+        val effectiveRequest = if (cached != null) {
+            request.newBuilder().header("If-None-Match", cached.first).build()
+        } else {
+            request
+        }
+        val response = execute(effectiveRequest)
         return response.use {
+            if (it.code == 304 && cached != null) {
+                return@use cached.second
+            }
             if (!it.isSuccessful) {
                 val hint = if (it.code == 403 || it.code == 429) {
                     "（GitHub APIのレート制限の可能性があります。しばらく待って再試行してください）"
                 } else {
                     ""
                 }
-                throw AppUpdateException("GitHubへの接続に失敗しました（HTTP ${it.code}）$hint")
+                throw AppUpdateException(
+                    "GitHubへの接続に失敗しました（HTTP ${it.code}）$hint",
+                    httpCode = it.code,
+                    retryNotBeforeEpochMs = retryNotBeforeEpochMs(it),
+                )
             }
             val body = it.body ?: throw AppUpdateException("GitHubからの応答が空でした")
             if (body.contentLength() > maxBytes) {
@@ -180,8 +232,27 @@ class GitHubAppUpdateClient(
             if (bytes.size > maxBytes) {
                 throw AppUpdateException("GitHubからの応答が想定より大きいため中止しました")
             }
-            bytes.toString(Charsets.UTF_8)
+            val text = bytes.toString(Charsets.UTF_8)
+            it.header("ETag")?.let { etag ->
+                synchronized(textCache) { textCache[url] = etag to text }
+            }
+            text
         }
+    }
+
+    /** Earliest retry time from GitHub rate-limit response headers. */
+    private fun retryNotBeforeEpochMs(response: Response): Long? {
+        response.header("Retry-After")?.toLongOrNull()?.let { seconds ->
+            return System.currentTimeMillis() + seconds * 1000L
+        }
+        // X-RateLimit-Reset is epoch seconds; only meaningful when the
+        // remaining quota is actually exhausted.
+        val remaining = response.header("X-RateLimit-Remaining")?.toLongOrNull()
+        val resetSeconds = response.header("X-RateLimit-Reset")?.toLongOrNull()
+        if (remaining == 0L && resetSeconds != null) {
+            return resetSeconds * 1000L
+        }
+        return null
     }
 
     private fun request(url: String): Request.Builder {
@@ -232,6 +303,7 @@ class GitHubAppUpdateClient(
         const val REPOSITORY = "Minashin1120/solis-android"
         const val LATEST_RELEASE_URL = "https://api.github.com/repos/$REPOSITORY/releases/latest"
         const val RELEASE_HISTORY_URL = "https://api.github.com/repos/$REPOSITORY/releases"
+        const val RELEASE_FEED_URL = "https://github.com/$REPOSITORY/releases.atom"
         const val DEFAULT_HISTORY_LIMIT = 20
         const val MAX_HISTORY_LIMIT = 50
         const val RELEASES_PAGE_URL = "https://github.com/$REPOSITORY/releases"
@@ -239,6 +311,7 @@ class GitHubAppUpdateClient(
         private const val MAX_RELEASE_JSON_BYTES = 1_000_000L
         private const val MAX_HISTORY_JSON_BYTES = 4_000_000L
         private const val MAX_CHECKSUM_BYTES = 64_000L
+        private const val MAX_FEED_BYTES = 1_000_000L
         private const val MAX_APK_BYTES = 250_000_000L
 
         private val DEFAULT_ALLOWED_HOSTS = setOf(

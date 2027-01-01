@@ -13,6 +13,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -48,6 +49,13 @@ fun AppUpdateDialog(viewModel: SolisViewModel) {
         } else {
             showPermissionDialog = true
         }
+    }
+
+    // Record the announcement only once the dialog is actually composed,
+    // so a version whose dialog never appeared is announced again later.
+    val announcedRelease = (state as? AppUpdateUiState.Available)?.release
+    LaunchedEffect(announcedRelease) {
+        announcedRelease?.let { viewModel.markAppUpdateDialogShown(it) }
     }
 
     when (val currentState = state) {
@@ -156,6 +164,33 @@ fun AppUpdateDialog(viewModel: SolisViewModel) {
                 dismissButton = {
                     TextButton(onClick = { viewModel.dismissAppUpdateDialog() }) {
                         Text("あとで")
+                    }
+                },
+            )
+        }
+
+        is AppUpdateUiState.Installing -> {
+            AlertDialog(
+                // Closing only hides the dialog; the install continues and
+                // the dialog returns if it needs attention.
+                onDismissRequest = { viewModel.dismissAppUpdateDialog() },
+                title = { Text("${currentState.release.tagName} をインストール中") },
+                text = {
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        LinearProgressIndicator(
+                            progress = { currentState.progressFraction },
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                        Text(
+                            text = "Androidが確認画面を表示した場合は、画面の指示に従ってください。",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                },
+                confirmButton = {
+                    TextButton(onClick = { viewModel.dismissAppUpdateDialog() }) {
+                        Text("閉じる")
                     }
                 },
             )

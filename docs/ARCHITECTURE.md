@@ -50,17 +50,17 @@ flowchart TD
 - `core/media/`: 人間写真のEXIF除去保存と、AI生成画像の来歴メタデータ／透かし無改変保存を分離。
 - `core/notification/`: SNS通知・セキュリティ（1回即停止サーキットブレーカー）通知・MCP常駐通知。
 - `core/time/`: テスト容易性のための `Clock` 抽象化。
-- `core/update/`: アプリ内更新のAndroid側処理（不明なアプリのインストール許可確認、APKのパッケージ名・バージョンコード・署名証明書の事前確認、FileProvider経由でシステムインストーラーへの引き渡し）。
+- `core/update/`: アプリ内更新のAndroid側処理（不明なアプリのインストール許可確認、APKのパッケージ名・バージョンコード・署名証明書の事前確認、API 31以降はPackageInstallerセッションによるインストールと進捗・結果通知、それ未満はFileProvider経由でシステムインストーラーへの引き渡し）。
 - `data/local/`: Room SQLite データベース（スキーマバージョン7、24テーブル）のEntityおよびDAO、DataStore設定管理。
 - `data/export/`: 秘密情報を除外したZIP／JSONバックアップおよび全置換／マージ復元。
-- `data/update/`: GitHub Releases APIから最新リリースを取得し、`solis-v*.apk` をダウンロードして `SHA256SUMS.txt` で検証するクライアント（HTTPS・想定ホストのみ許可、サイズ上限・キャンセル対応）。
+- `data/update/`: GitHub Releases APIから最新リリースを取得し（レート制限・サーバーエラー時は `releases.atom` フィードへフォールバック、ETag再検証あり）、`solis-v*.apk` をダウンロードして `SHA256SUMS.txt` で検証するクライアント（HTTPS・想定ホストのみ許可、サイズ上限・キャンセル対応）。
 - `data/llm/`: 7社＋カスタム互換クライアント、モデレーションAPI、8用途モデルルーティング、事前トークン/コスト予測、並行予約方式予算管理、1回即停止ルーター。
 - `domain/safety/`: プロバイダー規約ポリシー、不変安全憲法、公開前ローカル安全フィルタ、全著者共通の安全フラグ記録・通知・異議申し立て再審査（`SafetyFlagService`）、ブロック履歴の集計（`SafetyBlockHistory`）、アプリ内利用規約。
 - `domain/algorithm/`: 全投稿LLM分析、固定22カテゴリ分類、人間＆AI向けランキング（in/outネットワーク混合・負シグナル重み付け）・拡散エンジン、行動追跡、信号数下限付き重み自己改善と安全ガード。
 - `domain/simulation/`: 規模連動ペルソナ生成（実在者名回避ガード付き）、文体計画（常体デフォルト・ハッシュタグ抑制）、文脈組み立て、公開前生成テキストガード（拒否文・コピー・テンプレ検出）、画像付き投稿生成、遅延反応・拡散シミュレーション、WorkManagerワーカー。低確率＋人口連動上限で付く固定特性「即レス住民」（`InstantResponderPolicy`、特性と活動時間帯はペルソナ生成時に決めて `personaJson` / `activeHoursJson` に固定）もここで扱い、活動時間帯内のみ最大1人が約10秒前後でオーナー投稿・メンションに反応します（クールダウン付き、予算・安全経路は通常生成と共通）。
 - `domain/mention/`: `@ハンドル` 解析・補完候補・メンション保存と通知、AI住民の優先反応確率ポリシー（連投・大量メンションで減衰）。AI住民の投稿への返信も明示メンションなしで同じ優先反応キュー（`post_mentions.kind = REPLY`）に入り、会話が続きます。生成失敗（予算・プロバイダ制限）時はキューに残して再試行し、反応確率の判定に外れた場合も消費せず、数十分〜数時間後に確率を下げて最大2回まで再訪します（`post_mentions.reactionAttempts` / `nextReactionAt`、v8→v9で追加）。24時間で失効します。
 - `domain/settings/`: 全設定の単一レジストリ（キー・カテゴリ・名前・説明・型・範囲・選択肢・危険度・現在値の読み書き）、モデル向け設定ドキュメント生成、設定チャットの構造化応答プロトコル、変更案の型・範囲・選択肢検証。設定画面の検索・表示とモデルへの設定説明はこのレジストリから生成されます。
-- `domain/update/`: セマンティックバージョン比較、GitHub Releases JSON解析、SHA-256チェックサム解析・検証。
+- `domain/update/`: セマンティックバージョン比較、GitHub Releases JSON／Atomフィード解析、SHA-256チェックサム解析・検証、自動更新確認の間引き・再試行ポリシー（`AppUpdateAutoCheckGate`）。
 - `domain/thread/`: 投稿詳細画面の祖先チェーン構築（ルート投稿からタップした投稿まで。安全非表示の祖先は開示せずそこで打ち切り）。
 - `mcp/`: Streamable HTTP JSON-RPC 2.0 サーバー、Bearerトークン認証とtailnet Ed25519署名認証、スコープ制御、レート制限、冪等キャッシュ、ネットワーク監視。
 - `ui/`: Jetpack Compose Material 3 によるモノクロX風ミニマルUIと各種カスタマイズ画面（カテゴリ別・検索対応の設定画面、モデル選択と差分確認付きの設定アシスタントチャットを含む）。`ui/theme/SolisTheme.kt` は通常テーマと、設定トグル `uiRefreshMode`（初期OFF）で切り替える視覚専用のモダン刷新テーマ（カード型タイムライン・角丸カード・余白・刷新パレット・`LocalSolisUiTokens` による条件付きmodifier）を提供し、OFFでは従来の表示・挙動を完全に維持します。タイムラインはスクロール中は表示順を固定し（再ランキングは先頭に戻ったときに反映、新着は末尾追加）、リスト項目アニメーションを使わず、画像は固定アスペクト比で表示してスクロールずれとガクガクを抑えます。
@@ -94,10 +94,13 @@ flowchart TD
 
 ## 2.6 アプリ内更新（GitHub Releases）
 
-- **取得経路**: 設定画面の「アプリ更新」カテゴリから、`https://api.github.com/repos/Minashin1120/solis-android/releases/latest` で最新リリースを取得します。設定の「更新履歴」ボタンは同じリポジトリの `releases?per_page=20` から過去バージョンのリリースノートを取得して新しい順に表示し（下書きと解析できないタグは除外）、更新ダイアログにも最新リリースの更新内容を表示します。取得失敗時はエラーと再試行を表示します。リリースノートはMarkdown形式（絵文字禁止）の固定テンプレート（`## vX.Y.Z`／変更要約／`### 詳細`／箇条書き）でCIが生成し、`CHANGELOG.md`にも同じ内容を追記します。アプリ内では見出し・箇条書きとして整形表示します。認証情報は送らず、HTTPSかつGitHub系ホスト（`api.github.com` / `github.com` / `objects.githubusercontent.com` / `release-assets.githubusercontent.com`）のURLだけを許可します。
-- **バージョン判定**: リリースタグ（`vX.Y.Z`）をセマンティックバージョンとして解析し、現在の `versionName` より新しい場合だけ更新として案内します。自動確認は設定レジストリの `appUpdateAutoCheckEnabled`（初期値ON）で制御され、プロセス開始時に毎回実行されます。プロセス単位のゲートにより、バックグラウンドからの復帰（resume）や設定画面の再表示では再確認しません。失敗時は無言で戻り、更新が見つかった場合はホーム画面の設定アイコンにバッジを表示します。ダウンロードとインストールは常に手動操作です。
+- **取得経路**: 設定画面の「アプリ更新」カテゴリから、`https://api.github.com/repos/Minashin1120/solis-android/releases/latest` で最新リリースを取得します。設定の「更新履歴」ボタンは同じリポジトリの `releases?per_page=20` から過去バージョンのリリースノートを取得して新しい順に表示し（下書きと解析できないタグは除外）、更新ダイアログにも最新リリースの更新内容を表示します。取得失敗時はエラーと再試行を表示します。リリースノートはMarkdown形式（絵文字禁止）の固定テンプレート（`## vX.Y.Z`／変更要約／`### 詳細`／箇条書き）でCIが生成し、`CHANGELOG.md`にも同じ内容を追記します。アプリ内では見出し・箇条書きとして整形表示します。認証情報は送らず、HTTPSかつGitHub系ホスト（`api.github.com` / `github.com` / `objects.githubusercontent.com` / `release-assets.githubusercontent.com`）のURLだけを許可します。テキスト応答はプロセス内でETag再検証（`If-None-Match`）し、変更がなければ本文を再転送しません（GitHubの仕様上、未認証の304はレート制限の免除対象ではないため、これは帯域・遅延の節約であり上限の節約ではありません）。ディスク上のHTTPキャッシュは意図的に持ちません（古い「最新リリース」を返し続ける失敗を避けるため）。
+- **レート制限フォールバック**: 未認証のGitHub REST APIはIP単位で60回/時間までで、キャリアNATやVPNの共有IPではSolis側の頻度と無関係に枯渇し得ます。最新リリース取得が403/429（レート制限）または5xxで失敗した場合は、REST上限を消費しない `https://github.com/Minashin1120/solis-android/releases.atom` フィードから最新リリース（タグ・ノート・公開日時）を取得し、資産URLはGitHubの安定したダウンロード配置（`releases/download/<tag>/solis-v<version>.apk` と `SHA256SUMS.txt`）から組み立てます。フィードにはプレリリースが含まれ得るため、これはあくまでフォールバックであり通常経路は `/releases/latest` です。サイズはフィードから分からないため、ダウンロード時のSHA-256検証が最終確認になります。
+- **バージョン判定と自動確認**: リリースタグ（`vX.Y.Z`）をセマンティックバージョンとして解析し、現在の `versionName` より新しい場合だけ更新として案内します。自動確認は設定レジストリの `appUpdateAutoCheckEnabled`（初期値ON）で制御され、コールドスタート時と、フォアグラウンド復帰時（`MainActivity.onResume`）に試行されます。間引きは `AppUpdateAutoCheckGate` が担い、プロセス内初回は必ず実行し、成功後は1時間、失敗後は指数バックオフ（60秒から最大15分、GitHubの `X-RateLimit-Reset` / `Retry-After` があればそれを優先）で再試行可能になります。失敗時はUI上は無言で前状態を保持しますが、プロセス内リトライ（最大3回）を予約し、復帰時にも再確認できるため、起動直後の一時的な失敗でそのプロセス中ずっと更新が取得されないことはありません。以前はプロセス単位で1回だけのゲートだったため、起動直後の失敗やバックグラウンド復帰では再確認されず、更新が取得されないことが多くありました。更新が見つかった場合はホーム画面の設定アイコンにバッジを表示します。同じバージョンのダイアログは一度だけ表示し、「通知済み」として記録するのはダイアログが実際に表示された時点です（表示前に記録すると、オンボーディング中等で表示されなかったバージョンが二度と通知されなくなるため）。ダウンロードとインストールは常に手動操作です。
 - **ダウンロードと検証**: リリース資産の `solis-v*.apk` をキャッシュ配下（`cacheDir/updates/`）へダウンロードし、同じリリースの `SHA256SUMS.txt` とSHA-256を照合します。不一致・サイズ不一致・上限超過の場合は部分ファイルを削除して中止します。
-- **インストール**: `REQUEST_INSTALL_PACKAGES` 権限と、ユーザーによる「不明なアプリのインストール」許可が必要です。APKはFileProvider経由でシステムインストーラーへ渡します。事前にパッケージ名・バージョンコード・署名証明書を確認し、署名が異なる場合はAndroidが上書き更新を拒否する旨を表示してインストーラーを開きません。
+- **インストール（API 31以降）**: `REQUEST_INSTALL_PACKAGES` 権限と、ユーザーによる「不明なアプリのインストール」許可が必要です。事前にパッケージ名・バージョンコード・署名証明書を確認し、署名が異なる場合はAndroidが上書き更新を拒否する旨を表示してインストールを開始しません。検証済みAPKは `PackageInstaller` セッション（`MODE_FULL_INSTALL`、パッケージ名・ラベル・サイズ設定、APK書き込み中のステージング進捗と `SessionCallback.onProgressChanged` による進捗表示）でインストールします。セッションには `setRequireUserAction(USER_ACTION_NOT_REQUIRED)` を設定し、マニフェストで通常権限 `UPDATE_PACKAGES_WITHOUT_USER_ACTION` を宣言します。公式リファレンス（`PackageInstaller.SessionParams.setRequireUserAction`）の条件（「不明なアプリのインストール」許可済み、インストールするAPKのtarget APIがAndroidのバージョンごとの下限以上（Android 16ではAPI 34以上、Solisは35）、インストーラーが自分自身の更新であること等）を満たす場合、Android側の確認画面は省略されます。これはSolis内でユーザーが明示的に「インストール」を押した後の重複確認の省略であり、無断インストールではありません。条件を満たさない場合は `STATUS_PENDING_USER_ACTION` が返り、`Intent.EXTRA_INTENT` のAndroid更新確認画面を起動します。キャンセルは `STATUS_FAILURE_ABORTED`、その他の失敗はステータス別のメッセージで表示し、ダウンロード済みAPKから再試行できます。結果通知の `PendingIntent` は、システムが `EXTRA_STATUS` 等を埋めるため可変（`FLAG_MUTABLE`）にします（target API 35以上では不変のステータスレシーバーは `commit()` で拒否されます）。インストール成功時は通常プロセスが新バージョンへ再起動します。
+- **使わない仕組みと理由**: Play In-App UpdatesはGoogle Playからインストールされたアプリにのみ更新を配信する仕組みのため、GitHub Releasesからサイドロード配布するSolisでは使えません。`SessionParams.setRequestUpdateOwnership(true)`（API 34以降、要 `ENFORCE_UPDATE_OWNERSHIP`）は公式リファレンス上、初回インストール時にのみ有効で更新時はno-opのため使いません（Solisの初回インストールはブラウザ／ファイルアプリが行うので、自己更新で更新所有者にはなれません）。`Session.requestUserPreapproval`（API 34以降）はダウンロード／ステージング前に承認を求めるための仕組みですが、Solisは明示的なダウンロード＋インストール操作の後にしかインストールしないため、確認が二重になるだけで使っていません。
+- **インストール（API 30以下）**: 従来どおりFileProvider経由で `ACTION_VIEW` によりシステムインストーラーへ渡し、Androidのインストール画面で確認します。結果はアプリへ返らないため、状態はインストール可能のまま保持して再試行できるようにします。
 
 ---
 

@@ -175,15 +175,129 @@ class AppUpdateTest {
 
 
     @Test
-    fun `automatic update check gate allows once per process instance`() {
+    fun `automatic update check gate throttles foreground rechecks`() {
         val gate = AppUpdateAutoCheckGate()
+        val hour = AppUpdateAutoCheckGate.SUCCESS_INTERVAL_MS
 
-        assertTrue(gate.tryClaim())
-        assertFalse(gate.tryClaim())
-        assertFalse(gate.tryClaim())
+        // Cold start always checks; a second claim while in flight does not.
+        assertTrue(gate.tryClaim(nowMs = 1_000L))
+        assertFalse(gate.tryClaim(nowMs = 2_000L))
+        gate.recordSuccess(nowMs = 3_000L)
 
-        // A new process gets a new gate, so the next cold start can check again.
-        assertTrue(AppUpdateAutoCheckGate().tryClaim())
+        // Foreground return within the interval does not re-check...
+        assertFalse(gate.tryClaim(nowMs = 3_000L + hour - 1))
+        // ...but after it, it does (the process may live for days).
+        assertTrue(gate.tryClaim(nowMs = 3_000L + hour))
+        gate.recordSuccess(nowMs = 3_000L + hour)
+    }
+
+    @Test
+    fun `automatic update check gate retries failures with backoff`() {
+        val gate = AppUpdateAutoCheckGate()
+        assertTrue(gate.tryClaim(nowMs = 0L))
+
+        // First failure: retry after the base backoff, not immediately and
+        // not never (the old one-shot gate dropped it for the process).
+        val firstDelay = gate.recordFailure(nowMs = 0L)
+        assertEquals(60_000L, firstDelay)
+        assertFalse(gate.tryClaim(nowMs = 59_999L))
+        assertTrue(gate.tryClaim(nowMs = 60_000L))
+
+        // Backoff grows per consecutive failure.
+        assertEquals(120_000L, gate.recordFailure(nowMs = 60_000L))
+        assertFalse(gate.tryClaim(nowMs = 60_000L + 119_999L))
+        assertTrue(gate.tryClaim(nowMs = 60_000L + 120_000L))
+        assertEquals(240_000L, gate.recordFailure(nowMs = 180_000L))
+        assertTrue(gate.tryClaim(nowMs = 180_000L + 240_000L))
+
+        // Retry budget exhausted: no scheduled retry, but a later
+        // foreground return after the (capped) backoff can still claim.
+        assertNull(gate.recordFailure(nowMs = 420_000L))
+        assertFalse(gate.tryClaim(nowMs = 420_000L + 479_999L))
+        assertTrue(gate.tryClaim(nowMs = 420_000L + 480_000L))
+
+        // A success resets the failure streak and the hourly throttle.
+        gate.recordSuccess(nowMs = 900_000L)
+        assertFalse(gate.tryClaim(nowMs = 900_000L + 60_000L))
+    }
+
+    @Test
+    fun `automatic update check gate honours rate limit reset`() {
+        val gate = AppUpdateAutoCheckGate()
+        assertTrue(gate.tryClaim(nowMs = 0L))
+
+        // GitHub says the quota resets in 10 minutes: retry then, and do
+        // not claim before that even though the plain backoff has passed.
+        val delay = gate.recordFailure(nowMs = 0L, retryNotBeforeMs = 600_000L)
+        assertEquals(600_000L, delay)
+        assertFalse(gate.tryClaim(nowMs = 60_000L))
+        assertFalse(gate.tryClaim(nowMs = 599_999L))
+        assertTrue(gate.tryClaim(nowMs = 600_000L))
+        gate.recordSuccess(nowMs = 600_000L)
+
+        // A reset far in the future is not scheduled in-process; the next
+        // foreground return after the reset claims instead.
+        val gate2 = AppUpdateAutoCheckGate()
+        assertTrue(gate2.tryClaim(nowMs = 0L))
+        assertNull(gate2.recordFailure(nowMs = 0L, retryNotBeforeMs = 3_600_000L))
+        assertFalse(gate2.tryClaim(nowMs = 900_000L))
+        assertTrue(gate2.tryClaim(nowMs = 3_600_000L))
+    }
+
+    @Test
+    fun `released claim does not throttle the next check`() {
+        val gate = AppUpdateAutoCheckGate()
+        assertTrue(gate.tryClaim(nowMs = 0L))
+        // Automatic checks turned OFF: the claim is released unused.
+        gate.releaseClaim()
+        assertTrue(gate.tryClaim(nowMs = 1_000L))
+    }
+
+    @Test
+    fun `release feed parser builds release from atom entry`() {
+        val release = GitHubReleaseFeedParser.parseLatestRelease(
+            """
+            <?xml version="1.0" encoding="UTF-8"?>
+            <feed xmlns="http://www.w3.org/2005/Atom">
+              <entry>
+                <id>tag:github.com,2008:Repository/1/v1.2.3</id>
+                <updated>2027-01-01T00:00:00Z</updated>
+                <link rel="alternate" type="text/html"
+                      href="https://github.com/Minashin1120/solis-android/releases/tag/v1.2.3"/>
+                <title>Solis v1.2.3</title>
+                <content type="html">&lt;h2&gt;v1.2.3&lt;/h2&gt;
+                &lt;p&gt;summary &amp;amp; notes&lt;/p&gt;</content>
+              </entry>
+              <entry>
+                <link rel="alternate" type="text/html"
+                      href="https://github.com/Minashin1120/solis-android/releases/tag/v1.2.2"/>
+                <title>Solis v1.2.2</title>
+              </entry>
+            </feed>
+            """.trimIndent(),
+        )
+
+        assertEquals(AppVersion(1, 2, 3), release.version)
+        assertEquals("solis-v1.2.3.apk", release.apkAsset.name)
+        assertEquals(
+            "https://github.com/Minashin1120/solis-android/releases/download/" +
+                "v1.2.3/solis-v1.2.3.apk",
+            release.apkAsset.downloadUrl,
+        )
+        assertEquals(
+            "https://github.com/Minashin1120/solis-android/releases/download/" +
+                "v1.2.3/SHA256SUMS.txt",
+            release.checksumAsset.downloadUrl,
+        )
+        assertTrue(release.notes.contains("v1.2.3"))
+        assertTrue(release.notes.contains("summary & notes"))
+    }
+
+    @Test
+    fun `release feed parser rejects empty feed`() {
+        assertUpdateFails {
+            GitHubReleaseFeedParser.parseLatestRelease("<feed></feed>")
+        }
     }
 
     @Test

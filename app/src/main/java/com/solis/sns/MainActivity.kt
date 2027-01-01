@@ -26,6 +26,14 @@ class MainActivity : ComponentActivity() {
         SolisViewModel.factory((application as SolisApplication).container)
     }
 
+    override fun onResume() {
+        super.onResume()
+        // Re-check for an app update when returning to the foreground;
+        // AppUpdateAutoCheckGate throttles this (hourly after a success,
+        // backoff after a failure), so a plain resume is usually a no-op.
+        viewModel.maybeAutoCheckForAppUpdateOnForeground()
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         // System splash is minimised to its background; SplashOverlay draws the logo.
         installSplashScreen()

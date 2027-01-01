@@ -179,6 +179,19 @@ fun AppUpdateSection(viewModel: SolisViewModel) {
                 ReleasePageButton(currentState.release.htmlUrl)
             }
 
+            is AppUpdateUiState.Installing -> {
+                ReleaseSummary(currentState.release)
+                LinearProgressIndicator(
+                    progress = { currentState.progressFraction },
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                Text(
+                    text = "${currentState.release.tagName} をインストールしています…" +
+                        "Androidが確認画面を表示した場合は、画面の指示に従ってください。",
+                    style = MaterialTheme.typography.bodyMedium,
+                )
+            }
+
             is AppUpdateUiState.Failed -> {
                 Text(
                     text = currentState.message,

@@ -37,6 +37,13 @@ sealed interface AppUpdateUiState {
         val apkFile: File,
     ) : AppUpdateUiState
 
+    /** PackageInstaller session committed; [progressFraction] is 0f..1f. */
+    data class Installing(
+        val release: AppRelease,
+        val apkFile: File,
+        val progressFraction: Float,
+    ) : AppUpdateUiState
+
     data class Failed(
         val message: String,
         val release: AppRelease? = null,

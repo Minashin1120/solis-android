@@ -110,7 +110,21 @@ data class ReleaseHistoryEntry(
     val prerelease: Boolean,
 )
 
-class AppUpdateException(message: String, cause: Throwable? = null) : Exception(message, cause)
+/**
+ * Update-check/download failure. [httpCode] and [retryNotBeforeEpochMs]
+ * carry GitHub rate-limit information (HTTP 403/429 with
+ * `X-RateLimit-Reset` / `Retry-After`) so the automatic check can back
+ * off until the limit resets instead of failing silently forever.
+ */
+class AppUpdateException(
+    message: String,
+    cause: Throwable? = null,
+    val httpCode: Int? = null,
+    val retryNotBeforeEpochMs: Long? = null,
+) : Exception(message, cause) {
+    val isRateLimited: Boolean
+        get() = httpCode == 403 || httpCode == 429
+}
 
 /** Parser for the GitHub Releases API response used by the in-app updater. */
 object GitHubReleaseParser {
@@ -192,6 +206,81 @@ object GitHubReleaseParser {
 
     private fun JsonObject.boolean(key: String): Boolean? =
         (this[key] as? JsonPrimitive)?.booleanOrNull
+}
+
+/**
+ * Parser for the GitHub Releases Atom feed (`releases.atom`), used only as
+ * a fallback when the REST API is rate-limited (unauthenticated requests
+ * are limited to 60/hour per IP) or returns a server error. The feed is
+ * served from github.com and does not consume the REST API quota.
+ *
+ * Asset URLs follow GitHub's stable download layout
+ * (`<release page>/../download/<tag>/<asset>`); sizes are unknown from the
+ * feed, so the download still relies on the SHA-256 checksum verification.
+ * Unlike `/releases/latest`, the feed can include pre-releases, which is
+ * why this is a fallback and not the primary path.
+ */
+object GitHubReleaseFeedParser {
+    private val ENTRY_PATTERN = Regex("<entry>(.*?)</entry>", RegexOption.DOT_MATCHES_ALL)
+    private val LINK_PATTERN = Regex(
+        "<link[^>]*rel=\"alternate\"[^>]*href=\"([^\"]+)\"",
+    )
+    private val TITLE_PATTERN = Regex("<title>(.*?)</title>", RegexOption.DOT_MATCHES_ALL)
+    private val UPDATED_PATTERN = Regex("<updated>(.*?)</updated>", RegexOption.DOT_MATCHES_ALL)
+    private val CONTENT_PATTERN = Regex(
+        """<content[^>]*>(.*?)</content>""",
+        RegexOption.DOT_MATCHES_ALL,
+    )
+    private val TAG_PATTERN = Regex("""/releases/tag/([^/"?#]+)""")
+
+    fun parseLatestRelease(feedBody: String): AppRelease {
+        val entry = ENTRY_PATTERN.find(feedBody)?.groupValues?.get(1)
+            ?: throw AppUpdateException("GitHubリリースフィードにリリースがありません")
+        val htmlUrl = LINK_PATTERN.find(entry)?.groupValues?.get(1)?.let(::unescapeXml)
+            ?: throw AppUpdateException("GitHubリリースフィードにリリースURLがありません")
+        val tagName = TAG_PATTERN.find(htmlUrl)?.groupValues?.get(1)
+            ?: throw AppUpdateException("GitHubリリースフィードのバージョンを読み取れませんでした")
+        val version = AppVersion.parse(tagName)
+            ?: throw AppUpdateException("GitHubリリースフィードのバージョンを読み取れませんでした: $tagName")
+        val downloadBase = htmlUrl.replace("/releases/tag/", "/releases/download/")
+        val apkName = "solis-v$version.apk"
+        return AppRelease(
+            version = version,
+            tagName = tagName,
+            name = TITLE_PATTERN.find(entry)?.groupValues?.get(1)
+                ?.let(::unescapeXml)?.trim()?.takeIf { it.isNotBlank() } ?: tagName,
+            notes = CONTENT_PATTERN.find(entry)?.groupValues?.get(1)
+                ?.let(::htmlToText).orEmpty(),
+            htmlUrl = htmlUrl,
+            publishedAt = UPDATED_PATTERN.find(entry)?.groupValues?.get(1)?.trim(),
+            apkAsset = ReleaseAsset(apkName, "$downloadBase/$apkName", sizeBytes = 0L),
+            checksumAsset = ReleaseAsset(
+                "SHA256SUMS.txt",
+                "$downloadBase/SHA256SUMS.txt",
+                sizeBytes = 0L,
+            ),
+        )
+    }
+
+    private fun htmlToText(html: String): String {
+        val unescaped = unescapeXml(html)
+        return unescaped
+            .replace(Regex("(?i)<br\s*/?>"), "\n")
+            .replace(Regex("(?i)</(p|li|h[1-6]|ul|ol)>"), "\n")
+            .replace(Regex("<[^>]+>"), "")
+            .lines()
+            .map { it.trim() }
+            .filter { it.isNotEmpty() }
+            .joinToString("\n")
+    }
+
+    private fun unescapeXml(text: String): String = text
+        .replace("&lt;", "<")
+        .replace("&gt;", ">")
+        .replace("&quot;", "\"")
+        .replace("&apos;", "'")
+        .replace("&#39;", "'")
+        .replace("&amp;", "&")
 }
 
 /** SHA-256 helpers for the `SHA256SUMS.txt` asset published with each release. */

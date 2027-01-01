@@ -256,7 +256,8 @@ fun HomeScreen(
                             BadgedBox(
                                 badge = {
                                     if (appUpdateState is AppUpdateUiState.Available ||
-                                        appUpdateState is AppUpdateUiState.ReadyToInstall
+                                        appUpdateState is AppUpdateUiState.ReadyToInstall ||
+                                        appUpdateState is AppUpdateUiState.Installing
                                     ) {
                                         Badge()
                                     }

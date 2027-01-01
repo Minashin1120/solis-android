@@ -119,6 +119,92 @@ class GitHubAppUpdateClientTest {
     }
 
     @Test
+    fun `fetch latest release revalidates with etag`() = runBlocking {
+        server.enqueue(
+            MockResponse()
+                .setResponseCode(200)
+                .setHeader("ETag", "\"release-etag\"")
+                .setBody(latestReleaseBody()),
+        )
+        server.enqueue(MockResponse().setResponseCode(304))
+
+        val client = client()
+        assertEquals(AppVersion(9, 8, 7), client.fetchLatestRelease().version)
+        // 304: the cached body is reused instead of failing or re-parsing
+        // an empty response.
+        assertEquals(AppVersion(9, 8, 7), client.fetchLatestRelease().version)
+
+        server.takeRequest()
+        val revalidation = server.takeRequest()
+        assertEquals("\"release-etag\"", revalidation.getHeader("If-None-Match"))
+    }
+
+    @Test
+    fun `fetch latest release falls back to atom feed when rate limited`() = runBlocking {
+        server.enqueue(
+            MockResponse()
+                .setResponseCode(403)
+                .setHeader("X-RateLimit-Remaining", "0")
+                .setHeader("X-RateLimit-Reset", "1893456000")
+                .setBody("""{"message":"API rate limit exceeded"}"""),
+        )
+        server.enqueue(
+            MockResponse()
+                .setResponseCode(200)
+                .setHeader("Content-Type", "application/atom+xml")
+                .setBody(
+                    """
+                    <feed xmlns="http://www.w3.org/2005/Atom">
+                      <entry>
+                        <updated>2027-01-01T00:00:00Z</updated>
+                        <link rel="alternate" type="text/html"
+                              href="${server.url("/releases/tag/v9.8.7")}"/>
+                        <title>Solis v9.8.7</title>
+                        <content type="html">&lt;p&gt;feed notes&lt;/p&gt;</content>
+                      </entry>
+                    </feed>
+                    """.trimIndent(),
+                ),
+        )
+
+        val release = client().fetchLatestRelease()
+
+        assertEquals(AppVersion(9, 8, 7), release.version)
+        assertEquals("feed notes", release.notes)
+        assertEquals(
+            server.url("/releases/download/v9.8.7/solis-v9.8.7.apk").toString(),
+            release.apkAsset.downloadUrl,
+        )
+        assertEquals(
+            server.url("/releases/download/v9.8.7/SHA256SUMS.txt").toString(),
+            release.checksumAsset.downloadUrl,
+        )
+        server.takeRequest()
+        assertEquals("/releases.atom", server.takeRequest().path)
+    }
+
+    @Test
+    fun `rate limit error carries reset time when feed also fails`() = runBlocking {
+        server.enqueue(
+            MockResponse()
+                .setResponseCode(429)
+                .setHeader("X-RateLimit-Remaining", "0")
+                .setHeader("X-RateLimit-Reset", "1893456000")
+                .setBody("{}"),
+        )
+        server.enqueue(MockResponse().setResponseCode(500).setBody("boom"))
+
+        try {
+            client().fetchLatestRelease()
+            fail("expected AppUpdateException")
+        } catch (error: AppUpdateException) {
+            assertEquals(429, error.httpCode)
+            assertTrue(error.isRateLimited)
+            assertEquals(1893456000_000L, error.retryNotBeforeEpochMs)
+        }
+    }
+
+    @Test
     fun `download verifies checksum and returns apk`() = runBlocking {
         val apkBytes = "fake-apk".toByteArray()
         val hash = Sha256Sums.sha256Hex(apkBytes.inputStream())
@@ -157,9 +243,33 @@ class GitHubAppUpdateClientTest {
         currentVersionName = "1.0.1",
         latestReleaseUrl = server.url("/repos/Minashin1120/solis-android/releases/latest").toString(),
         releaseHistoryUrl = server.url("/repos/Minashin1120/solis-android/releases").toString(),
+        releaseFeedUrl = server.url("/releases.atom").toString(),
         requireHttps = false,
         allowedHosts = null,
     )
+
+    private fun latestReleaseBody(): String =
+        """
+        {
+          "tag_name": "v9.8.7",
+          "name": "Solis v9.8.7",
+          "body": "release notes",
+          "html_url": "${server.url("/releases/v9.8.7")}",
+          "published_at": "2027-01-01T00:00:00Z",
+          "assets": [
+            {
+              "name": "solis-v9.8.7.apk",
+              "browser_download_url": "${server.url("/solis-v9.8.7.apk")}",
+              "size": 3
+            },
+            {
+              "name": "SHA256SUMS.txt",
+              "browser_download_url": "${server.url("/SHA256SUMS.txt")}",
+              "size": 84
+            }
+          ]
+        }
+        """.trimIndent()
 
     private fun release(sizeBytes: Long): AppRelease = AppRelease(
         version = AppVersion(9, 8, 7),
