@@ -16,6 +16,8 @@ val reason: String? = null,
 */
 object GeneratedTextGuard {
 
+const val FOREIGN_SCRIPT_REASON = "FOREIGN_SCRIPT"
+
 private val refusalPatterns = listOf(
 Regex("申し訳ありませんが.*(対応できません|お答えできません|お手伝いできません|生成できません)"),
 Regex("(このクエリ|その質問|このリクエスト|そのリクエスト)には対応できません"),
@@ -46,6 +48,15 @@ allowHashtag: Boolean = false,
 val text = candidate.trim()
 if (text.isBlank()) return GeneratedTextVerdict(false, "EMPTY")
 
+// Residents post in Japanese; a run of letters from another script
+// (Thai, Cyrillic, Hangul, Arabic, ...) is model contamination,
+// typically an unrelated fragment appended at the end. Reject so the
+// caller regenerates instead of publishing it. Latin (English words,
+// proper nouns), kana, kanji, digits, emoji and punctuation are fine.
+if (hasForeignScriptRun(text)) {
+return GeneratedTextVerdict(false, FOREIGN_SCRIPT_REASON)
+}
+
 for (pattern in refusalPatterns) {
 if (pattern.containsMatchIn(text)) return GeneratedTextVerdict(false, "MODEL_REFUSAL")
 }
@@ -73,6 +84,38 @@ return GeneratedTextVerdict(false, "RECENT_DUPLICATE")
 }
 }
 return GeneratedTextVerdict(true)
+}
+
+/**
+* True when [text] contains at least two letters from a script other
+* than Japanese (hiragana/katakana/han) or Latin. Combining marks of a
+* foreign script count with their base letters, so a short foreign
+* fragment is caught; a single stray character is tolerated.
+*/
+fun hasForeignScriptRun(text: String): Boolean {
+var foreignLetters = 0
+var i = 0
+while (i < text.length) {
+val codePoint = text.codePointAt(i)
+i += Character.charCount(codePoint)
+if (!Character.isLetter(codePoint) && Character.getType(codePoint) != Character.NON_SPACING_MARK.toInt()) {
+continue
+}
+when (Character.UnicodeScript.of(codePoint)) {
+Character.UnicodeScript.HIRAGANA,
+Character.UnicodeScript.KATAKANA,
+Character.UnicodeScript.HAN,
+Character.UnicodeScript.LATIN,
+Character.UnicodeScript.COMMON,
+Character.UnicodeScript.INHERITED,
+-> Unit
+else -> {
+foreignLetters++
+if (foreignLetters >= 2) return true
+}
+}
+}
+return false
 }
 
 fun isEcho(candidate: String, other: String): Boolean {

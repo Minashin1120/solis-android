@@ -158,6 +158,49 @@ object GenerationContext {
     }.trimEnd()
 
     /**
+     * Assembles the reply-generation user prompt with the reply target
+     * unambiguously last.
+     *
+     * Sampled replies (other replies in the thread / replies to the
+     * resident's own posts) are reference material only and must come
+     * BEFORE the thread: when they were listed after the thread and the
+     * instruction said "react to the last post", the model sometimes
+     * replied to a sampled post from another conversation while the
+     * reply was attached to the actual target. The target is therefore
+     * repeated in a final 【返信先】 block and the closing instruction
+     * names that block, never "the last post".
+     */
+    fun replyUserPrompt(
+        timeLine: String,
+        targetAuthorLine: String,
+        historyBlock: String,
+        sampledReplyLines: List<String>,
+        threadLines: List<String>,
+        targetReactionsLine: String?,
+        imageCaptionLine: String?,
+        targetLine: String,
+    ): String = buildString {
+        appendLine(timeLine)
+        appendLine(targetAuthorLine)
+        if (historyBlock.isNotEmpty()) appendLine(historyBlock)
+        if (sampledReplyLines.isNotEmpty()) {
+            appendLine("\n参考: 同じスレッドの他の返信・あなたの投稿への最近の返信（ランダム抽出）。これらは返信先ではありません。内容に反応しないでください:")
+            sampledReplyLines.forEach { appendLine(it) }
+        }
+        appendLine("\nスレッド文脈（古い順。最後の1件が返信先です）:")
+        threadLines.forEach { appendLine(it) }
+        if (!targetReactionsLine.isNullOrBlank()) {
+            appendLine("返信先投稿への反応: $targetReactionsLine")
+        }
+        if (!imageCaptionLine.isNullOrBlank()) {
+            appendLine("返信先投稿の添付画像説明: $imageCaptionLine")
+        }
+        appendLine("\n【返信先】")
+        appendLine(targetLine)
+        appendLine("\n上の【返信先】の投稿の内容に直接反応する自然な返信を1件作成してください。参考欄やスレッド文脈の他の投稿へ返信しないでください。自分の直近投稿と同じ言い回しは繰り返さないでください。")
+    }.trimEnd()
+
+    /**
      * One attributed timeline line: other people's posts are never
      * anonymous, replies are marked as replies, and reaction counts ride
      * along so the model can tell what is getting attention.

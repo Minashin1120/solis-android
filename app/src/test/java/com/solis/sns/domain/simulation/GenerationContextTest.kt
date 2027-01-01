@@ -163,6 +163,33 @@ class GenerationContextTest {
     }
 
     @Test
+    fun `reply prompt puts sampled replies before thread and target last`() {
+        // Regression: sampled replies used to be listed after the thread
+        // with a "react to the last post" instruction, so the model
+        // sometimes answered a sampled post from another conversation
+        // while the reply was attached to the actual target.
+        val prompt = GenerationContext.replyUserPrompt(
+            timeLine = "現在時刻",
+            targetAuthorLine = "返信相手: 相手",
+            historyBlock = "自分の直近投稿",
+            sampledReplyLines = listOf("- 他の人さんの返信: 無関係な誤字の話"),
+            threadLines = listOf("- 相手さん: めっちゃ誤字ってるよ君"),
+            targetReactionsLine = null,
+            imageCaptionLine = null,
+            targetLine = "- 相手さん: めっちゃ誤字ってるよ君",
+        )
+        val sampledAt = prompt.indexOf("無関係な誤字の話")
+        val threadAt = prompt.indexOf("スレッド文脈")
+        val targetBlockAt = prompt.indexOf("【返信先】")
+        assertTrue(sampledAt in 0 until threadAt)
+        assertTrue(threadAt < targetBlockAt)
+        assertTrue(prompt.contains("これらは返信先ではありません"))
+        assertTrue(prompt.substring(targetBlockAt).contains("めっちゃ誤字ってるよ君"))
+        assertTrue(prompt.contains("上の【返信先】の投稿の内容に直接反応"))
+        assertTrue(!prompt.contains("最後の投稿の内容に直接反応"))
+    }
+
+    @Test
     fun `history block shows reactions to own posts`() {
         val block = GenerationContext.ownHistoryBlock(
             recentByAccount = listOf(ownPost("p1", "今日は眠い")),

@@ -390,60 +390,63 @@ class AiContentGenerator(
             if (isMentionReaction) {
                 appendLine("あなたはこの投稿で @${author.handle} とメンションされています。呼ばれたこと自体にも自然に触れつつ、内容へ直接反応してください。")
             } else if (isReplyReaction) {
-                appendLine("あなたの投稿に返信が来ています。会話の続きとして、最後の投稿の内容へ直接反応してください。")
+                appendLine("あなたの投稿に返信が来ています。会話の続きとして、【返信先】に示す投稿の内容へ直接反応してください。")
             }
-            appendLine("返信は最後の投稿の内容そのものへ直接反応すること。話題を自分の趣味（ゲーム・アニメ等）へ強制的に逸らすこと、親投稿の文面をコピーすること、定型の感嘆や決め台詞で始めることは禁止。")
+            appendLine("返信は【返信先】に示す投稿の内容そのものへ直接反応すること。参考として示される他の投稿へ反応すること、話題を自分の趣味（ゲーム・アニメ等）へ強制的に逸らすこと、親投稿の文面をコピーすること、定型の感嘆や決め台詞で始めることは禁止。")
         }
 
-        val userPrompt = buildString {
-            appendLine(residentTimeLine(author))
-            appendLine("返信相手: ${targetAuthor.displayName} (@${targetAuthor.handle}) / 関係性: $relationLabel")
-            if ((!targetAuthor.isHumanOwner || settings.aiReadsHumanBio) && targetAuthor.bio.isNotBlank()) {
-                appendLine("相手の自己紹介: ${targetAuthor.bio.take(120)}")
-            }
-            val history = GenerationContext.ownHistoryBlock(
-                recentByAccount = ownRecent,
-                ownLimit = (budget.ownPosts - 3).coerceAtLeast(3),
-                repostLimit = (budget.ownReposts - 1).coerceAtLeast(1),
-                contentLimit = budget.ownContentChars,
-                originalAuthorLabel = { repostAuthorLabels[it.id] },
-                engagementLabel = { contextEngagement[it.id] },
-                nowMs = clock.nowMs(),
+        val history = GenerationContext.ownHistoryBlock(
+            recentByAccount = ownRecent,
+            ownLimit = (budget.ownPosts - 3).coerceAtLeast(3),
+            repostLimit = (budget.ownReposts - 1).coerceAtLeast(1),
+            contentLimit = budget.ownContentChars,
+            originalAuthorLabel = { repostAuthorLabels[it.id] },
+            engagementLabel = { contextEngagement[it.id] },
+            nowMs = clock.nowMs(),
+        )
+        val ancestorChars = GenerationContext.threadAncestorContentChars(threadPosts.size)
+        val threadLines = threadPosts.mapIndexed { index, p ->
+            val a = accountDao.getById(p.authorId)
+            // Ancestors may be truncated on long branches; the
+            // target post (last) is always passed in full.
+            val contentLimit = if (index == threadPosts.lastIndex) Int.MAX_VALUE else ancestorChars
+            GenerationContext.timelineLine(
+                p, a?.displayName, contentLimit, clock.nowMs(),
+                engagementLabel = contextEngagement[p.id],
             )
-            if (history.isNotEmpty()) appendLine(history)
-            appendLine("\nスレッド文脈:")
-            val ancestorChars = GenerationContext.threadAncestorContentChars(threadPosts.size)
-            threadPosts.forEachIndexed { index, p ->
-                val a = accountDao.getById(p.authorId)
-                // Ancestors may be truncated on long branches; the
-                // target post (last) is always passed in full.
-                val contentLimit = if (index == threadPosts.lastIndex) Int.MAX_VALUE else ancestorChars
-                appendLine(
-                    GenerationContext.timelineLine(
-                        p, a?.displayName, contentLimit, clock.nowMs(),
-                        engagementLabel = contextEngagement[p.id],
-                    ),
-                )
-            }
-            contextEngagement[targetPost.id]?.let { reactions ->
-                appendLine("返信先投稿への反応: $reactions")
-            }
-            if (sampledReplies.isNotEmpty()) {
-                appendLine("\n同じスレッドの他の返信・あなたの投稿への最近の返信（ランダム抽出）:")
-                sampledReplies.forEach { (post, label) ->
-                    appendLine(
-                        GenerationContext.timelineLine(
-                            post, label, budget.surroundingContentChars, clock.nowMs(),
-                            engagementLabel = contextEngagement[post.id],
-                        ),
-                    )
-                }
-            }
-            if (targetImages.isEmpty() && !targetAnalysis?.imageCaption.isNullOrBlank()) {
-                appendLine("対象投稿の添付画像説明: ${targetAnalysis?.imageCaption}")
-            }
-            appendLine("\n最後の投稿の内容に直接反応する自然な返信を1件作成してください。自分の直近投稿と同じ言い回しは繰り返さないでください。")
         }
+        // Sampled replies are reference only and are placed before the
+        // thread, with the target repeated last (see
+        // GenerationContext.replyUserPrompt): listing them after the
+        // thread made the model sometimes answer a sampled post from
+        // another conversation instead of the actual reply target.
+        val userPrompt = GenerationContext.replyUserPrompt(
+            timeLine = residentTimeLine(author),
+            targetAuthorLine = buildString {
+                append("返信相手: ${targetAuthor.displayName} (@${targetAuthor.handle}) / 関係性: $relationLabel")
+                if ((!targetAuthor.isHumanOwner || settings.aiReadsHumanBio) && targetAuthor.bio.isNotBlank()) {
+                    append("\n相手の自己紹介: ${targetAuthor.bio.take(120)}")
+                }
+            },
+            historyBlock = history,
+            sampledReplyLines = sampledReplies.map { (post, label) ->
+                GenerationContext.timelineLine(
+                    post, label, budget.surroundingContentChars, clock.nowMs(),
+                    engagementLabel = contextEngagement[post.id],
+                )
+            },
+            threadLines = threadLines,
+            targetReactionsLine = contextEngagement[targetPost.id],
+            imageCaptionLine = if (targetImages.isEmpty()) {
+                targetAnalysis?.imageCaption?.takeIf { it.isNotBlank() }
+            } else {
+                null
+            },
+            targetLine = GenerationContext.timelineLine(
+                targetPost, targetAuthor.displayName, Int.MAX_VALUE, clock.nowMs(),
+                engagementLabel = contextEngagement[targetPost.id],
+            ),
+        )
 
         val generation = generateAndFilterText(
             role = role,
@@ -830,7 +833,11 @@ class AiContentGenerator(
                     ),
                 )
                 lastSafetyFlagged = null
-                extraNote = "\n※前回の案は破棄されました（理由: ${qualityCheck.reason}）。拒否文・謝罪文・メタ発言・説教・まとめは出さず、親投稿や直近投稿と似ていない、定型句のない別の言い回しで書き直してください。ハッシュタグは付けないでください。"
+                extraNote = if (qualityCheck.reason == GeneratedTextGuard.FOREIGN_SCRIPT_REASON) {
+                    "\n※前回の案は無関係な外国語の文字が混入していたため破棄されました。日本語（英単語・英字の固有名詞は可）のみで書き直してください。"
+                } else {
+                    "\n※前回の案は破棄されました（理由: ${qualityCheck.reason}）。拒否文・謝罪文・メタ発言・説教・まとめは出さず、親投稿や直近投稿と似ていない、定型句のない別の言い回しで書き直してください。ハッシュタグは付けないでください。"
+                }
             } else {
             // Stage 1+2: shared pre-publish safety check BEFORE saving as a
             // visible post (same check as human/MCP posts).
