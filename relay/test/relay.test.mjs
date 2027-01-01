@@ -334,6 +334,19 @@ test('returns 503 when the target instance is not connected', async () => {
 test('configFromEnv requires both secret hashes and parses trusted proxy hops', () => {
   assert.throws(() => configFromEnv({}));
   assert.throws(() => configFromEnv({ RELAY_PHONE_SECRET_HASH: PHONE_SECRET_HASH }));
+  assert.throws(() => createRelayServer({
+    port: 0,
+    phoneSecretHash: PHONE_SECRET_HASH,
+    agentSecretHash: PHONE_SECRET_HASH,
+  }));
+  assert.throws(() => configFromEnv({
+    RELAY_PHONE_SECRET_HASH: PHONE_SECRET_HASH,
+    RELAY_AGENT_SECRET_HASH: PHONE_SECRET_HASH,
+  }));
+  assert.throws(() => configFromEnv({
+    RELAY_PHONE_SECRET_HASH: PHONE_SECRET_HASH,
+    RELAY_AGENT_SECRET_HASH: PHONE_SECRET_HASH.toUpperCase(),
+  }));
   assert.throws(() => configFromEnv({
     RELAY_PHONE_SECRET_HASH: PHONE_SECRET_HASH,
     RELAY_AGENT_SECRET_HASH: AGENT_SECRET_HASH,

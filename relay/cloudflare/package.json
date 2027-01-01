@@ -1,0 +1,10 @@
+{
+  "name": "solis-mcp-relay-cloudflare",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Solis MCP relay on Cloudflare Workers with a single Hibernation Durable Object",
+  "scripts": {
+    "test": "node --test"
+  }
+}

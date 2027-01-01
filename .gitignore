@@ -15,3 +15,9 @@ signing/my-*.jks
 *.apk
 *.aab
 *.log
+
+/relay/cloudflare/.wrangler/
+/relay/cloudflare/.dev.vars
+/relay/cloudflare/.dev.vars.*
+/relay/cloudflare/.env
+/relay/cloudflare/.env.*

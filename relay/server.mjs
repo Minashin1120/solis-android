@@ -104,6 +104,9 @@ export function createRelayServer(config = {}) {
   }
   const phoneSecretHashHex = config.phoneSecretHash.toLowerCase();
   const agentSecretHashHex = config.agentSecretHash.toLowerCase();
+  if (phoneSecretHashHex === agentSecretHashHex) {
+    throw new Error('RELAY_PHONE_SECRET_HASH and RELAY_AGENT_SECRET_HASH must be different');
+  }
   const phoneSecretHashBuffer = Buffer.from(phoneSecretHashHex, 'hex');
   const agentSecretHashBuffer = Buffer.from(agentSecretHashHex, 'hex');
   const trustedProxyHops = config.trustedProxyHops ?? 0;
@@ -740,6 +743,9 @@ export function configFromEnv(env) {
   }
   if (!isHex64(env.RELAY_AGENT_SECRET_HASH)) {
     throw new Error('RELAY_AGENT_SECRET_HASH is required and must be a 64-character SHA-256 hex string');
+  }
+  if (env.RELAY_PHONE_SECRET_HASH.toLowerCase() === env.RELAY_AGENT_SECRET_HASH.toLowerCase()) {
+    throw new Error('RELAY_PHONE_SECRET_HASH and RELAY_AGENT_SECRET_HASH must be different');
   }
   const rawPort = env.PORT;
   const port = rawPort === undefined || rawPort === '' ? DEFAULT_PORT : Number(rawPort);

@@ -1,8 +1,10 @@
 # Solis MCP Relay Server
 
-`solis-mcp-relay` is an optional Node.js relay for **MCP relay mode** in Solis. The Android phone opens an outbound WSS connection to the relay, so the app does not need Tailscale/VPN or an inbound port. External agents keep using Streamable HTTP MCP (`POST /mcp`) with Ed25519 signed requests; the relay transports frames only and never replaces Solis's signature, nonce, timestamp, or rate-limit verification.
+`solis-mcp-relay` is an optional relay for **MCP relay mode** in Solis. The Android phone opens an outbound WSS connection to the relay, so the app does not need Tailscale/VPN or an inbound port. External agents keep using Streamable HTTP MCP (`POST /mcp`) with Ed25519 signed requests; the relay transports frames only and never replaces Solis's signature, nonce, timestamp, or rate-limit verification.
 
-Requirements: Node.js 20+ and the single dependency `ws`.
+This directory contains the Node.js relay (`server.mjs`). An equivalent Cloudflare Workers variant lives in `relay/cloudflare/`; see [Cloudflare Workers variant](#cloudflare-workers-variant-relaycloudflare) below.
+
+Node.js relay requirements: Node.js 20+ and the single dependency `ws`.
 
 ## Setup
 
@@ -11,7 +13,7 @@ cd relay
 npm ci --omit=dev
 ```
 
-Generate **two separate** secrets: one for the phone WSS link and one for agents. The server stores **only their SHA-256 hashes** in `RELAY_PHONE_SECRET_HASH` and `RELAY_AGENT_SECRET_HASH`; the plaintext phone secret is entered in Solis only, and the plaintext agent secret is sent by agents in `X-Solis-Relay-Secret`. An agent secret cannot authenticate the phone WebSocket link or replace the phone connection.
+Generate **two separate** secrets: one for the phone WSS link and one for agents. The server stores **only their SHA-256 hashes** in `RELAY_PHONE_SECRET_HASH` and `RELAY_AGENT_SECRET_HASH`; the plaintext phone secret is entered in Solis only, and the plaintext agent secret is sent by agents in `X-Solis-Relay-Secret`. An agent secret cannot authenticate the phone WebSocket link or replace the phone connection. The two hashes must differ; if they are missing, invalid, or equal, the relay fails closed at startup.
 
 ```bash
 PHONE_SECRET="$(openssl rand -base64 48)"
@@ -53,6 +55,51 @@ Example: `RELAY_PHONE_SECRET_HASH=<phone hash> RELAY_AGENT_SECRET_HASH=<agent ha
 ### Residual risk (response integrity)
 
 The relay protects the request path: the phone verifies Solis's Ed25519 request signature over the exact body bytes and signed headers, so a compromised relay cannot forge or tamper with MCP **requests** sent to the phone. MCP **responses** from the phone are not signed in this release; a compromised relay can drop, alter, or fabricate responses returned to an agent. Treat the relay host as trusted for response delivery integrity, or keep using direct tailnet mode when that matters.
+
+**Confidentiality trust boundary**: the relay terminates TLS and forwards frames/HTTP bytes, so the relay operator can read the phone/agent relay secrets at handshake/header time (`hello.secret`, `X-Solis-Relay-Secret`) and can read MCP request and response bodies. Ed25519 protects request authentication and integrity, not confidentiality from the relay; use direct tailnet mode if that trust is not acceptable.
+
+## Cloudflare Workers variant (`relay/cloudflare/`)
+
+`relay/cloudflare/` is an optional Cloudflare Workers implementation of the same relay, with no npm dependencies and no Node process to run. Full per-user deployment, secret generation, app/agent configuration, secret rotation, free-plan notes, and troubleshooting instructions are in [`cloudflare/README.md`](cloudflare/README.md). The Worker accepts `/relay` (WebSocket upgrade), `/mcp` (`POST`), and `/health` (`GET`), and routes `/relay` and `/mcp` to a single fixed-name SQLite-backed Durable Object (`SolisRelayDO`, named `solis-relay`). The phone WebSocket and agent HTTP requests wait in that same Durable Object.
+
+### Setup and deployment (summary)
+
+```bash
+cd relay/cloudflare
+npx wrangler login
+npx wrangler deploy
+npx wrangler secret put RELAY_PHONE_SECRET_HASH
+npx wrangler secret put RELAY_AGENT_SECRET_HASH
+npx wrangler deploy
+```
+
+Generate the two **different** secrets and their SHA-256 hashes as shown in [Setup](#setup) above (macOS: use `shasum -a 256`). Enter **only the 64-character lowercase/uppercase SHA-256 hex hashes** when `wrangler secret put` prompts; never put plaintext secrets, hashes, or an `account_id` in `wrangler.toml`. Both secret variables are required and must be distinct; if either is missing, invalid, or equal to the other, the relay fails closed and accepts no phone or agent authentication. The first `wrangler deploy` creates the Worker and Durable Object migration; until the secrets are set the relay returns `503 Relay not configured`, which is expected, so redeploy after adding the secrets. Optionally set a non-secret `RELAY_INSTANCE_ID` in `[vars]` in `wrangler.toml` (or the Cloudflare dashboard) and redeploy to allow only one device instance.
+
+`wrangler.toml` sets `workers_dev = true`, so `wrangler deploy` publishes at `https://solis-mcp-relay.<your-subdomain>.workers.dev` (a custom domain can be attached in Cloudflare). The first deploy applies the Durable Object migration `new_sqlite_classes = ["SolisRelayDO"]`. `compatibility_date` is `2026-12-22`. `.wrangler/`, `.dev.vars`, `.dev.vars.*`, `.env`, and `.env.*` are gitignored; `.dev.vars` can hold local-development hash values for `npx wrangler dev` and must never be committed.
+
+Then use:
+
+- Phone relay URL: `wss://solis-mcp-relay.<your-subdomain>.workers.dev/relay` with the **phone secret** in Solis **MCP連携設定 → リレー中継（WSS・VPN不要）**.
+- Agent endpoint: `https://solis-mcp-relay.<your-subdomain>.workers.dev/mcp` with the **agent secret** in `X-Solis-Relay-Secret` and the normal signed-request headers plus `X-Solis-Instance-Id`.
+
+### Differences from the Node relay
+
+- **Single Durable Object**: all phone links and agent requests are serialized through one fixed-name Durable Object (`solis-relay`). It uses the Hibernation WebSocket API (`ctx.acceptWebSocket`): per-connection IP/hello/authenticated-instance state is stored with `serializeAttachment` (never any secret), so the object can hibernate while the phone connection stays open. Missing/corrupt attachments fail closed. When a phone reconnects for the same instance, the old attachment is saved with `rejected: true` before the old socket is closed with `4000 Replaced`.
+- **Heartbeat**: the Android client sends WebSocket protocol ping control frames (OkHttp `pingInterval` is 20 seconds). The Cloudflare runtime answers protocol pings with pong automatically without waking a hibernating Durable Object, so no JavaScript ping loop is needed and no `setWebSocketAutoResponse` text pair is configured.
+- **Hello timeout**: the 10-second hello deadline is stored in the WebSocket attachment and enforced by a Durable Object alarm, which still fires after hibernation. The same close codes as the Node relay are used (`4001`, `4003`, `4008`, `4029`, `4400`, `1009`, `1013`, `4000`).
+- **Rate limits**: per-IP request windows and authentication-failure buckets are stored in Durable Object SQLite storage, so they survive hibernation. A correct phone or agent secret is still accepted even when the failure bucket is full (and clears it). The client IP is always `CF-Connecting-IP`; `RELAY_TRUSTED_PROXY_HOPS` is not used.
+- **In-flight limit**: the 8 concurrent requests per instance limit is checked before reading the body and tracked in memory. An HTTP request waiting for the phone's response keeps the Durable Object active (no hibernation while in flight); if the object restarts, those HTTP requests fail and the in-memory slots reset rather than leaking. The 4 MiB body limit is enforced while streaming the request body, and the 8 MiB frame limit is enforced on outbound frames and incoming text frames.
+- **Connection limits**: 64 total and 8 per IP are tracked from active WebSocket attachments. Connection count replacement marks the old attachment rejected before closing.
+- **Frame receipt limitation**: Cloudflare's WebSocket runtime can deliver a message of up to 32 MiB to the handler before this Worker checks the 8 MiB frame / 16 KiB pre-hello limits, so an unauthenticated client can send a large frame before being closed with `1009`. The Node relay sets `maxPayload: 8 MiB` at the WebSocket server. Connection limits and the 10-second hello timeout still apply; add Cloudflare WAF/edge limits if exposed to hostile traffic.
+- **Free plan and resource limits**: Workers Free has daily limits (at audit time: 100,000 requests/day account-wide, 10 ms CPU per invocation, SQLite rows read 5,000,000/day, SQLite rows written 100,000/day, duration 13,000 GB-s/day, 5 GB storage), resetting at 00:00 UTC; exceeding them makes operations fail until the reset. This relay writes to the `rate_limits` SQLite table on every authenticated request and authentication failure, consuming rows-written budget, and Base64 processing of up to 4 MiB bodies can exceed the 10 ms CPU limit (`1102`). Use the Paid plan for public exposure/larger payloads and check Cloudflare's current pricing/limits pages. See [`cloudflare/README.md`](cloudflare/README.md) for details.
+- **Platform-managed HTTP settings**: Node's HTTP header/keep-alive/max-connection server settings are handled by Cloudflare's edge in the Workers variant; the 30-second relay response timeout (`504`), request body/frame sizes, IP rate limits, and hello timeout still apply. The Workers variant has no explicit application-level request-body read timeout and relies on platform timeouts.
+- **Logs**: the same structured fields (`ts`, `event`, `status`, `size`) are emitted and bodies, secrets, signatures, and nonces are never logged.
+
+### Residual risk (same as Node relay)
+
+MCP **requests** are protected by Solis's Ed25519 verification of the exact body bytes and signed headers, so a compromised relay or Worker cannot forge or tamper with requests sent to the phone. MCP **responses** from the phone are not signed in this release; a compromised relay or Worker can drop, alter, or fabricate responses returned to an agent. Treat the relay host as trusted for response delivery integrity, or keep using direct tailnet mode when that matters.
+
+**Confidentiality trust boundary**: the relay terminates TLS and forwards frames/HTTP bytes, so the relay operator can read the phone/agent relay secrets at handshake/header time and can read MCP request and response bodies. For the Cloudflare Workers variant, the Cloudflare account and edge are part of that trusted boundary. Ed25519 protects request authentication and integrity, not confidentiality from the relay/Cloudflare; use direct tailnet mode if that trust is not acceptable.
 
 ## Reverse proxy (Apache, and Apache + Cloudflare)
 
@@ -128,7 +175,17 @@ Also make sure the reverse proxy/CDN access logs do not record authentication he
 
 ## Tests
 
+Node relay tests:
+
 ```bash
+cd relay
 npm ci
+node --test
+```
+
+Cloudflare Workers pure-logic tests need no dependency installation and are also run in CI:
+
+```bash
+cd relay/cloudflare
 node --test
 ```
