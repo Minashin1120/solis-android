@@ -2,6 +2,12 @@
 
 リリースノートはMarkdown形式で、絵文字は使わない。各リリースは次のテンプレートで記録する。
 
+## v1.0.22
+do not mark posts adult from moderation score alone
+
+### 詳細
+- fix: do not mark posts adult from moderation score alone
+
 ## v1.0.21
 pass moderation check before circuit breaker 403 test
 
