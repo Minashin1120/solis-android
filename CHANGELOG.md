@@ -2,6 +2,14 @@
 
 リリースノートはMarkdown形式で、絵文字は使わない。各リリースは次のテンプレートで記録する。
 
+## v1.0.21
+pass moderation check before circuit breaker 403 test
+
+### 詳細
+- test: pass moderation check before circuit breaker 403 test
+- feat: warn in setup when OpenAI API (Moderation) is not configured
+- feat: aggression/rebuttal/NSFW sliders and OpenAI/Anthropic routing gate
+
 ## v1.0.20
 implement deleteHumanOwner in FakeAccountDao
 
