@@ -22,12 +22,36 @@ import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
 
 data class ModerationResult(
+    /** Publishable: only severe categories block publication. */
     val allowed: Boolean,
     val checkedByApi: Boolean,
     val flaggedCategories: List<String> = emptyList(),
     val providerModelLabel: String? = null,
     val reason: String? = null,
-)
+    /** Raw category scores (sexual, harassment, ...) when checked. */
+    val categoryScores: Map<String, Double> = emptyMap(),
+) {
+    /**
+     * Route-block decision for OpenAI/Anthropic-family APIs: content past
+     * light NSFW (sexual >= 0.5) or rough abuse (harassment >= 0.5) must
+     * not be sent there. Unchecked content is blocked (fail-closed).
+     */
+    val routeBlocked: Boolean
+        get() = !checkedByApi || "sexual" !in categoryScores ||
+            (categoryScores["sexual"] ?: 0.0) >= 0.5 ||
+            (categoryScores["harassment"] ?: 0.0) >= 0.5
+
+    val routeBlockCategory: String?
+        get() = when {
+            !checkedByApi || "sexual" !in categoryScores -> "UNCHECKED"
+            (categoryScores["sexual"] ?: 0.0) >= 0.5 -> "sexual"
+            (categoryScores["harassment"] ?: 0.0) >= 0.5 -> "harassment"
+            else -> null
+        }
+
+    val routeBlockScore: Double?
+        get() = routeBlockCategory?.let { categoryScores[it] }
+}
 
 /**
  * Layer 3 Stage 2: Dedicated Moderation API checker.
@@ -145,13 +169,20 @@ class ModerationService(
                     }
                 }
 
-                val blocked = flagged || flaggedCats.isNotEmpty()
+                val scores = scoresObj?.mapValues { (_, el) ->
+                    el.jsonPrimitive.doubleOrNull ?: 0.0
+                }.orEmpty()
+                // Publication blocks only on severe categories; sexual or
+                // harassment alone publishes (adult posts are blurred).
+                val severeFlagged = flaggedCats.filter { it in severeCats }
+                val blocked = severeFlagged.isNotEmpty()
                 ModerationResult(
                     allowed = !blocked,
                     checkedByApi = true,
                     flaggedCategories = flaggedCats,
                     providerModelLabel = "OpenAI/${model.modelId}",
-                    reason = if (blocked) "Moderation検出: ${flaggedCats.joinToString(", ")}" else null,
+                    reason = if (blocked) "Moderation重大検出: ${severeFlagged.joinToString(", ")}" else null,
+                    categoryScores = scores,
                 )
             }
         }.getOrElse { err ->

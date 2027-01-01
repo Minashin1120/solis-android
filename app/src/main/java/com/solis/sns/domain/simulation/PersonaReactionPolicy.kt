@@ -15,6 +15,10 @@ object PersonaReactionPolicy {
     data class Judgment(
         /** 0..1 how much this resident cares about / agrees with the post. */
         val affinity: Double,
+        /** 0..1 interest in the topic, separated from agreement. */
+        val interest: Double = 0.0,
+        /** 0..1 agreement with the post, separated from interest. */
+        val agreement: Double = 0.5,
         val likeProbability: Double,
         val repostProbability: Double,
         val replyProbability: Double,
@@ -28,6 +32,10 @@ object PersonaReactionPolicy {
         notes: List<PersonaInterestNote>,
         postTopics: List<String>,
         analysis: PostAnalysisEntity?,
+        traits: ResidentTraits? = null,
+        rebuttalPercent: Int = 30,
+        nsfwPercent: Int = 0,
+        isAdultPost: Boolean = false,
     ): Judgment {
         val topics = postTopics.map { it.lowercase() }.toSet()
         val likes = (interestTopics + notes.filter { it.kind == "like" && it.freshness != "fading" }
@@ -61,16 +69,43 @@ object PersonaReactionPolicy {
         }
         affinity = affinity.coerceIn(0.0, 1.0)
 
+        // Interest vs agreement, separated: high interest + low agreement
+        // drives rebuttal replies/quotes scaled by the rebuttal slider and
+        // the resident's rebuttal tendency. Low interest stays ignore.
+        var interest = when {
+            likeHits == 0 -> 0.15
+            likeHits == 1 -> 0.65
+            else -> 0.85
+        }
+        if (isAdultPost) {
+            val adultInterest = traits?.adultInterest ?: 0.0
+            interest = if (nsfwPercent <= 0) interest * 0.3
+            else (interest * 0.4 + adultInterest * (nsfwPercent / 100.0)).coerceIn(0.0, 1.0)
+        }
+        var agreement = 0.5
+        if (analysis != null) {
+            agreement = (0.35 + 0.35 * analysis.relatability +
+                0.30 * ((analysis.sentiment + 1.0) / 2.0) -
+                0.25 * analysis.controversy).coerceIn(0.0, 1.0)
+        }
+        if (dislikeHits > 0) agreement = (agreement - 0.3 * dislikeHits).coerceIn(0.0, 1.0)
+        val rebuttalDrive = interest * (1.0 - agreement) *
+            (rebuttalPercent.coerceIn(0, 100) / 100.0) *
+            (0.3 + 0.7 * (traits?.rebuttalTendency ?: 0.5))
+
         val conversational = analysis?.conversational ?: 0.5
         val activity = resident.activityLevel.coerceIn(0.0, 1.0)
         return Judgment(
             affinity = affinity,
+            interest = interest,
+            agreement = agreement,
             likeProbability = (0.04 + 0.80 * affinity).coerceIn(0.0, 0.92),
             repostProbability = (0.01 + 0.42 * affinity).coerceIn(0.0, 0.55),
             replyProbability = (0.03 + 0.38 * affinity + 0.22 * conversational * affinity +
-                0.10 * activity * conversational).coerceIn(0.0, 0.75),
+                0.10 * activity * conversational + 0.55 * rebuttalDrive).coerceIn(0.0, 0.9),
             followProbability = (0.02 + 0.38 * affinity).coerceIn(0.0, 0.50),
             notInterestedProbability = when {
+                isAdultPost && (traits?.adultInterest ?: 0.0) < 0.3 -> 0.35
                 dislikeHits > 0 -> 0.30
                 likeHits > 0 -> 0.01
                 affinity >= 0.35 -> 0.03

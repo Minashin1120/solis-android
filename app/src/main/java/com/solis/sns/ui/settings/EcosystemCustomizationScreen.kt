@@ -156,6 +156,16 @@ fun EcosystemCustomizationScreen(
                     valueRange = 0f..50f,
                 )
             }
+            Text("攻撃性: ${s.aggressionPercent}%", style = MaterialTheme.typography.bodySmall)
+            Slider(value = s.aggressionPercent.toFloat(), onValueChange = { v -> viewModel.updateSettings { it.copy(aggressionPercent = v.toInt().coerceIn(0, 100)) } }, valueRange = 0f..100f)
+            Text("反論反応: ${s.rebuttalPercent}%", style = MaterialTheme.typography.bodySmall)
+            Slider(value = s.rebuttalPercent.toFloat(), onValueChange = { v -> viewModel.updateSettings { it.copy(rebuttalPercent = v.toInt().coerceIn(0, 100)) } }, valueRange = 0f..100f)
+            Text("NSFW: ${s.nsfwPercent}%（0で新規の成人話題生成だけ停止）", style = MaterialTheme.typography.bodySmall)
+            Slider(value = s.nsfwPercent.toFloat(), onValueChange = { v -> viewModel.updateSettings { it.copy(nsfwPercent = v.toInt().coerceIn(0, 100)) } }, valueRange = 0f..100f)
+            Text("罵倒寄りまで行く新規住民の割合: ${s.abusiveResidentPercent}%", style = MaterialTheme.typography.bodySmall)
+            Slider(value = s.abusiveResidentPercent.toFloat(), onValueChange = { v -> viewModel.updateSettings { it.copy(abusiveResidentPercent = v.toInt().coerceIn(0, 100)) } }, valueRange = 0f..100f)
+            Text("攻撃性の最大水準: ${s.maxAggressionLevel}（3=かなり荒い罵倒まで）", style = MaterialTheme.typography.bodySmall)
+            Slider(value = s.maxAggressionLevel.toFloat(), onValueChange = { v -> viewModel.updateSettings { it.copy(maxAggressionLevel = v.toInt().coerceIn(0, 3)) } }, valueRange = 0f..3f, steps = 2)
             Text("出現を許可するスパイス属性（6種を個別ON/OFF）", style = MaterialTheme.typography.labelMedium)
             ProviderSafetyPolicy.ALL_SPICE_ARCHETYPES.forEach { archId ->
                 val spec = PersonaArchetypes.spiceSpecs[archId]
@@ -208,7 +218,7 @@ fun EcosystemCustomizationScreen(
                 onValueChange = { v -> viewModel.updateSettings { it.copy(viralMaxRepostsPerPost = v.toInt()) } },
                 valueRange = 5f..80f,
             )
-            Text("スレッド返信深さ上限: ${s.maxThreadDepth}段", style = MaterialTheme.typography.bodySmall)
+            Text("スレッド減衰の基準深さ: ${s.maxThreadDepth}段（上限ではなく確率減衰）", style = MaterialTheme.typography.bodySmall)
             Slider(
                 value = s.maxThreadDepth.toFloat(),
                 onValueChange = { v -> viewModel.updateSettings { it.copy(maxThreadDepth = v.toInt()) } },

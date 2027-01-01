@@ -7,7 +7,7 @@ class SolisDatabaseMigrationTest {
 
     @Test
     fun `schema version 11 is covered by explicit migrations`() {
-        assertEquals(11, SolisDatabase.SCHEMA_VERSION)
+        assertEquals(12, SolisDatabase.SCHEMA_VERSION)
         assertEquals(1, SolisDatabase.MIGRATION_1_2.startVersion)
         assertEquals(2, SolisDatabase.MIGRATION_1_2.endVersion)
         assertEquals(2, SolisDatabase.MIGRATION_2_3.startVersion)

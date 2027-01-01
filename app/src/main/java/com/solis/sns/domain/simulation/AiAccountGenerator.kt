@@ -197,7 +197,9 @@ class AiAccountGenerator(
                 ?: activeHoursPreset
         }
 
-        val personaJson = json.encodeToString(
+        val traits = ResidentTraits.draw(settings, random)
+        val personaJson = ResidentTraits.mergeIntoPersonaJson(
+            json.encodeToString(
             GeneratedPersonaJson(
                 displayName = displayName,
                 handle = uniqueHandle,
@@ -211,6 +213,8 @@ class AiAccountGenerator(
                 activeHours = activeHours,
                 instantResponder = instantResponder,
             ),
+            ),
+            traits,
         )
 
         val account = AccountEntity(

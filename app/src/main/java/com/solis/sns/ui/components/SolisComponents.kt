@@ -1,6 +1,7 @@
 package com.solis.sns.ui.components
 
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.ui.draw.blur
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -525,16 +526,43 @@ fun PostCard(
                 }
 
                 Spacer(Modifier.height(4.dp))
-                MentionLinkedText(
-                    content = post.content,
-                    authorId = post.authorId,
-                    accounts = mentionAccounts,
-                    onMentionClick = onMentionClick,
-                )
-
-                if (mediaPaths.isNotEmpty()) {
-                    Spacer(Modifier.height(8.dp))
-                    PostMediaGrid(mediaPaths = mediaPaths)
+                // Adult posts are blurred until tapped to reveal.
+                var adultRevealed by remember(post.id) { mutableStateOf(false) }
+                val adultBlurred = post.isAdult && !adultRevealed
+                Box(
+                    modifier = if (adultBlurred) {
+                        Modifier.clickable { adultRevealed = true }
+                    } else {
+                        Modifier
+                    },
+                ) {
+                    Column(
+                        modifier = if (adultBlurred) Modifier.blur(12.dp) else Modifier,
+                    ) {
+                        MentionLinkedText(
+                            content = post.content,
+                            authorId = post.authorId,
+                            accounts = mentionAccounts,
+                            onMentionClick = onMentionClick,
+                        )
+                        if (mediaPaths.isNotEmpty()) {
+                            Spacer(Modifier.height(8.dp))
+                            PostMediaGrid(mediaPaths = mediaPaths)
+                        }
+                    }
+                    if (adultBlurred) {
+                        Text(
+                            text = "成人向け投稿（タップで表示）",
+                            style = MaterialTheme.typography.labelMedium,
+                            modifier = Modifier
+                                .align(Alignment.Center)
+                                .background(
+                                    MaterialTheme.colorScheme.surface.copy(alpha = 0.85f),
+                                    RoundedCornerShape(8.dp),
+                                )
+                                .padding(horizontal = 10.dp, vertical = 6.dp),
+                        )
+                    }
                 }
 
                 if (post.quoteOfPostId != null) {

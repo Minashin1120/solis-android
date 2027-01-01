@@ -94,6 +94,13 @@ class SolisAppContainer(
                 body = "API保護のため $providerName を一時停止しました ($reason)",
             )
         },
+        routeBlockHistoryDao = database.routeBlockHistoryDao(),
+        onRouteBlocked = { route, targetLabel, category ->
+            notificationHelper.notifySafetyAlert(
+                title = "Solis 遮断: $route",
+                body = "$targetLabel へ送らず遮断しました ($category)。履歴は設定のモデレーション履歴で確認できます",
+            )
+        },
     )
 
     val feedRankingEngine = FeedRankingEngine()

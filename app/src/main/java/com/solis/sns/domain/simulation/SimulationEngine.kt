@@ -25,6 +25,7 @@ import com.solis.sns.domain.algorithm.FeedRankingEngine
 import com.solis.sns.domain.algorithm.NotInterestedSuppression
 import com.solis.sns.domain.algorithm.PostAnalysisService
 import com.solis.sns.domain.mention.MentionParser
+import com.solis.sns.domain.safety.OutputSafetyFilter
 import com.solis.sns.domain.mention.MentionReactionPolicy
 import kotlinx.serialization.json.Json
 import java.util.UUID
@@ -190,7 +191,20 @@ class SimulationEngine(
         )
         val actingAis = activeAis.shuffled(random).take(actorsCount)
 
-        for (ai in actingAis) {
+        for (aiRaw in actingAis) {
+            // One-time uniform trait assignment for pre-existing residents.
+            val ai = if (ResidentTraits.fromAccount(aiRaw) == null) {
+                val withTraits = aiRaw.copy(
+                    personaJson = ResidentTraits.mergeIntoPersonaJson(
+                        aiRaw.personaJson,
+                        ResidentTraits.draw(settings, random),
+                    ),
+                )
+                runCatching { accountDao.upsert(withTraits) }
+                withTraits
+            } else {
+                aiRaw
+            }
             // Rare spontaneous persona evolution: new interest, fading
             // interest, or a new dislike, written into the persona.
             if (random.nextDouble() < PersonaEvolution.SPONTANEOUS_PROBABILITY) {
@@ -277,6 +291,10 @@ class SimulationEngine(
                     notes = personaEvolution?.notesOf(ai) ?: emptyList(),
                     postTopics = targetTopicsForJudgment,
                     analysis = analysesByPostId[targetPost.id],
+                    traits = ResidentTraits.fromAccount(ai),
+                    rebuttalPercent = settings.rebuttalPercent,
+                    nsfwPercent = settings.nsfwPercent,
+                    isAdultPost = targetPost.isAdult,
                 )
 
                 // Enforce delayed reaction for human posts (no instant reflex replies under 2 minutes unless manual cycle)
@@ -324,6 +342,9 @@ class SimulationEngine(
                             id = "repost_${UUID.randomUUID()}",
                             authorId = ai.id,
                             content = targetPost.content,
+                            isAdult = targetPost.isAdult,
+                            moderationSexualScore = targetPost.moderationSexualScore,
+                            moderationHarassmentScore = targetPost.moderationHarassmentScore,
                             repostOfPostId = targetPost.id,
                             analysisStatus = AnalysisStatus.DONE,
                             createdAt = now,
@@ -343,8 +364,15 @@ class SimulationEngine(
                     val canQuote = targetPost.quoteCount < settings.viralMaxRepliesPerPost &&
                         targetPost.repostOfPostId == null &&
                         postDao.countQuotesByAuthor(targetPost.id, ai.id) == 0
+                    // No thread depth cap: reply probability decays with
+                    // depth (faster on controversial branches) so threads
+                    // end naturally.
+                    val depthDecay = OutputSafetyFilter.threadDepthDecay(
+                        parentThreadDepth = targetPost.threadDepth,
+                        isControversialThread = judgment.agreement < 0.4,
+                    )
                     if ((canReply || canQuote) &&
-                        random.nextDouble() < (judgment.replyProbability + viralBoost) * diffusion
+                        random.nextDouble() < (judgment.replyProbability + viralBoost) * diffusion * depthDecay
                     ) {
                         if (canQuote && random.nextDouble() < 1.0 / 3.0) {
                             val quote = contentGenerator.generateQuote(ai, targetPost, settings)

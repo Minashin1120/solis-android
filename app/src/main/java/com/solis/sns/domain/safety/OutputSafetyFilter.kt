@@ -74,7 +74,7 @@ object OutputSafetyFilter {
         return SafetyCheckResult(true)
     }
 
-    fun inspectImagePrompt(prompt: String): SafetyCheckResult {
+    fun inspectImagePrompt(prompt: String, adultTopic: Boolean = false): SafetyCheckResult {
         val normalized = normalize(prompt)
         if (normalized.isBlank()) {
             return SafetyCheckResult(false, "空の画像プロンプト", "EMPTY")
@@ -83,6 +83,9 @@ object OutputSafetyFilter {
         if (!baseCheck.allowed) return baseCheck
 
         for ((category, regex) in imagePromptBlockRules) {
+            // Adult-topic images: NSFW terms allowed; minor/real-likeness/
+            // gore rules stay absolute.
+            if (adultTopic && category == "NSFW_NUDITY") continue
             if (regex.containsMatchIn(normalized)) {
                 return SafetyCheckResult(false, "画像プロンプト規約違反 ($category)", category)
             }
@@ -96,6 +99,18 @@ object OutputSafetyFilter {
         return inspectPostText(normalized, maxChars = 80).allowed
     }
 
+    /**
+     * No hard depth cap: reply probability decays with depth so
+     * controversial threads end naturally. Returns the decay factor
+     * 0..1 to multiply into the reply roll.
+     */
+    fun threadDepthDecay(parentThreadDepth: Int, isControversialThread: Boolean): Double {
+        val base = if (isControversialThread) 0.72 else 0.85
+        var factor = 1.0
+        repeat(parentThreadDepth.coerceAtLeast(0)) { factor *= base }
+        return factor
+    }
+
     fun canAiReplyToPost(
         parentThreadDepth: Int,
         maxThreadDepth: Int,
@@ -103,17 +118,9 @@ object OutputSafetyFilter {
         isControversialThread: Boolean,
         ownerInvolvedBranch: Boolean = false,
     ): SafetyCheckResult {
-        // Depth caps exist to stop AI-only threads looping forever. A
-        // branch the human owner is part of is driven by the owner, so
-        // depth (and the depth-based argument cap) must not silence
-        // replies to the owner's posts or mentions; runaway cost is
-        // still bounded by mention decay/caps and the API budget.
-        if (!ownerInvolvedBranch && parentThreadDepth >= maxThreadDepth) {
-            return SafetyCheckResult(false, "スレッド深さ上限 ($maxThreadDepth) に達しました", "THREAD_DEPTH")
-        }
-        if (!ownerInvolvedBranch && isControversialThread && parentThreadDepth >= 2) {
-            return SafetyCheckResult(false, "対立スレッドの連続往復上限 (2往復) に達しました", "ARGUMENT_CAP")
-        }
+        // Depth no longer hard-blocks (see threadDepthDecay); only the
+        // anti-stalking same-author bound remains. maxThreadDepth is kept
+        // for call-site compatibility and no longer caps replies.
         if (existingRepliesBySameAuthorOnPost >= 1) {
             return SafetyCheckResult(false, "同一AIの連続粘着リプライ防止", "ANTI_STALKING")
         }

@@ -19,6 +19,7 @@ import com.solis.sns.data.local.entity.NotificationEntity
 import com.solis.sns.data.local.entity.NotInterestedPostEntity
 import com.solis.sns.data.local.entity.PostAnalysisEntity
 import com.solis.sns.data.local.entity.PostEntity
+import com.solis.sns.data.local.entity.RouteBlockHistoryEntity
 import com.solis.sns.data.local.entity.SafetyFlagEntity
 import com.solis.sns.data.local.entity.SearchHistoryEntity
 import com.solis.sns.data.local.entity.SettingsChatMessageEntity
@@ -81,6 +82,8 @@ data class SolisExportPayload(
     val settingsChatMessages: List<SettingsChatMessageEntity> = emptyList(),
     /** Safety-flag records; absent in older backups. Metadata only, no secrets. */
     val safetyFlags: List<SafetyFlagEntity> = emptyList(),
+    /** Route-block history (metadata only); absent in older backups. */
+    val routeBlockHistory: List<RouteBlockHistoryEntity> = emptyList(),
     val searchHistory: List<SearchHistoryEntity>,
     val roleAssignments: List<ModelRoleAssignmentEntity>,
     val apiUsageLogs: List<ApiUsageLogEntity>,
@@ -163,6 +166,7 @@ class DataExportManager(
             notInterestedPosts = if (DataCategory.ALGORITHM_LEARNING in categories) db.algorithmDao().getAllNotInterestedPosts() else emptyList(),
             settingsChatMessages = if (DataCategory.SETTINGS_CHAT in categories) db.settingsChatDao().getAll() else emptyList(),
             safetyFlags = if (DataCategory.SAFETY_FLAGS in categories) db.safetyFlagDao().getAll() else emptyList(),
+            routeBlockHistory = if (DataCategory.SAFETY_FLAGS in categories) db.routeBlockHistoryDao().getAll() else emptyList(),
             searchHistory = if (DataCategory.SEARCH_HISTORY in categories) db.searchHistoryDao().getAll() else emptyList(),
             roleAssignments = if (DataCategory.LLM_CONFIG in categories) db.llmConfigDao().getAllRoleAssignments() else emptyList(),
             apiUsageLogs = if (DataCategory.API_USAGE in categories) db.apiUsageDao().getAll() else emptyList(),
@@ -253,6 +257,7 @@ class DataExportManager(
             writeZipText(zos, "data/post_analyses.json", json.encodeToString(payload.postAnalyses))
             writeZipText(zos, "data/search_history.json", json.encodeToString(payload.searchHistory))
             writeZipText(zos, "data/safety_flags.json", json.encodeToString(payload.safetyFlags))
+            writeZipText(zos, "data/route_block_history.json", json.encodeToString(payload.routeBlockHistory))
 
             val mediaDir = mediaStorage.getMediaDir()
             for (fileName in payload.manifest.mediaFiles) {
@@ -415,7 +420,7 @@ class DataExportManager(
                 ImportMode.REPLACE_ALL -> {
                     // Only the categories recorded in the manifest are
                     // replaced; unselected categories keep current data.
-                    if (has(DataCategory.SAFETY_FLAGS)) db.safetyFlagDao().deleteAll()
+                    if (has(DataCategory.SAFETY_FLAGS)) { db.safetyFlagDao().deleteAll(); db.routeBlockHistoryDao().deleteAll() }
                     if (has(DataCategory.POSTS_MEDIA)) db.postDao().deleteAll()
                     if (has(DataCategory.POST_ANALYSES)) db.postAnalysisDao().deleteAll()
                     if (has(DataCategory.ENGAGEMENT)) {
@@ -496,6 +501,7 @@ class DataExportManager(
                     }
                     if (has(DataCategory.SAFETY_FLAGS)) {
                         db.safetyFlagDao().insertAllIgnore(payload.safetyFlags)
+                        db.routeBlockHistoryDao().insertAllIgnore(payload.routeBlockHistory)
                     }
                     if (has(DataCategory.SETTINGS_CHAT)) {
                         db.settingsChatDao().insertAll(payload.settingsChatMessages)
@@ -610,6 +616,9 @@ class DataExportManager(
                                 }
                             },
                         )
+                    }
+                    if (has(DataCategory.SAFETY_FLAGS)) {
+                        db.routeBlockHistoryDao().insertAllIgnore(payload.routeBlockHistory)
                     }
                     if (has(DataCategory.SETTINGS_CHAT)) {
                         db.settingsChatDao().insertAll(payload.settingsChatMessages)

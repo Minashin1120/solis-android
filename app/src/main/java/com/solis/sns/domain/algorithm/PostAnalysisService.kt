@@ -151,6 +151,17 @@ class PostAnalysisService(
             return null
         }
 
+        // Persist moderation scores; sexual >= 0.5 marks the post adult
+        // (blurred UI) without blocking publication.
+        if (preCheck.sexualScore != null || preCheck.harassmentScore != null) {
+            postDao.upsert(
+                post.copy(
+                    isAdult = post.isAdult || (preCheck.sexualScore ?: 0.0) >= 0.5,
+                    moderationSexualScore = preCheck.sexualScore,
+                    moderationHarassmentScore = preCheck.harassmentScore,
+                ),
+            )
+        }
         val role = if (imageInputs.isNotEmpty()) ModelRole.IMAGE_VISION_ANALYSIS else ModelRole.POST_TEXT_ANALYSIS
         val systemPrompt = SafetyConstitution.CORE_SYSTEM_CONSTITUTION + "\n" + """
 あなたはSNS投稿のアルゴリズム分析エンジンです。与えられた投稿（および添付画像があればその内容）を分析し、必ず有効な JSON オブジェクトのみを返してください。

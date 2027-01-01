@@ -10,6 +10,9 @@ import com.solis.sns.data.llm.provider.ModerationService
 import com.solis.sns.data.llm.provider.OpenAiCompatibleProvider
 import com.solis.sns.data.llm.provider.XaiGrokProvider
 import com.solis.sns.data.local.dao.LlmConfigDao
+import com.solis.sns.data.local.dao.RouteBlockHistoryDao
+import com.solis.sns.data.local.entity.RouteBlockHistoryEntity
+import java.util.UUID
 import com.solis.sns.data.local.entity.LlmModelConfigEntity
 import com.solis.sns.data.local.entity.LlmProviderEntity
 import com.solis.sns.data.local.entity.ModelCapability
@@ -52,6 +55,8 @@ class LlmRouter(
     private val openAiCompatibleProvider: OpenAiCompatibleProvider,
     private val moderationService: ModerationService,
     private val onCircuitBreakerTripped: (providerName: String, reason: String) -> Unit = { _, _ -> },
+    private val routeBlockHistoryDao: RouteBlockHistoryDao? = null,
+    private val onRouteBlocked: (route: String, targetLabel: String, category: String) -> Unit = { _, _, _ -> },
 ) {
     suspend fun completeForRole(
         role: String,
@@ -67,15 +72,93 @@ class LlmRouter(
             preferredModelConfigId = preferredModelConfigId,
             requiredArchetype = requiredArchetype,
             requireVision = requireVision,
-        ) ?: throw LlmCallException.NoAvailableModel("役割 $role に利用可能な稼働中モデルがありません")
+            excludeRouteBlockedFamilies = request.excludeRouteBlockedFamilies,
+        ) ?: run {
+            if (request.excludeRouteBlockedFamilies) {
+                recordRouteBlock(role, "adult-topic", "ADULT_TOPIC", null, "SKIPPED")
+            }
+            throw LlmCallException.NoAvailableModel("役割 $role に利用可能な稼働中モデルがありません")
+        }
 
+        val gated = gateRouteBlocked(role, target, request, requiredArchetype, requireVision)
         return executeTextCall(
-            target = target,
+            target = gated,
             purpose = role,
             request = request,
             settings = settings,
             isHumanTriggered = isHumanTriggered,
         )
+    }
+
+    /**
+     * Premise specification: content past light NSFW (sexual >= 0.5) or
+     * rough abuse (harassment >= 0.5), and unchecked content, never goes
+     * to OpenAI/Anthropic-family APIs (OpenRouter upstream included).
+     * Generation is skipped; other routes reroute to another provider or
+     * stop. Settings/algorithm chats never pass through here.
+     */
+    private suspend fun gateRouteBlocked(
+        role: String,
+        target: ResolvedModelTarget,
+        request: LlmRequest,
+        requiredArchetype: String,
+        requireVision: Boolean,
+    ): ResolvedModelTarget {
+        if (!ProviderSafetyPolicy.isRouteBlockedFamily(target.provider.providerType, target.model.modelId)) {
+            return target
+        }
+        val userText = request.messages.filter { it.role != "system" }
+            .joinToString("\n") { it.text }
+        val images = request.messages.flatMap { it.images }
+        val mod = moderateIfConfigured(userText, images)
+        if (!mod.routeBlocked) return target
+        val category = mod.routeBlockCategory ?: "UNCHECKED"
+        val label = "${target.provider.displayName}/${target.model.modelId}"
+        val isGeneration = role == ModelRole.POST_GENERATION_GENERAL ||
+            role == ModelRole.POST_GENERATION_SPICE
+        if (isGeneration) {
+            recordRouteBlock(role, label, category, mod.routeBlockScore, "SKIPPED")
+            throw LlmCallException.NoAvailableModel(
+                "遮断対象コンテンツのため生成をスキップしました ($category)",
+            )
+        }
+        val alternative = roleRoutingManager.resolveForRole(
+            role = role,
+            requiredArchetype = requiredArchetype,
+            requireVision = requireVision,
+            excludeRouteBlockedFamilies = true,
+        )
+        if (alternative == null) {
+            recordRouteBlock(role, label, category, mod.routeBlockScore, "STOPPED")
+            throw LlmCallException.NoAvailableModel(
+                "遮断対象コンテンツの代替プロバイダーがないため停止しました ($category)",
+            )
+        }
+        recordRouteBlock(role, label, category, mod.routeBlockScore, "REROUTED")
+        return alternative
+    }
+
+    private suspend fun recordRouteBlock(
+        route: String,
+        targetLabel: String,
+        category: String,
+        score: Double?,
+        outcome: String,
+    ) {
+        runCatching {
+            routeBlockHistoryDao?.insert(
+                RouteBlockHistoryEntity(
+                    id = UUID.randomUUID().toString(),
+                    route = route,
+                    targetLabel = targetLabel,
+                    category = category,
+                    score = score,
+                    outcome = outcome,
+                    createdAt = clock.nowMs(),
+                ),
+            )
+        }
+        onRouteBlocked(route, targetLabel, category)
     }
 
     /**
@@ -153,8 +236,30 @@ class LlmRouter(
         request: ImageGenRequest,
         settings: SolisSettings,
     ): RoutedImageResult {
-        val target = roleRoutingManager.resolveForRole(role = ModelRole.IMAGE_GENERATION)
+        var target = roleRoutingManager.resolveForRole(role = ModelRole.IMAGE_GENERATION, excludeRouteBlockedFamilies = request.adultTopic)
             ?: throw LlmCallException.NoAvailableModel("画像生成役割に利用可能なモデルがありません")
+        if (ProviderSafetyPolicy.isRouteBlockedFamily(target.provider.providerType, target.model.modelId)) {
+            val mod = moderateIfConfigured(request.prompt)
+            if (mod.routeBlocked) {
+                val label = "${target.provider.displayName}/${target.model.modelId}"
+                val alternative = roleRoutingManager.resolveForRole(
+                    role = ModelRole.IMAGE_GENERATION,
+                    excludeRouteBlockedFamilies = true,
+                )
+                if (alternative == null) {
+                    recordRouteBlock(
+                        ModelRole.IMAGE_GENERATION, label,
+                        mod.routeBlockCategory ?: "UNCHECKED", mod.routeBlockScore, "STOPPED",
+                    )
+                    throw LlmCallException.NoAvailableModel("遮断対象のため画像生成を停止しました")
+                }
+                recordRouteBlock(
+                    ModelRole.IMAGE_GENERATION, label,
+                    mod.routeBlockCategory ?: "UNCHECKED", mod.routeBlockScore, "REROUTED",
+                )
+                target = alternative
+            }
+        }
 
         val apiKey = cipher.decrypt(target.provider.encryptedApiKey)
         val estimate = TokenEstimator.estimateImageGeneration(target.model, request.prompt)

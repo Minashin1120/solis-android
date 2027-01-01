@@ -223,6 +223,56 @@ object SettingsRegistry {
             get = { it.customSpicePercent },
             set = { s, v -> s.copy(customSpicePercent = v.coerceIn(0, 50)) },
         ))
+        add(int(
+            key = "aggressionPercent",
+            category = SettingCategory.CONTENT,
+            nameJa = "攻撃性",
+            descriptionJa = "口調と煽り・ツッコミ・愚痴の頻度・強さ（効きの強さ）",
+            range = 0..100,
+            suffixJa = "%",
+            get = { it.aggressionPercent },
+            set = { s, v -> s.copy(aggressionPercent = v.coerceIn(0, 100)) },
+        ))
+        add(int(
+            key = "rebuttalPercent",
+            category = SettingCategory.CONTENT,
+            nameJa = "反論反応",
+            descriptionJa = "同意できない投稿へ返信・引用する頻度と反論寄り具合（攻撃性とは独立）",
+            range = 0..100,
+            suffixJa = "%",
+            get = { it.rebuttalPercent },
+            set = { s, v -> s.copy(rebuttalPercent = v.coerceIn(0, 100)) },
+        ))
+        add(int(
+            key = "nsfwPercent",
+            category = SettingCategory.CONTENT,
+            nameJa = "NSFW",
+            descriptionJa = "成人話題の抽選と反応の強さ。0で新規生成だけ止まり既存投稿は変わらない",
+            range = 0..100,
+            suffixJa = "%",
+            get = { it.nsfwPercent },
+            set = { s, v -> s.copy(nsfwPercent = v.coerceIn(0, 100)) },
+        ))
+        add(int(
+            key = "abusiveResidentPercent",
+            category = SettingCategory.CONTENT,
+            nameJa = "罵倒寄り住民の割合",
+            descriptionJa = "新規住民のうち罵倒寄りまで行く攻撃性上限を持つ割合",
+            range = 0..100,
+            suffixJa = "%",
+            get = { it.abusiveResidentPercent },
+            set = { s, v -> s.copy(abusiveResidentPercent = v.coerceIn(0, 100)) },
+        ))
+        add(int(
+            key = "maxAggressionLevel",
+            category = SettingCategory.CONTENT,
+            nameJa = "攻撃性の最大水準",
+            descriptionJa = "0=穏やか、1=皮肉、2=口喧嘩、3=かなり荒い罵倒まで",
+            range = 0..3,
+            suffixJa = "",
+            get = { it.maxAggressionLevel },
+            set = { s, v -> s.copy(maxAggressionLevel = v.coerceIn(0, 3)) },
+        ))
         // Spice archetypes are individually toggleable; one descriptor per
         // archetype so the settings assistant can change them like any
         // other setting (blacklist-default-allow: see SettingsBlacklist).

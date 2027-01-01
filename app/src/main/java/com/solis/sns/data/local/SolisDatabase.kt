@@ -17,6 +17,7 @@ import com.solis.sns.data.local.dao.McpDao
 import com.solis.sns.data.local.dao.MentionDao
 import com.solis.sns.data.local.dao.PostAnalysisDao
 import com.solis.sns.data.local.dao.PostDao
+import com.solis.sns.data.local.dao.RouteBlockHistoryDao
 import com.solis.sns.data.local.dao.SafetyFlagDao
 import com.solis.sns.data.local.dao.SearchHistoryDao
 import com.solis.sns.data.local.dao.SettingsChatDao
@@ -38,6 +39,7 @@ import com.solis.sns.data.local.entity.NotificationEntity
 import com.solis.sns.data.local.entity.NotInterestedPostEntity
 import com.solis.sns.data.local.entity.PostAnalysisEntity
 import com.solis.sns.data.local.entity.PostEntity
+import com.solis.sns.data.local.entity.RouteBlockHistoryEntity
 import com.solis.sns.data.local.entity.SafetyFlagEntity
 import com.solis.sns.data.local.entity.SearchHistoryEntity
 import com.solis.sns.data.local.entity.SettingsChatMessageEntity
@@ -71,6 +73,7 @@ import com.solis.sns.data.local.entity.UserTopicAffinityEntity
         SettingsChatMessageEntity::class,
         NotInterestedPostEntity::class,
         SafetyFlagEntity::class,
+        RouteBlockHistoryEntity::class,
     ],
     version = SolisDatabase.SCHEMA_VERSION,
     exportSchema = true,
@@ -88,6 +91,7 @@ abstract class SolisDatabase : RoomDatabase() {
     abstract fun mentionDao(): MentionDao
     abstract fun settingsChatDao(): SettingsChatDao
     abstract fun safetyFlagDao(): SafetyFlagDao
+    abstract fun routeBlockHistoryDao(): RouteBlockHistoryDao
 
     /**
      * Safely deletes a non-human (AI or external agent) account and cleans up its posts,
@@ -130,7 +134,7 @@ abstract class SolisDatabase : RoomDatabase() {
         if (categories.isEmpty()) return
         fun has(category: DataCategory) = category in categories
         withTransaction {
-            if (has(DataCategory.SAFETY_FLAGS)) safetyFlagDao().deleteAll()
+            if (has(DataCategory.SAFETY_FLAGS)) { safetyFlagDao().deleteAll(); routeBlockHistoryDao().deleteAll() }
             if (has(DataCategory.POSTS_MEDIA)) postDao().deleteAll()
             if (has(DataCategory.POST_ANALYSES)) postAnalysisDao().deleteAll()
             if (has(DataCategory.ENGAGEMENT)) {
@@ -188,14 +192,14 @@ abstract class SolisDatabase : RoomDatabase() {
     }
 
     companion object {
-        const val SCHEMA_VERSION = 11
+        const val SCHEMA_VERSION = 12
         private const val DB_NAME = "solis.db"
 
         fun create(context: Context): SolisDatabase {
             // NOTE: fallbackToDestructiveMigration() is intentionally NOT used.
             // Future schema changes must provide explicit Migration(from, to) definitions.
             return Room.databaseBuilder(context.applicationContext, SolisDatabase::class.java, DB_NAME)
-                .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7, MIGRATION_7_8, MIGRATION_8_9, MIGRATION_9_10, MIGRATION_10_11)
+                .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7, MIGRATION_7_8, MIGRATION_8_9, MIGRATION_9_10, MIGRATION_10_11, MIGRATION_11_12)
                 .addCallback(singleHumanOwnerTriggerCallback())
                 .build()
         }
@@ -473,6 +477,25 @@ abstract class SolisDatabase : RoomDatabase() {
                 db.execSQL("ALTER TABLE `posts` ADD COLUMN `quoteOfPostId` TEXT")
                 db.execSQL("ALTER TABLE `posts` ADD COLUMN `quoteCount` INTEGER NOT NULL DEFAULT 0")
                 db.execSQL("CREATE INDEX IF NOT EXISTS `index_posts_quoteOfPostId` ON `posts` (`quoteOfPostId`)")
+            }
+        }
+
+        /** v12: adult post flag + moderation scores, route-block history. */
+        val MIGRATION_11_12 = object : Migration(11, 12) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE `posts` ADD COLUMN `isAdult` INTEGER NOT NULL DEFAULT 0")
+                db.execSQL("ALTER TABLE `posts` ADD COLUMN `moderationSexualScore` REAL")
+                db.execSQL("ALTER TABLE `posts` ADD COLUMN `moderationHarassmentScore` REAL")
+                db.execSQL(
+                    "CREATE TABLE IF NOT EXISTS `route_block_history` (" +
+                        "`id` TEXT NOT NULL, `route` TEXT NOT NULL, `targetLabel` TEXT NOT NULL, " +
+                        "`category` TEXT NOT NULL, `score` REAL, `outcome` TEXT NOT NULL, " +
+                        "`createdAt` INTEGER NOT NULL, PRIMARY KEY(`id`))",
+                )
+                db.execSQL(
+                    "CREATE INDEX IF NOT EXISTS `index_route_block_history_createdAt` " +
+                        "ON `route_block_history` (`createdAt`)",
+                )
             }
         }
 

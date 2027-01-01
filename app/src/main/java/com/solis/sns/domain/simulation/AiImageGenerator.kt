@@ -28,11 +28,12 @@ class AiImageGenerator(
         imagePrompt: String,
         settings: SolisSettings,
         aspectRatio: String = "1:1",
+        adultTopic: Boolean = false,
     ): GeneratedAiImageResult? {
         if (!settings.aiImagePostEnabled) return null
 
         // 1) Local pre-flight prompt inspection
-        val localPromptCheck = OutputSafetyFilter.inspectImagePrompt(imagePrompt)
+        val localPromptCheck = OutputSafetyFilter.inspectImagePrompt(imagePrompt, adultTopic = adultTopic)
         if (!localPromptCheck.allowed) return null
 
         // 2) Stage 2 moderation on prompt text (if configured)
@@ -47,6 +48,7 @@ class AiImageGenerator(
                     aspectRatio = aspectRatio,
                     resolution = "1k",
                     quality = "low",
+                    adultTopic = adultTopic,
                 ),
                 settings = settings,
             )

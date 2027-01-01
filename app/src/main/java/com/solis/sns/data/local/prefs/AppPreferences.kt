@@ -41,6 +41,16 @@ data class SolisSettings(
     val timeOfDaySyncEnabled: Boolean = true,
     val spiceMode: SpiceMode = SpiceMode.AUTO_POPULATION,
     val customSpicePercent: Int = 15,
+    /** Aggression strength 0..100 (effect strength, not timeline share). */
+    val aggressionPercent: Int = 30,
+    /** Rebuttal-reaction strength 0..100, independent of aggression. */
+    val rebuttalPercent: Int = 30,
+    /** Adult-topic strength 0..100; 0 stops new adult generation only. */
+    val nsfwPercent: Int = 0,
+    /** Share of new residents whose aggression cap can reach abusive level. */
+    val abusiveResidentPercent: Int = 10,
+    /** Max aggression level 0..3 (3 = quite rough abuse). */
+    val maxAggressionLevel: Int = 3,
     val enabledSpiceArchetypes: Set<String> = DEFAULT_SPICE_ARCHETYPES,
     val aiBrowseForYouPercent: Int = 75,
     val aiBrowseFollowingPercent: Int = 15,
@@ -131,6 +141,11 @@ class AppPreferences(
             spiceMode = runCatching { SpiceMode.valueOf(prefs[KEY_SPICE_MODE] ?: SpiceMode.AUTO_POPULATION.name) }
                 .getOrDefault(SpiceMode.AUTO_POPULATION),
             customSpicePercent = prefs[KEY_CUSTOM_SPICE_PERCENT] ?: 15,
+            aggressionPercent = (prefs[KEY_AGGRESSION_PERCENT] ?: 30).coerceIn(0, 100),
+            rebuttalPercent = (prefs[KEY_REBUTTAL_PERCENT] ?: 30).coerceIn(0, 100),
+            nsfwPercent = (prefs[KEY_NSFW_PERCENT] ?: 0).coerceIn(0, 100),
+            abusiveResidentPercent = (prefs[KEY_ABUSIVE_RESIDENT_PERCENT] ?: 10).coerceIn(0, 100),
+            maxAggressionLevel = (prefs[KEY_MAX_AGGRESSION_LEVEL] ?: 3).coerceIn(0, 3),
             enabledSpiceArchetypes = prefs[KEY_SPICE_ARCHETYPES]
                 ?.split(",")
                 ?.map { it.trim() }
@@ -213,6 +228,11 @@ class AppPreferences(
             prefs[KEY_TIME_SYNC] = updated.timeOfDaySyncEnabled
             prefs[KEY_SPICE_MODE] = updated.spiceMode.name
             prefs[KEY_CUSTOM_SPICE_PERCENT] = updated.customSpicePercent
+            prefs[KEY_AGGRESSION_PERCENT] = updated.aggressionPercent.coerceIn(0, 100)
+            prefs[KEY_REBUTTAL_PERCENT] = updated.rebuttalPercent.coerceIn(0, 100)
+            prefs[KEY_NSFW_PERCENT] = updated.nsfwPercent.coerceIn(0, 100)
+            prefs[KEY_ABUSIVE_RESIDENT_PERCENT] = updated.abusiveResidentPercent.coerceIn(0, 100)
+            prefs[KEY_MAX_AGGRESSION_LEVEL] = updated.maxAggressionLevel.coerceIn(0, 3)
             prefs[KEY_SPICE_ARCHETYPES] = updated.enabledSpiceArchetypes.joinToString(",")
             prefs[KEY_BROWSE_FOR_YOU] = updated.aiBrowseForYouPercent
             prefs[KEY_BROWSE_FOLLOWING] = updated.aiBrowseFollowingPercent
@@ -352,6 +372,11 @@ class AppPreferences(
         private val KEY_TIME_SYNC = booleanPreferencesKey("time_of_day_sync")
         private val KEY_SPICE_MODE = stringPreferencesKey("spice_mode")
         private val KEY_CUSTOM_SPICE_PERCENT = intPreferencesKey("custom_spice_percent")
+        private val KEY_AGGRESSION_PERCENT = intPreferencesKey("aggression_percent")
+        private val KEY_REBUTTAL_PERCENT = intPreferencesKey("rebuttal_percent")
+        private val KEY_NSFW_PERCENT = intPreferencesKey("nsfw_percent")
+        private val KEY_ABUSIVE_RESIDENT_PERCENT = intPreferencesKey("abusive_resident_percent")
+        private val KEY_MAX_AGGRESSION_LEVEL = intPreferencesKey("max_aggression_level")
         private val KEY_SPICE_ARCHETYPES = stringPreferencesKey("enabled_spice_archetypes")
         private val KEY_BROWSE_FOR_YOU = intPreferencesKey("ai_browse_for_you_pct")
         private val KEY_BROWSE_FOLLOWING = intPreferencesKey("ai_browse_following_pct")

@@ -12,6 +12,7 @@ enum class PostType(val labelJa: String, val guidanceJa: String) {
     REACTION("リアクション", "出来事への素直な反応。感想だけで終わってよい"),
     SMALL_TALK("日常報告", "今していること・食べたもの・天気など具体的な日常の一場面"),
     JOKE("ボケ・ネタ", "軽いボケや言葉遊び。オチの解説はしない"),
+    ADULT("成人話題", "成人同士の架空の成人話題・下ネタ。実在人物や未成年には触れない"),
 }
 
 enum class SpeechRegister(val labelJa: String, val guidanceJa: String) {
@@ -105,8 +106,11 @@ object PostStylePlanner {
         archetypeCategory: String,
         isReply: Boolean,
         random: Random,
+        aggressionPercent: Int = 30,
+        aggressionCap: Double = 0.5,
+        adultTopic: Boolean = false,
     ): PostStylePlan {
-        val type = pickType(random)
+        val type = if (adultTopic) PostType.ADULT else pickType(random, aggressionPercent, aggressionCap)
         // Length distribution: mostly short, occasionally medium, rarely long.
         val (minChars, maxChars) = when (random.nextInt(100)) {
             in 0..44 -> 8 to 45
@@ -127,9 +131,24 @@ object PostStylePlanner {
         )
     }
 
-    private fun pickType(random: Random): PostType {
-        var roll = random.nextInt(typeWeights.sumOf { it.second })
-        for ((type, weight) in typeWeights) {
+    private fun pickType(random: Random, aggressionPercent: Int = 30, aggressionCap: Double = 0.5): PostType {
+        return pickWeighted(random, aggressionPercent, aggressionCap)
+    }
+
+    private fun pickWeighted(random: Random, aggressionPercent: Int, aggressionCap: Double): PostType {
+        // Aggression slider x resident cap boosts provoke/tsukkomi/grumble.
+        val boost = (aggressionPercent.coerceIn(0, 100) / 100.0) * aggressionCap.coerceIn(0.0, 1.0)
+        val weights = typeWeights.map { (type, w) ->
+            val factor = when (type) {
+                PostType.PROVOKE -> 1.0 + 4.0 * boost
+                PostType.TSUKKOMI -> 1.0 + 2.0 * boost
+                PostType.GRUMBLE -> 1.0 + 1.5 * boost
+                else -> 1.0
+            }
+            type to (w * factor).toInt().coerceAtLeast(1)
+        }
+        var roll = random.nextInt(weights.sumOf { it.second })
+        for ((type, weight) in weights) {
             if (roll < weight) return type
             roll -= weight
         }

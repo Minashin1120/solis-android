@@ -118,6 +118,19 @@ object ProviderSafetyPolicy {
         }
     }
 
+    /**
+     * Families that must never receive content past light NSFW or rough
+     * abuse: OpenAI and Anthropic, including OpenRouter upstream and
+     * custom endpoints whose model name is GPT/Claude family.
+     */
+    fun isRouteBlockedFamily(providerType: String, modelId: String): Boolean {
+        val family = resolveUpstreamFamily(providerType, modelId)
+        if (family == ProviderType.OPENAI || family == ProviderType.ANTHROPIC) return true
+        val id = modelId.lowercase()
+        return id.contains("gpt-") || id.startsWith("gpt") || id.contains("claude") ||
+            id.contains("openai/") || id.contains("anthropic/")
+    }
+
     fun allowedSpiceArchetypesFor(
         provider: LlmProviderEntity,
         model: LlmModelConfigEntity,

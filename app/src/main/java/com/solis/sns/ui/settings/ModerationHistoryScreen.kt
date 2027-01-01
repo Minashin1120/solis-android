@@ -69,6 +69,7 @@ fun ModerationHistoryScreen(
     onBack: () -> Unit,
 ) {
     val flags by viewModel.safetyFlags.collectAsState()
+    val routeBlocks by viewModel.routeBlockHistory.collectAsState()
     val usageLogs by viewModel.apiUsageLogs.collectAsState()
     val accounts by viewModel.accounts.collectAsState()
     val posts by viewModel.posts.collectAsState()
@@ -136,7 +137,7 @@ fun ModerationHistoryScreen(
                 }
             }
 
-            if (flags.isEmpty() && unlinkedLogs.isEmpty()) {
+            if (flags.isEmpty() && unlinkedLogs.isEmpty() && routeBlocks.isEmpty()) {
                 item {
                     Text(
                         "安全ブロックの記録はまだありません。",
@@ -160,6 +161,41 @@ fun ModerationHistoryScreen(
                             expandedFlagId = if (expandedFlagId == flag.id) null else flag.id
                         },
                     )
+                }
+            }
+
+            if (routeBlocks.isNotEmpty()) {
+                item {
+                    Text("遮断履歴（${routeBlocks.size}件）", style = MaterialTheme.typography.titleSmall)
+                }
+                items(routeBlocks, key = { it.id }, contentType = { "routeBlock" }) { entry ->
+                    Card(
+                        colors = CardDefaults.cardColors(
+                            containerColor = MaterialTheme.colorScheme.surfaceVariant,
+                        ),
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(12.dp),
+                            verticalArrangement = Arrangement.spacedBy(4.dp),
+                        ) {
+                            Text(
+                                "${entry.route} → ${entry.targetLabel}",
+                                style = MaterialTheme.typography.bodyMedium,
+                            )
+                            Text(
+                                "理由: ${entry.category}" +
+                                    (entry.score?.let { " (score ${"%.2f".format(it)})" } ?: "") +
+                                    " / 結果: ${entry.outcome}",
+                                style = MaterialTheme.typography.bodySmall,
+                            )
+                            Text(
+                                DateFormat.getDateTimeInstance().format(Date(entry.createdAt)),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                    }
                 }
             }
 

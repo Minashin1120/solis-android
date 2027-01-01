@@ -29,6 +29,8 @@ data class SafetyFlagCheck(
     val category: String? = null,
     val reason: String? = null,
     val source: String? = null,
+    val sexualScore: Double? = null,
+    val harassmentScore: Double? = null,
 )
 
 enum class SafetyAppealOutcomeType {
@@ -143,8 +145,15 @@ class SafetyFlagService(
                     category = mod.flaggedCategories.firstOrNull()?.uppercase() ?: "MODERATION",
                     reason = mod.reason ?: "モデレーションで検出",
                     source = SafetyFlagSource.MODERATION,
+                    sexualScore = mod.categoryScores["sexual"],
+                    harassmentScore = mod.categoryScores["harassment"],
                 )
             }
+            return SafetyFlagCheck(
+                allowed = true,
+                sexualScore = mod.categoryScores["sexual"],
+                harassmentScore = mod.categoryScores["harassment"],
+            )
         }
         return SafetyFlagCheck(allowed = true)
     }

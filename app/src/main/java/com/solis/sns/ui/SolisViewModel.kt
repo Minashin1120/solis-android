@@ -134,6 +134,10 @@ class SolisViewModel(
     val safetyFlags = db.safetyFlagDao().observeAll()
         .stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
 
+    /** Full route-block history (metadata only). */
+    val routeBlockHistory = db.routeBlockHistoryDao().observeAll()
+        .stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
+
     private val _appealingFlagIds = MutableStateFlow<Set<String>>(emptySet())
     val appealingFlagIds: StateFlow<Set<String>> = _appealingFlagIds.asStateFlow()
 

@@ -68,6 +68,12 @@ data class PostEntity(
     val quoteCount: Int = 0,
     val analysisStatus: String = AnalysisStatus.PENDING,
     val isHiddenBySafety: Boolean = false,
+    /** Adult post (blurred in UI, tap to reveal). */
+    @ColumnInfo(defaultValue = "0") val isAdult: Boolean = false,
+    /** Moderation sexual score at publish/analysis time, if checked. */
+    val moderationSexualScore: Double? = null,
+    /** Moderation harassment score at publish/analysis time, if checked. */
+    val moderationHarassmentScore: Double? = null,
     val generatedByModelLabel: String? = null,
     val createdAt: Long,
 )
@@ -580,5 +586,30 @@ data class SettingsChatMessageEntity(
      * array of change proposals and still decode.
      */
     val pendingChangesJson: String? = null,
+    val createdAt: Long,
+)
+
+
+/**
+ * One route-block event: content past light NSFW / rough abuse (or
+ * unchecked content) was kept away from an OpenAI/Anthropic-family API.
+ * Metadata only; never stores the blocked body.
+ */
+@Serializable
+@Entity(
+    tableName = "route_block_history",
+    indices = [Index(value = ["createdAt"])],
+)
+data class RouteBlockHistoryEntity(
+    @PrimaryKey val id: String,
+    /** Route/purpose that was blocked (generation, analysis, vision, ...). */
+    val route: String,
+    /** Provider/model that was not sent the content. */
+    val targetLabel: String,
+    /** sexual / harassment / UNCHECKED. */
+    val category: String,
+    val score: Double? = null,
+    /** What happened instead: SKIPPED / REROUTED / STOPPED. */
+    val outcome: String,
     val createdAt: Long,
 )

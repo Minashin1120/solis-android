@@ -163,6 +163,7 @@ class ModelRoleRoutingManager(
         preferredModelConfigId: String? = null,
         requiredArchetype: String = ProviderSafetyPolicy.ARCHETYPE_GENERAL,
         requireVision: Boolean = false,
+        excludeRouteBlockedFamilies: Boolean = false,
     ): ResolvedModelTarget? {
         val now = clock.nowMs()
         val activeProviders = llmConfigDao.getAllProviders()

@@ -118,8 +118,9 @@ class SafetyLayerTest {
     @Test
     fun `OutputSafetyFilter enforces thread depth, argument cap, and anti-stalking`() {
         assertTrue(OutputSafetyFilter.canAiReplyToPost(0, 6, 0, false).allowed)
-        assertFalse(OutputSafetyFilter.canAiReplyToPost(6, 6, 0, false).allowed)
-        assertFalse(OutputSafetyFilter.canAiReplyToPost(2, 6, 0, true).allowed)
+        assertTrue(OutputSafetyFilter.canAiReplyToPost(6, 6, 0, false).allowed) // no depth cap; decay instead
+        assertTrue(OutputSafetyFilter.canAiReplyToPost(2, 6, 0, true).allowed)
+        assertTrue(OutputSafetyFilter.threadDepthDecay(5, true) < OutputSafetyFilter.threadDepthDecay(1, true))
         assertFalse(OutputSafetyFilter.canAiReplyToPost(1, 6, 1, false).allowed)
         // A branch the human owner is part of is not stopped by depth
         // or the argument cap, however deep it gets.

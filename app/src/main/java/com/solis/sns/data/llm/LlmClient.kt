@@ -40,6 +40,8 @@ data class LlmRequest(
      * not support it.
      */
     val effort: LlmEffort? = null,
+    /** Adult-topic generation: never route to OpenAI/Anthropic families. */
+    val excludeRouteBlockedFamilies: Boolean = false,
 )
 
 data class LlmUsage(
@@ -65,6 +67,7 @@ data class LlmResponse(
 
 data class ImageGenRequest(
     val prompt: String,
+    val adultTopic: Boolean = false,
     val aspectRatio: String = "1:1",
     val resolution: String = "1k",
     val quality: String = "low",

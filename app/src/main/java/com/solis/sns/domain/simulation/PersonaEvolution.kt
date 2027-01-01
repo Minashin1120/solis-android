@@ -127,9 +127,17 @@ class PersonaEvolution(
             .map { it.topic }
             .distinct()
             .take(10)
+        // Traits drift gradually with persona evolution / events.
+        val evolvedTraits = ResidentTraits.fromAccount(account)?.let {
+            ResidentTraits.evolve(it, heat = 0.2, random = random)
+        }
         accountDao.upsert(
             account.copy(
-                personaJson = merged.toString(),
+                personaJson = if (evolvedTraits != null) {
+                    ResidentTraits.mergeIntoPersonaJson(merged.toString(), evolvedTraits)
+                } else {
+                    merged.toString()
+                },
                 interestTopicsJson = json.encodeToString(browsingInterests),
             ),
         )

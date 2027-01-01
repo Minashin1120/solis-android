@@ -24,6 +24,7 @@ import com.solis.sns.data.local.entity.NotificationEntity
 import com.solis.sns.data.local.entity.NotInterestedPostEntity
 import com.solis.sns.data.local.entity.PostAnalysisEntity
 import com.solis.sns.data.local.entity.PostEntity
+import com.solis.sns.data.local.entity.RouteBlockHistoryEntity
 import com.solis.sns.data.local.entity.SafetyFlagEntity
 import com.solis.sns.data.local.entity.SearchHistoryEntity
 import com.solis.sns.data.local.entity.SettingsChatMessageEntity
@@ -847,5 +848,24 @@ interface SafetyFlagDao {
     suspend fun deleteForAccount(accountId: String)
 
     @Query("DELETE FROM safety_flags")
+    suspend fun deleteAll()
+}
+
+
+@Dao
+interface RouteBlockHistoryDao {
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insert(entry: RouteBlockHistoryEntity)
+
+    @Insert(onConflict = OnConflictStrategy.IGNORE)
+    suspend fun insertAllIgnore(entries: List<RouteBlockHistoryEntity>)
+
+    @Query("SELECT * FROM route_block_history ORDER BY createdAt DESC")
+    fun observeAll(): Flow<List<RouteBlockHistoryEntity>>
+
+    @Query("SELECT * FROM route_block_history ORDER BY createdAt DESC")
+    suspend fun getAll(): List<RouteBlockHistoryEntity>
+
+    @Query("DELETE FROM route_block_history")
     suspend fun deleteAll()
 }

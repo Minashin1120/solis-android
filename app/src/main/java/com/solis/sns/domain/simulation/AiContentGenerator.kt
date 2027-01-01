@@ -100,6 +100,24 @@ class AiContentGenerator(
     private val random: Random = Random.Default,
     private val json: Json = Json { ignoreUnknownKeys = true; isLenient = true },
 ) {
+    private fun traitsOf(author: AccountEntity, settings: SolisSettings): ResidentTraits =
+        ResidentTraits.fromAccount(author) ?: ResidentTraits.draw(settings, random)
+
+    /** Adult-topic lottery: slider x resident interest, no cap. */
+    private fun rollAdultTopic(author: AccountEntity, settings: SolisSettings): Boolean {
+        if (settings.nsfwPercent <= 0) return false
+        val p = (settings.nsfwPercent / 100.0) * traitsOf(author, settings).adultInterest
+        return random.nextDouble() < p
+    }
+
+    private fun aggressionGuidance(author: AccountEntity, settings: SolisSettings): String {
+        val cap = traitsOf(author, settings).aggressionCap
+        val strength = (settings.aggressionPercent / 100.0) * cap
+        return "攻撃性: あなたの上限は${(cap * 100).toInt()}%相当、今回の効きは${(strength * 100).toInt()}%。" +
+            "上限内では皮肉・口喧嘩・煽り・かなり荒い罵倒まで可（オーナーにも同じ上限）。" +
+            "脅迫・差別・粘着嫌がらせ・実在人物攻撃は禁止。"
+    }
+
     /** Current date/time + active-hours relation for generation prompts. */
     private fun residentTimeLine(author: AccountEntity): String {
         val activeHours = runCatching {
@@ -169,14 +187,27 @@ class AiContentGenerator(
             ModelRole.POST_GENERATION_GENERAL
         }
 
-        val stylePlan = PostStylePlanner.plan(author.id, author.archetypeCategory, isReply = false, random = random)
+        val adultTopic = rollAdultTopic(author, settings)
+        val stylePlan = PostStylePlanner.plan(
+            author.id, author.archetypeCategory, isReply = false, random = random,
+            aggressionPercent = settings.aggressionPercent,
+            aggressionCap = traitsOf(author, settings).aggressionCap,
+            adultTopic = adultTopic,
+        )
         val systemPrompt = buildString {
-            appendLine(SafetyConstitution.CORE_SYSTEM_CONSTITUTION)
+            appendLine(
+                if (adultTopic) SafetyConstitution.ADULT_TOPIC_CONSTITUTION
+                else SafetyConstitution.CORE_SYSTEM_CONSTITUTION,
+            )
             appendLine("あなたのペルソナ情報: ${author.personaJson}")
+            appendLine(aggressionGuidance(author, settings))
             appendLine(stylePlan.promptFragment())
             appendLine(GenerationContext.ENGAGEMENT_VISIBILITY_NOTE)
             if (wantsImage) {
-                appendLine(SafetyConstitution.IMAGE_PROMPT_CONSTITUTION)
+                appendLine(
+                    if (adultTopic) SafetyConstitution.ADULT_IMAGE_PROMPT_CONSTITUTION
+                    else SafetyConstitution.IMAGE_PROMPT_CONSTITUTION,
+                )
                 appendLine("出力は JSON のみ: {\"content\":\"日本語のSNS投稿本文\",\"imagePrompt\":\"投稿に添える安全な英語の画像生成プロンプト\"}")
             } else {
                 appendLine("出力は日本語のSNS投稿本文のみ。説明や引用符は不要。")
@@ -287,6 +318,7 @@ class AiContentGenerator(
             recentTexts = ownRecent.map { it.content } + visibleSurroundingPosts.map { it.content },
             allowHashtag = stylePlan.allowHashtag,
             avoidTopics = avoidTopics,
+            adultTopic = adultTopic,
         )
         val (safeText, maybeImagePrompt, modelLabel) = when (generation) {
             is GenerationResult.Accepted -> Triple(
@@ -316,7 +348,7 @@ class AiContentGenerator(
         var imageUri: String? = null
         var isAiImg = false
         if (wantsImage && !maybeImagePrompt.isNullOrBlank()) {
-            val imgRes = aiImageGenerator.generateSafePostImage(maybeImagePrompt, settings)
+            val imgRes = aiImageGenerator.generateSafePostImage(maybeImagePrompt, settings, adultTopic = adultTopic)
             if (imgRes != null) {
                 imageUri = imgRes.file.absolutePath
                 isAiImg = true
@@ -330,6 +362,7 @@ class AiContentGenerator(
             imageUri = imageUri,
             imageUrisJson = if (imageUri != null) json.encodeToString(listOf(imageUri)) else "[]",
             isAiGeneratedImage = isAiImg,
+            isAdult = adultTopic,
             analysisStatus = AnalysisStatus.PENDING,
             generatedByModelLabel = if (createdAtOverrideMs != null) {
                 "$modelLabel ·補充生成"
@@ -423,9 +456,19 @@ class AiContentGenerator(
             ModelRole.POST_GENERATION_GENERAL
         }
 
-        val stylePlan = PostStylePlanner.plan(author.id, author.archetypeCategory, isReply = true, random = random)
+        val adultReply = targetPost.isAdult && settings.nsfwPercent > 0
+        val stylePlan = PostStylePlanner.plan(
+            author.id, author.archetypeCategory, isReply = true, random = random,
+            aggressionPercent = settings.aggressionPercent,
+            aggressionCap = traitsOf(author, settings).aggressionCap,
+            adultTopic = adultReply,
+        )
         val systemPrompt = buildString {
-            appendLine(SafetyConstitution.CORE_SYSTEM_CONSTITUTION)
+            appendLine(
+                if (adultReply) SafetyConstitution.ADULT_TOPIC_CONSTITUTION
+                else SafetyConstitution.CORE_SYSTEM_CONSTITUTION,
+            )
+            appendLine(aggressionGuidance(author, settings))
             appendLine("あなたのペルソナ情報: ${author.personaJson}")
             appendLine(stylePlan.promptFragment())
             appendLine(GenerationContext.ENGAGEMENT_VISIBILITY_NOTE)
@@ -502,6 +545,7 @@ class AiContentGenerator(
             recentTexts = ownRecent.map { it.content },
             parentText = targetPost.content,
             allowHashtag = stylePlan.allowHashtag,
+            adultTopic = adultReply,
         )
         val (safeText, modelLabel) = when (generation) {
             is GenerationResult.Accepted -> generation.text to generation.modelLabel
@@ -511,6 +555,7 @@ class AiContentGenerator(
                         id = "post_${UUID.randomUUID()}",
                         authorId = author.id,
                         content = generation.text,
+                        isAdult = adultReply,
                         replyToPostId = targetPost.id,
                         rootThreadPostId = targetPost.rootThreadPostId ?: targetPost.id,
                         threadDepth = targetPost.threadDepth + 1,
@@ -533,6 +578,7 @@ class AiContentGenerator(
             id = "post_${UUID.randomUUID()}",
             authorId = author.id,
             content = safeText,
+            isAdult = adultReply,
             replyToPostId = targetPost.id,
             rootThreadPostId = rootId,
             threadDepth = targetPost.threadDepth + 1,
@@ -573,9 +619,19 @@ class AiContentGenerator(
         } else {
             ModelRole.POST_GENERATION_GENERAL
         }
-        val stylePlan = PostStylePlanner.plan(author.id, author.archetypeCategory, isReply = false, random = random)
+        val adultQuote = targetPost.isAdult && settings.nsfwPercent > 0
+        val stylePlan = PostStylePlanner.plan(
+            author.id, author.archetypeCategory, isReply = false, random = random,
+            aggressionPercent = settings.aggressionPercent,
+            aggressionCap = traitsOf(author, settings).aggressionCap,
+            adultTopic = adultQuote,
+        )
         val systemPrompt = buildString {
-            appendLine(SafetyConstitution.CORE_SYSTEM_CONSTITUTION)
+            appendLine(
+                if (adultQuote) SafetyConstitution.ADULT_TOPIC_CONSTITUTION
+                else SafetyConstitution.CORE_SYSTEM_CONSTITUTION,
+            )
+            appendLine(aggressionGuidance(author, settings))
             appendLine("あなたのペルソナ情報: ${author.personaJson}")
             appendLine(stylePlan.promptFragment())
             appendLine(GenerationContext.ENGAGEMENT_VISIBILITY_NOTE)
@@ -603,6 +659,7 @@ class AiContentGenerator(
             recentTexts = ownRecent.map { it.content },
             parentText = targetPost.content,
             allowHashtag = stylePlan.allowHashtag,
+            adultTopic = adultQuote,
         )
         val (safeText, modelLabel) = when (generation) {
             is GenerationResult.Accepted -> generation.text to generation.modelLabel
@@ -612,6 +669,7 @@ class AiContentGenerator(
                         id = "post_${UUID.randomUUID()}",
                         authorId = author.id,
                         content = generation.text,
+                        isAdult = adultQuote,
                         quoteOfPostId = targetPost.id,
                         analysisStatus = AnalysisStatus.SKIPPED_SAFETY,
                         isHiddenBySafety = true,
@@ -629,6 +687,7 @@ class AiContentGenerator(
             id = "post_${UUID.randomUUID()}",
             authorId = author.id,
             content = safeText,
+            isAdult = adultQuote,
             quoteOfPostId = targetPost.id,
             analysisStatus = AnalysisStatus.PENDING,
             generatedByModelLabel = modelLabel,
@@ -790,6 +849,7 @@ class AiContentGenerator(
         allowHashtag: Boolean = false,
         avoidTopics: List<String> = emptyList(),
         allowNoPost: Boolean = false,
+        adultTopic: Boolean = false,
     ): GenerationResult {
         var extraNote = ""
         var lastSafetyFlagged: GenerationResult.Flagged? = null
@@ -806,6 +866,7 @@ class AiContentGenerator(
                         temperature = if (attempt == 0) 0.85 else 0.55,
                         expectJson = expectJson,
                         fastTask = true,
+                        excludeRouteBlockedFamilies = adultTopic,
                     ),
                     settings = settings,
                     preferredModelConfigId = author.assignedModelConfigId,
