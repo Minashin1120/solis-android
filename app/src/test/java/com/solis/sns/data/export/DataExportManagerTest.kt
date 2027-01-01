@@ -8,6 +8,7 @@ import com.solis.sns.core.time.FakeClock
 import com.solis.sns.data.DataCategory
 import com.solis.sns.data.local.SolisDatabase
 import com.solis.sns.data.local.entity.AccountEntity
+import com.solis.sns.data.local.entity.ApiUsageLogEntity
 import com.solis.sns.data.local.entity.LlmModelConfigEntity
 import com.solis.sns.data.local.entity.LlmProviderEntity
 import com.solis.sns.data.local.entity.ModelRoleAssignmentEntity
@@ -698,6 +699,25 @@ class DataExportManagerTest {
                 displayName = "OpenAI",
                 baseUrl = "https://api.openai.com/v1",
                 encryptedApiKey = cipher.encrypt("sk-reset-test"),
+                isEnabled = false,
+                budgetPausedUntilEpochMs = clock.nowMs() + 86_400_000L,
+                circuitBrokenReason = "403",
+                createdAt = clock.nowMs(),
+            ),
+        )
+        db.apiUsageDao().insert(
+            ApiUsageLogEntity(
+                id = "usage_reset",
+                dateKey = clock.todayDateKey(),
+                providerId = "prov_reset",
+                modelId = "gpt-test",
+                purpose = "GENERATION",
+                promptTokens = 10,
+                completionTokens = 5,
+                estimatedPromptTokens = 10,
+                costUsd = 0.01,
+                success = true,
+                latencyMs = 100,
                 createdAt = clock.nowMs(),
             ),
         )
@@ -723,6 +743,15 @@ class DataExportManagerTest {
         db.resetCategories(setOf(DataCategory.SECRETS))
         assertEquals("", db.llmConfigDao().getProviderById("prov_reset")?.encryptedApiKey)
         assertEquals(0, db.mcpDao().getAllTokens().size)
+
+        // API usage only: logs gone and the budget pause derived from them
+        // lifted, but the 1-strike circuit breaker stays (provider config).
+        db.resetCategories(setOf(DataCategory.API_USAGE))
+        assertEquals(0, db.apiUsageDao().getAll().size)
+        val afterUsageReset = db.llmConfigDao().getProviderById("prov_reset")
+        assertNull(afterUsageReset?.budgetPausedUntilEpochMs)
+        assertEquals("403", afterUsageReset?.circuitBrokenReason)
+        assertEquals(false, afterUsageReset?.isEnabled)
 
         // Residents: AI account goes, owner stays.
         db.resetCategories(setOf(DataCategory.RESIDENT_ACCOUNTS))

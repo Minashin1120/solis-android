@@ -155,7 +155,14 @@ abstract class SolisDatabase : RoomDatabase() {
                 algorithmDao().deleteAllWeightVersions()
             }
             if (has(DataCategory.SEARCH_HISTORY)) searchHistoryDao().deleteAll()
-            if (has(DataCategory.API_USAGE)) apiUsageDao().deleteAll()
+            if (has(DataCategory.API_USAGE)) {
+                apiUsageDao().deleteAll()
+                // Budget pauses are derived from the usage logs just erased;
+                // leaving them would keep providers paused at zero usage.
+                // The 1-strike circuit breaker (circuitBrokenReason) is part
+                // of the provider registration and is intentionally kept.
+                llmConfigDao().clearAllBudgetPauses()
+            }
             if (has(DataCategory.RESIDENT_ACCOUNTS)) {
                 accountDao().getAll().filter { !it.isHumanOwner }.forEach { resident ->
                     mcpDao().deleteTokensForAccount(resident.id)

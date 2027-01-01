@@ -478,6 +478,10 @@ interface LlmConfigDao {
     @Query("UPDATE llm_providers SET budgetPausedUntilEpochMs = :pausedUntil WHERE id = :providerId")
     suspend fun setProviderBudgetPause(providerId: String, pausedUntil: Long?)
 
+    /** Budget pauses derive from usage logs; wiping the logs must lift them. */
+    @Query("UPDATE llm_providers SET budgetPausedUntilEpochMs = NULL")
+    suspend fun clearAllBudgetPauses()
+
     @Query("UPDATE llm_providers SET budgetPausedUntilEpochMs = NULL, budgetWindowStartEpochMs = :windowStart WHERE id = :providerId")
     suspend fun resetProviderBudgetWindow(providerId: String, windowStart: Long)
 

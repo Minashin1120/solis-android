@@ -441,7 +441,12 @@ class DataExportManager(
                         db.algorithmDao().deleteAllNotInterestedPosts()
                     }
                     if (has(DataCategory.SEARCH_HISTORY)) db.searchHistoryDao().deleteAll()
-                    if (has(DataCategory.API_USAGE)) db.apiUsageDao().deleteAll()
+                    if (has(DataCategory.API_USAGE)) {
+                        db.apiUsageDao().deleteAll()
+                        // Pauses derived from the replaced logs must not
+                        // outlive them (restored providers may re-set theirs).
+                        db.llmConfigDao().clearAllBudgetPauses()
+                    }
                     if (has(DataCategory.RESIDENT_ACCOUNTS)) {
                         // Residents are replaced wholesale; their MCP
                         // credentials go with them (restored below when the
