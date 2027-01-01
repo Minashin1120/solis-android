@@ -265,7 +265,7 @@ object GitHubReleaseFeedParser {
     private fun htmlToText(html: String): String {
         val unescaped = unescapeXml(html)
         return unescaped
-            .replace(Regex("(?i)<br\s*/?>"), "\n")
+            .replace(Regex("(?i)<br\\s*/?>"), "\n")
             .replace(Regex("(?i)</(p|li|h[1-6]|ul|ol)>"), "\n")
             .replace(Regex("<[^>]+>"), "")
             .lines()
