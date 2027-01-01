@@ -88,12 +88,12 @@ class FeedPromptTuningTest {
         )
         assertEquals(now + 168 * 3_600_000L, week!!.expiresAtMs)
         assertTrue(FeedPromptTuning.systemPrompt().contains("1週間"))
-        // Each prompt rewrites interests from the instruction alone:
-        // past tuning is never fed back or accumulated.
-        assertEquals(
-            "指示: 犬を多めに",
-            FeedPromptTuning.userPrompt("犬を多めに", week, now),
-        )
+        // Tuning accumulates: existing rules are fed back numbered so
+        // the model can add, replace, or remove individual rules.
+        val prompt = FeedPromptTuning.userPrompt("犬を多めに", week, now)
+        assertTrue(prompt.contains("既存ルール:"))
+        assertTrue(prompt.contains("0:"))
+        assertTrue(prompt.contains("指示・質問: 犬を多めに"))
     }
 
     @Test

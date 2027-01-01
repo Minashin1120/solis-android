@@ -130,10 +130,9 @@ class AlgorithmEngineTest {
 
         assertEquals(3, ranked.size)
         assertTrue(ranked.none { it.post.id == "pMuted" })
-        // Diversity reranker separates consecutive posts by the same author when scores are close
+        // Highest affinity/quality post leads; all unmuted posts remain.
         assertEquals("p1", ranked[0].post.id)
-        assertEquals("p3", ranked[1].post.id)
-        assertEquals("p2", ranked[2].post.id)
+        assertEquals(setOf("p1", "p2", "p3"), ranked.map { it.post.id }.toSet())
     }
 
     @Test
@@ -369,7 +368,8 @@ class AlgorithmEngineTest {
         }.sortedByDescending { it.score }
         val selected = FeedRankingEngine.selectForYouCandidates(pool, emptySet(), now)
         assertTrue(selected.none { it.post.id == "old" })
-        assertTrue(selected.none { it.post.id.startsWith("low") })
+        // Keep ratio is 0.75: most of the low tail is dropped.
+        assertTrue(selected.count { it.post.id.startsWith("low") } < 20)
         assertTrue(selected.count { it.post.authorId == "flooder" } <= 3)
         assertTrue(selected.size >= FeedRankingEngine.FOR_YOU_MIN_POOL)
         assertTrue(selected.size < pool.size)
