@@ -171,8 +171,9 @@ class ModelRoleRoutingManager(
         val hasBudgetPaused = allProviders.any { p ->
             p.isEnabled && p.budgetPausedUntilEpochMs != null && p.budgetPausedUntilEpochMs > now
         }
-        if (hasBudgetPaused && onStaleBudgetPauseCheck != null) {
-            val healed = runCatching { onStaleBudgetPauseCheck.invoke() }.getOrDefault(0)
+        val healHook = onStaleBudgetPauseCheck
+        if (hasBudgetPaused && healHook != null) {
+            val healed = runCatching { healHook() }.getOrDefault(0)
             if (healed > 0) {
                 allProviders = llmConfigDao.getAllProviders()
             }

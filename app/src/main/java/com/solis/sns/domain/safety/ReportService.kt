@@ -410,7 +410,6 @@ class ReportService(
             authorAccountId = author.id,
             reporterAccountId = author.id,
             category = flag.category,
-            reason = flag.reason,
             status = PostReportStatus.PENDING,
             createdAt = flag.createdAt,
             updatedAt = clock.nowMs(),
