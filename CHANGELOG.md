@@ -2,6 +2,14 @@
 
 リリースノートはMarkdown形式で、絵文字は使わない。各リリースは次のテンプレートで記録する。
 
+## v1.0.40
+cover moderationFallbackModelConfigId in ExtendedSettingsTest
+
+### 詳細
+- test: cover moderationFallbackModelConfigId in ExtendedSettingsTest
+- fix: fix compile errors in ReportService appeal review and ModelRoleRoutingManager hook
+- fix: resolve 24h audit findings across export, safety, moderation fallback, reports, feed, update, and docs
+
 ## v1.0.39
 implement audit tallies in FakeMcpDao
 
