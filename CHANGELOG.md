@@ -2,6 +2,12 @@
 
 リリースノートはMarkdown形式で、絵文字は使わない。各リリースは次のテンプレートで記録する。
 
+## v1.0.37
+tell settings assistant about registerable provider presets
+
+### 詳細
+- fix: tell settings assistant about registerable provider presets
+
 ## v1.0.36
 tolerate uninitialized WorkManager when scheduling budget heal
 
