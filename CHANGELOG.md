@@ -2,6 +2,13 @@
 
 リリースノートはMarkdown形式で、絵文字は使わない。各リリースは次のテンプレートで記録する。
 
+## v1.0.41
+keep required meta-element prohibition terms in SafetyConstitution
+
+### 詳細
+- fix: keep required meta-element prohibition terms in SafetyConstitution
+- fix: clarify post addressing context and prevent internal meta-term leaks
+
 ## v1.0.40
 cover moderationFallbackModelConfigId in ExtendedSettingsTest
 
