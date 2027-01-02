@@ -740,8 +740,8 @@ object PostReportStatus {
 /**
  * One user/resident report against a post (DB v14). Every post can be
  * reported: terms-violation categories mirror the existing moderation
- * categories, and the `AI_BOT` category ("looks like a bot") is only valid
- * against the human owner's posts. Residents may report too, including
+ * categories, and the `AI_BOT` category ("looks like a bot") is valid
+ * against every author kind. Residents may report too, including
  * reporting the human owner. The verdict comes from an AI review model
  * chosen in settings; a violation hides the post through the shared
  * [SafetyFlagEntity] flow (source `REPORT`, appealable as usual).
@@ -768,7 +768,7 @@ data class PostReportEntity(
     val postId: String,
     val reporterAccountId: String,
     val authorAccountId: String,
-    /** Report category code (see ReportCategories); `AI_BOT` is human-target only. */
+    /** Report category code (see ReportCategories); `AI_BOT` is valid for all authors. */
     val category: String,
     val status: String = PostReportStatus.PENDING,
     /** Category the review actually judged, when it differs from [category]. */

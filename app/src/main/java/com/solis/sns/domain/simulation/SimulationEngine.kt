@@ -385,7 +385,6 @@ class SimulationEngine(
                     targetPost.repostOfPostId == null
                 ) {
                     val reportCategory = ReportPolicy.residentReportCategory(
-                        author = targetAuthor,
                         post = targetPost,
                         analysis = analysesByPostId[targetPost.id],
                     )

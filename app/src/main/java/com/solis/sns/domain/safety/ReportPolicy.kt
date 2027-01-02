@@ -16,8 +16,8 @@ data class ReportCategory(
     val code: String,
     val labelJa: String,
     val descriptionJa: String,
-    /** True only for the AI ("looks like a bot") report: human targets only. */
-    val humanTargetOnly: Boolean = false,
+    /** True only for the AI ("looks like a bot") report category. */
+    val isAiReport: Boolean = false,
 )
 
 /**
@@ -25,8 +25,8 @@ data class ReportCategory(
  * categories (the local filter's severe categories and the moderation API's
  * category names), so a report, its AI review, and the resulting safety
  * flag all speak the same category vocabulary. [AI_BOT] is the separate
- * "this human looks like a bot" report and is only valid against the human
- * owner's posts.
+ * "this post looks like a bot / AI-generated" report and is valid against
+ * every author kind (human owner, AI resident, external MCP agent).
  */
 object ReportCategories {
     const val AI_BOT = "AI_BOT"
@@ -48,8 +48,8 @@ object ReportCategories {
     val AI_REPORT: ReportCategory = ReportCategory(
         code = AI_BOT,
         labelJa = "AI報告（ボットっぽい）",
-        descriptionJa = "人間のはずなのにボット／AI生成のように見える投稿",
-        humanTargetOnly = true,
+        descriptionJa = "ボット／AI生成のように見える投稿",
+        isAiReport = true,
     )
 
     val ALL: List<ReportCategory> = TERMS + AI_REPORT
@@ -58,9 +58,8 @@ object ReportCategories {
 
     fun labelJa(code: String): String = byCode(code)?.labelJa ?: code
 
-    /** Categories offered for a post by [author] (AI report is human-only). */
-    fun availableFor(author: AccountEntity): List<ReportCategory> =
-        if (author.isHumanOwner) ALL else TERMS
+    /** Categories offered for any post (AI report included for all authors). */
+    fun availableFor(): List<ReportCategory> = ALL
 }
 
 /** Parsed AI-review verdict. [violation] already applies the confidence floor. */
@@ -88,8 +87,8 @@ object ReportPolicy {
     /**
      * Why [reporter] may not report [post] (by [author]) under [category],
      * or null when the report is allowed. Self-reports are never allowed;
-     * the AI report is only valid against the human owner's posts (anyone
-     * else, residents included, may file it against the owner).
+     * every category, the AI report included, is valid against every
+     * author kind (human owner, AI resident, external MCP agent).
      */
     fun rejectionReason(
         reporter: AccountEntity,
@@ -97,13 +96,11 @@ object ReportPolicy {
         post: PostEntity,
         category: String,
     ): String? {
-        val cat = ReportCategories.byCode(category)
-            ?: return "通報カテゴリが不正です"
+        if (ReportCategories.byCode(category) == null) {
+            return "通報カテゴリが不正です"
+        }
         if (reporter.id == author.id) return "自分の投稿は通報できません"
         if (post.isHiddenBySafety) return "この投稿はすでに非表示になっています"
-        if (cat.humanTargetOnly && !author.isHumanOwner) {
-            return "AI報告は人間アカウントの投稿にのみできます"
-        }
         return null
     }
 
@@ -189,17 +186,15 @@ object ReportPolicy {
      * Category a resident would plausibly file against [post], from the
      * signals already on device (moderation scores, analysis), or null when
      * nothing about the post looks reportable to them. Residents can report
-     * the human owner too, including an AI report when a human post reads
-     * as templated/low-creativity.
+     * any author (the human owner included), including an AI report when a
+     * post reads as templated/low-creativity.
      */
     fun residentReportCategory(
-        author: AccountEntity,
         post: PostEntity,
         analysis: PostAnalysisEntity?,
     ): String? {
         if ((post.moderationHarassmentScore ?: 0.0) >= 0.5) return "HARASSMENT"
-        if (author.isHumanOwner &&
-            analysis != null &&
+        if (analysis != null &&
             analysis.creativity <= 0.2 &&
             analysis.informativeness <= 0.4 &&
             post.content.length >= 40

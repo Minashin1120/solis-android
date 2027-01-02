@@ -31,8 +31,8 @@ import com.solis.sns.domain.safety.ReportCategories
 
 /**
  * Report dialog for one post: terms-violation categories (mirroring the
- * existing moderation categories) plus, only when the author is the human
- * owner, the AI report ("looks like a bot"). Filing notifies the author
+ * existing moderation categories) plus the AI report ("looks like a
+ * bot"), offered for every author kind. Filing notifies the author
  * and runs an AI review with the model chosen in settings; a violation
  * hides the post through the shared safety-flag flow (appealable).
  */
@@ -43,9 +43,7 @@ fun ReportDialog(
     onDismiss: () -> Unit,
     onSubmit: (category: String) -> Unit,
 ) {
-    val categories = remember(author.id, author.isHumanOwner) {
-        ReportCategories.availableFor(author)
-    }
+    val categories = remember { ReportCategories.availableFor() }
     var selected by remember(author.id) { mutableStateOf<String?>(null) }
 
     AlertDialog(
@@ -84,7 +82,7 @@ fun ReportDialog(
                             Text(
                                 text = category.labelJa,
                                 style = MaterialTheme.typography.bodyMedium,
-                                fontWeight = if (category.humanTargetOnly) {
+                                fontWeight = if (category.isAiReport) {
                                     FontWeight.Bold
                                 } else {
                                     FontWeight.Normal

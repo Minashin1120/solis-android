@@ -45,27 +45,33 @@ class ReportPolicyTest {
     )
 
     @Test
-    fun `ai report is only valid against the human owner`() {
+    fun `ai report is valid against every author kind`() {
         val owner = account("owner", human = true)
         val resident = account("resident")
         val otherResident = account("other")
         val agent = account("agent", external = true)
 
-        // Resident (and owner) may AI-report the human owner's post.
+        // Resident may AI-report the human owner's post.
         assertNull(
             ReportPolicy.rejectionReason(
                 resident, owner, post(owner.id), ReportCategories.AI_BOT,
             ),
         )
-        // AI report against a resident or an external agent is rejected.
-        assertNotNull(
+        // The owner may AI-report a resident post that reads as AI-like,
+        // and residents may AI-report external-agent posts too.
+        assertNull(
             ReportPolicy.rejectionReason(
                 owner, resident, post(resident.id), ReportCategories.AI_BOT,
             ),
         )
-        assertNotNull(
+        assertNull(
             ReportPolicy.rejectionReason(
                 resident, agent, post(agent.id), ReportCategories.AI_BOT,
+            ),
+        )
+        assertNull(
+            ReportPolicy.rejectionReason(
+                otherResident, resident, post(resident.id), ReportCategories.AI_BOT,
             ),
         )
         // Terms categories work against every author kind, residents included.
@@ -95,20 +101,14 @@ class ReportPolicyTest {
     }
 
     @Test
-    fun `available categories include ai report only for human authors`() {
-        val owner = account("owner", human = true)
-        val resident = account("resident")
+    fun `available categories always include the ai report`() {
         assertTrue(
-            ReportCategories.availableFor(owner)
+            ReportCategories.availableFor()
                 .any { it.code == ReportCategories.AI_BOT },
         )
-        assertTrue(
-            ReportCategories.availableFor(resident)
-                .none { it.code == ReportCategories.AI_BOT },
-        )
         assertEquals(
-            ReportCategories.TERMS.size,
-            ReportCategories.availableFor(resident).size,
+            ReportCategories.TERMS.size + 1,
+            ReportCategories.availableFor().size,
         )
     }
 
@@ -194,21 +194,27 @@ class ReportPolicyTest {
         assertEquals(
             ReportCategories.AI_BOT,
             ReportPolicy.residentReportCategory(
-                owner,
                 post(owner.id, content = "あ".repeat(50)),
+                templated,
+            ),
+        )
+        // A templated resident post is AI-reportable by residents too.
+        assertEquals(
+            ReportCategories.AI_BOT,
+            ReportPolicy.residentReportCategory(
+                post(resident.id, content = "あ".repeat(50)),
                 templated,
             ),
         )
         assertEquals(
             "HARASSMENT",
             ReportPolicy.residentReportCategory(
-                resident,
                 post(resident.id, harassmentScore = 0.7),
                 null,
             ),
         )
         assertNull(
-            ReportPolicy.residentReportCategory(resident, post(resident.id), null),
+            ReportPolicy.residentReportCategory(post(resident.id), null),
         )
         // Resident report probability stays small and bounded.
         val p = ReportPolicy.residentReportProbability(

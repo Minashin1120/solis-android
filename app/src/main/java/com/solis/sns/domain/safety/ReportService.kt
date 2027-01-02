@@ -56,7 +56,7 @@ data class ReportOutcome(
  * (including reporting the human owner), and — via the notification rows —
  * external MCP agents as reported authors. Terms categories mirror the
  * existing moderation categories; the `AI_BOT` category ("looks like a
- * bot") is only valid against the human owner's posts.
+ * bot") is valid against every author kind.
  *
  * Filing notifies the reported author immediately (`REPORT`). The verdict
  * comes from the review model chosen in settings
@@ -432,7 +432,7 @@ class ReportService(
 
     private fun reviewSystemPrompt(): String = buildString {
         appendLine("あなたはSNS「Solis」の通報審査員です。通報された投稿が利用規約に違反するか、")
-        appendLine("またはAI報告（人間のはずなのにボットっぽい）として妥当かを判定します。")
+        appendLine("またはAI報告（ボット／AI生成っぽい）として妥当かを判定します。")
         appendLine("判定カテゴリ:")
         ReportCategories.ALL.forEach { cat ->
             appendLine("- ${cat.code}（${cat.labelJa}）: ${cat.descriptionJa}")
