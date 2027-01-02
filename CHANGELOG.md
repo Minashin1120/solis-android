@@ -2,6 +2,13 @@
 
 リリースノートはMarkdown形式で、絵文字は使わない。各リリースは次のテンプレートで記録する。
 
+## v1.0.31
+use varied text in analysis length-limit test
+
+### 詳細
+- test: use varied text in analysis length-limit test
+- fix: do not apply single-post length limit to analysis thread context
+
 ## v1.0.30
 use specialUse foreground service type to avoid boot crash
 
