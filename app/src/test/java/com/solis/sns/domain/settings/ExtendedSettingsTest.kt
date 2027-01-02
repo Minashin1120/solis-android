@@ -291,19 +291,26 @@ class ExtendedSettingsTest {
             settingsChatModelConfigId = "gpt",
             feedPromptModelConfigId = "gpt",
             reportReviewModelConfigId = "gpt",
+            moderationFallbackModelConfigId = "mod",
         )
         val text = ExtendedSettings.buildReferenceText(
             snap, settings, ExtendedSettings.descriptors(snap, settings),
         )
         assertTrue(text.contains("- なし（全用途に有効なモデルが選択されています）"))
         assertFalse(text.contains("通報審査で使うモデル (reportReviewModelConfigId): 未選択"))
+        assertFalse(text.contains("モデレーションのフォールバックモデル (moderationFallbackModelConfigId): 未選択"))
     }
 
     @Test
     fun `every SolisSettings field is covered or blacklisted`() {
         val covered = SettingsRegistry.descriptors.map { it.fieldName }.toSet() +
-            // Covered by the extended settings-chat model descriptor.
-            setOf("settingsChatModelConfigId", "feedPromptModelConfigId", "reportReviewModelConfigId")
+            // Covered by extended model descriptors.
+            setOf(
+                "settingsChatModelConfigId",
+                "feedPromptModelConfigId",
+                "reportReviewModelConfigId",
+                "moderationFallbackModelConfigId",
+            )
         val fields = SolisSettings::class.java.declaredFields
             .filter { !it.isSynthetic && !Modifier.isStatic(it.modifiers) }
             .map { it.name }
