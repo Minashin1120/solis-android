@@ -184,6 +184,8 @@ class ModelRoleRoutingManager(
                 m.isEnabled &&
                     m.modelCapability == requiredCapability &&
                     (!requireVision || m.supportsVision) &&
+                    (!excludeRouteBlockedFamilies ||
+                        !ProviderSafetyPolicy.isRouteBlockedFamily(p.providerType, m.modelId)) &&
                     ProviderSafetyPolicy.isArchetypeAllowed(p, m, requiredArchetype)
             }
             .mapNotNull { m -> activeProviders[m.providerId]?.let { p -> ResolvedModelTarget(p, m) } }

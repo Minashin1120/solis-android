@@ -111,6 +111,19 @@ object AnalysisSafetyPolicy {
  * except sexual-only adult content, which stays visible blurred
  * ([AnalysisSafetyPolicy]).
  */
+/** Safety-hidden posts never enter external analysis context. */
+object AnalysisContextPolicy {
+    /** Ancestors nearest-first; a hidden ancestor truncates the chain. */
+    fun visibleAncestors(ancestorsNearestFirst: List<PostEntity>): List<PostEntity> =
+        ancestorsNearestFirst.takeWhile { !it.isHiddenBySafety }
+
+    fun visibleQuoted(quoted: PostEntity?): PostEntity? =
+        quoted?.takeIf { !it.isHiddenBySafety }
+
+    fun visibleSiblings(siblings: List<PostEntity>): List<PostEntity> =
+        siblings.filter { !it.isHiddenBySafety }
+}
+
 class PostAnalysisService(
     private val postDao: PostDao,
     private val postAnalysisDao: PostAnalysisDao,
@@ -164,8 +177,13 @@ class PostAnalysisService(
             ancestors += parent
             cursorId = parent.replyToPostId
         }
-        val quoted = post.quoteOfPostId?.let { postDao.getById(it) }
-        val splitSiblings = postDao.getByAuthor(post.authorId, 6)
+        val visibleAncestors = AnalysisContextPolicy.visibleAncestors(ancestors)
+        val quoted = AnalysisContextPolicy.visibleQuoted(
+            post.quoteOfPostId?.let { postDao.getById(it) },
+        )
+        val splitSiblings = AnalysisContextPolicy.visibleSiblings(
+            postDao.getByAuthor(post.authorId, 6),
+        )
             .filter {
                 it.id != post.id &&
                     post.createdAt - it.createdAt in 0..30 * 60_000L
@@ -173,7 +191,7 @@ class PostAnalysisService(
             .sortedBy { it.createdAt }
             .takeLast(3)
         val threadContext = buildString {
-            ancestors.asReversed().forEach { appendLine("[スレッド] ${it.content}") }
+            visibleAncestors.asReversed().forEach { appendLine("[スレッド] ${it.content}") }
             quoted?.let { appendLine("[引用元] ${it.content}") }
             splitSiblings.forEach { appendLine("[直前の同著者投稿] ${it.content}") }
         }

@@ -136,6 +136,47 @@ class ModelRoleRoutingTest {
     }
 
     @Test
+    fun excludeRouteBlockedFamiliesNeverResolvesOpenAiOrAnthropic() = runTest {
+        for ((id, type) in listOf(
+            "p_oai" to ProviderType.OPENAI,
+            "p_ant" to ProviderType.ANTHROPIC,
+            "p_ds" to ProviderType.DEEPSEEK,
+        )) {
+            db.llmConfigDao().upsertProvider(
+                LlmProviderEntity(
+                    id = id, providerType = type, displayName = id,
+                    baseUrl = "https://example.invalid", encryptedApiKey = "",
+                    createdAt = clock.nowMs(),
+                ),
+            )
+            db.llmConfigDao().upsertModels(
+                ProviderPresets.byType(type).models.map { it.toEntity(id) },
+            )
+        }
+        routing.ensureRecommendedDefaults(forceOverwrite = true)
+        repeat(20) {
+            val target = routing.resolveForRole(
+                role = ModelRole.POST_TEXT_ANALYSIS,
+                excludeRouteBlockedFamilies = true,
+            )
+            assertNotNull(target)
+            assertFalse(
+                ProviderSafetyPolicy.isRouteBlockedFamily(
+                    target!!.provider.providerType, target.model.modelId,
+                ),
+            )
+        }
+        // Only blocked families available -> null, never a blocked target.
+        db.llmConfigDao().setProviderEnabled("p_ds", false)
+        assertNull(
+            routing.resolveForRole(
+                role = ModelRole.POST_TEXT_ANALYSIS,
+                excludeRouteBlockedFamilies = true,
+            ),
+        )
+    }
+
+    @Test
     fun oneStrikeCircuitBreakerImmediatelyPausesProviderOn403OrSafetyRefusal() = runTest {
         val cipher = InMemorySecretCipher()
         val prov = LlmProviderEntity(

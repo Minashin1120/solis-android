@@ -160,7 +160,9 @@ class LlmRouter(
             requiredArchetype = requiredArchetype,
             requireVision = requireVision,
             excludeRouteBlockedFamilies = true,
-        )
+        )?.takeIf {
+            !ProviderSafetyPolicy.isRouteBlockedFamily(it.provider.providerType, it.model.modelId)
+        }
         if (alternative == null) {
             recordRouteBlock(
                 route = routeLabel,
@@ -442,7 +444,9 @@ class LlmRouter(
                 val alternative = roleRoutingManager.resolveForRole(
                     role = ModelRole.IMAGE_GENERATION,
                     excludeRouteBlockedFamilies = true,
-                )
+                )?.takeIf {
+                    !ProviderSafetyPolicy.isRouteBlockedFamily(it.provider.providerType, it.model.modelId)
+                }
                 val category = mod.routeBlockCategory ?: "UNCHECKED"
                 if (alternative == null) {
                     recordRouteBlock(
