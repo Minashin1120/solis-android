@@ -1,6 +1,7 @@
 package com.solis.sns.domain.settings
 
 import com.solis.sns.data.llm.LlmEffort
+import com.solis.sns.data.llm.ProviderPresets
 import com.solis.sns.data.local.prefs.ActivityPace
 import com.solis.sns.data.local.prefs.McpBindMode
 import com.solis.sns.data.local.prefs.SearchTopicStrength
@@ -92,6 +93,8 @@ data class SettingNavItem(
     val category: SettingCategory,
     val nameJa: String,
     val descriptionJa: String,
+    /** Extra terms matched by settings search but not shown in the UI. */
+    val searchKeywords: String = "",
 )
 
 /** Registry of every user-facing setting in the app. */
@@ -687,6 +690,13 @@ object SettingsRegistry {
             category = SettingCategory.PROVIDERS,
             nameJa = "AI プロバイダー・モデル・予算",
             descriptionJa = "プロバイダー・モデル・予算（APIキー等の機密を除き設定アシスタントからも参照・変更可）",
+            // Registerable presets (including unregistered ones such as
+            // Ideogram) must be findable from settings search.
+            searchKeywords = ProviderPresets.presets.joinToString(" ") { preset ->
+                (listOf(preset.displayName, preset.providerType) +
+                    preset.models.flatMap { listOf(it.displayName, it.modelId) })
+                    .joinToString(" ")
+            },
         ),
         SettingNavItem(
             key = "modelRouting",
@@ -773,6 +783,7 @@ object SettingsRegistry {
             n.nameJa.lowercase().contains(q) ||
                 n.descriptionJa.lowercase().contains(q) ||
                 n.key.lowercase().contains(q) ||
+                n.searchKeywords.lowercase().contains(q) ||
                 n.category.labelJa.lowercase().contains(q)
         }
     }

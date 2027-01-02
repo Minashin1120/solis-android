@@ -98,6 +98,9 @@ class SettingsRegistryTest {
         assertTrue(SettingsRegistry.filterNavItems("モデレーション").any { it.key == "moderation" })
         assertTrue(SettingsRegistry.filterNavItems("安全フラグ").any { it.key == "moderation" })
         assertTrue(SettingsRegistry.filterNavItems("XYZ").isEmpty())
+        // Registerable provider presets hit even before registration.
+        assertTrue(SettingsRegistry.filterNavItems("ideogram").any { it.key == "providers" })
+        assertTrue(SettingsRegistry.filterNavItems("Ideogram 4.6").any { it.key == "providers" })
     }
 
     @Test
