@@ -825,6 +825,53 @@ object ExtendedSettings {
         }
         appendLine("- AI住人数: ${snapshot.aiResidentCount}/${settings.maxAiResidents}人")
         appendLine()
+        // Explicit unset list: the per-descriptor current values below do show
+        // NONE, but buried in the long key list the assistant answered "no
+        // unset purpose" while the report-review model was unselected (it
+        // falls back to the post-analysis model, which made it look set).
+        // Enumerate every unselected model purpose up front so the answer is
+        // a lookup, not a scan. Fallback does not make a purpose "set".
+        appendLine("## 未設定・未選択のモデル用途")
+        appendLine(
+            "未設定・未選択のモデルや用途を聞かれたら、この一覧をそのまま列挙して答えること。" +
+                "フォールバック先がある用途でも、専用モデルが未選択なら未設定として数える。" +
+                "「未設定はない」と答えてよいのは、この一覧が「なし」の場合だけ。",
+        )
+        val unsetModelPurposes = buildList {
+            if (settings.settingsChatModelConfigId.isNullOrBlank()) {
+                add("- 設定アシスタントで使うモデル (settingsChatModelConfigId): 未選択（未設定）")
+            }
+            if (settings.feedPromptModelConfigId.isNullOrBlank()) {
+                add("- プロンプト調整で使うモデル (feedPromptModelConfigId): 未選択（未設定）")
+            }
+            if (settings.reportReviewModelConfigId.isNullOrBlank()) {
+                add(
+                    "- 通報審査で使うモデル (reportReviewModelConfigId): 未選択（未設定。" +
+                        "未選択時は投稿テキスト分析の役割モデルへフォールバック）",
+                )
+            }
+            val assignmentByRoleForUnset = snapshot.assignments.associateBy { it.role }
+            for (role in ModelRole.ALL) {
+                val assignment = assignmentByRoleForUnset[role]
+                val selected = assignment
+                    ?.let { parseModelIds(it.selectedModelConfigIdsJson) }
+                    .orEmpty()
+                if (selected.isEmpty()) {
+                    val disabled = assignment?.selectionMode == RoleSelectionMode.DISABLED
+                    add(
+                        "- 用途別モデル割り当て「${roleLabelJa(role)}」(roleModels.$role): " +
+                            "未選択（未設定。自動／フォールバック方針に従う" +
+                            if (disabled) "。選択方式は無効）" else "）",
+                    )
+                }
+            }
+        }
+        if (unsetModelPurposes.isEmpty()) {
+            appendLine("- なし（全用途にモデルが選択されています）")
+        } else {
+            unsetModelPurposes.forEach { appendLine(it) }
+        }
+        appendLine()
         appendLine("## 変更可能な詳細設定キー（changes にこのキーで提案する）")
         appendLine("文字列配列の値は JSON 配列で指定する。選択肢にない値は検証で弾かれる。")
         for (item in extended) {

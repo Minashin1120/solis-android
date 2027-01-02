@@ -232,12 +232,63 @@ class ExtendedSettingsTest {
         assertTrue(text.contains("- Ideogram (IDEOGRAM) 状態=未登録（登録可能）"))
         assertTrue(text.contains("ideogram-4-6"))
         assertTrue(text.contains("存在しないと答えず"))
+        // Unselected model purposes are enumerated up front, including the
+        // report-review model (unset here) even though it falls back to the
+        // post-text-analysis model; fallback does not count as set.
+        assertTrue(text.contains("## 未設定・未選択のモデル用途"))
+        assertTrue(
+            text.contains(
+                "- 通報審査で使うモデル (reportReviewModelConfigId): 未選択（未設定。" +
+                    "未選択時は投稿テキスト分析の役割モデルへフォールバック）",
+            ),
+        )
+        assertTrue(text.contains("- 設定アシスタントで使うモデル (settingsChatModelConfigId): 未選択（未設定）"))
+        assertTrue(text.contains("- プロンプト調整で使うモデル (feedPromptModelConfigId): 未選択（未設定）"))
+        assertTrue(
+            text.contains(
+                "- 用途別モデル割り当て「投稿テキスト分析」" +
+                    "(roleModels.${ModelRole.POST_TEXT_ANALYSIS}): 未選択（未設定。",
+            ),
+        )
+        // The one assigned role is not listed as unset.
+        assertFalse(
+            text.contains(
+                "- 用途別モデル割り当て「AI画像生成」" +
+                    "(roleModels.${ModelRole.IMAGE_GENERATION}): 未選択",
+            ),
+        )
+        assertFalse(text.contains("- なし（全用途にモデルが選択されています）"))
+        // The system prompt routes unset questions to that list.
+        assertTrue(SettingsDocument.buildSystemPrompt().contains("未設定・未選択のモデル用途"))
         // Blacklisted secrets never appear.
         assertFalse(text.contains("encrypted-secret-value"))
         assertFalse(text.contains("SECRET_HASH_VALUE"))
         assertFalse(text.contains("SECRET_PREFIX"))
         assertFalse(text.contains("SECRET_PUBLIC_KEY_VALUE"))
         assertFalse(text.contains("SECRET_FINGERPRINT"))
+    }
+
+    @Test
+    fun `unset model list says none only when every purpose is selected`() {
+        val snap = snapshot().copy(
+            assignments = ModelRole.ALL.map { role ->
+                ModelRoleAssignmentEntity(
+                    role = role,
+                    selectedModelConfigIdsJson = "[\"gpt\"]",
+                    updatedAt = 1L,
+                )
+            },
+        )
+        val settings = SolisSettings(
+            settingsChatModelConfigId = "gpt",
+            feedPromptModelConfigId = "gpt",
+            reportReviewModelConfigId = "gpt",
+        )
+        val text = ExtendedSettings.buildReferenceText(
+            snap, settings, ExtendedSettings.descriptors(snap, settings),
+        )
+        assertTrue(text.contains("- なし（全用途にモデルが選択されています）"))
+        assertFalse(text.contains("通報審査で使うモデル (reportReviewModelConfigId): 未選択"))
     }
 
     @Test
