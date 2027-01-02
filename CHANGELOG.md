@@ -2,6 +2,12 @@
 
 リリースノートはMarkdown形式で、絵文字は使わない。各リリースは次のテンプレートで記録する。
 
+## v1.0.35
+report review uses recent author activity, notify author only on violation
+
+### 詳細
+- feat: report review uses recent author activity, notify author only on violation
+
 ## v1.0.34
 allow AI reports against every author kind
 
