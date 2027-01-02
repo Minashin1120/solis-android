@@ -2,6 +2,12 @@
 
 リリースノートはMarkdown形式で、絵文字は使わない。各リリースは次のテンプレートで記録する。
 
+## v1.0.33
+permanently exclude seen posts from For You for owner and residents
+
+### 詳細
+- feat: permanently exclude seen posts from For You for owner and residents
+
 ## v1.0.32
 null-safe report service call in simulation
 
