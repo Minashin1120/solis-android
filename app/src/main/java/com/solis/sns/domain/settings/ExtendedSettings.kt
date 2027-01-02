@@ -15,8 +15,10 @@ import com.solis.sns.data.local.entity.RoleFallbackPolicy
 import com.solis.sns.data.local.entity.RoleSelectionMode
 import com.solis.sns.data.local.entity.UserTopicAffinityEntity
 import com.solis.sns.data.local.prefs.SolisSettings
+import com.solis.sns.domain.algorithm.FeedPromptTuning
 import com.solis.sns.domain.algorithm.PersonalizationProfile
 import com.solis.sns.domain.algorithm.RankingWeights
+import com.solis.sns.domain.safety.ProviderSafetyPolicy
 import kotlinx.serialization.json.Json
 
 /**
@@ -101,6 +103,13 @@ data class SettingsSnapshot(
     val appVersionCode: Int = 0,
     val mcpServerStatus: String? = null,
     val mcpEndpointUrl: String? = null,
+    /** Relay connection state label (phase/message only, never the secret). */
+    val mcpRelayStatus: String? = null,
+    /** Whether a phone relay secret is saved; the secret itself never leaves. */
+    val mcpRelaySecretConfigured: Boolean = false,
+    /** All-time MCP audit-log count and per-status tally (aggregates only). */
+    val mcpAuditTotalCount: Int = 0,
+    val mcpAuditStatusCounts: Map<String, Int> = emptyMap(),
     val mcpNetworkWarning: String? = null,
     val tailscaleIp: String? = null,
     val lanWifiIp: String? = null,
@@ -120,6 +129,73 @@ object ExtendedSettings {
         ModelRole.IMAGE_GENERATION -> "AI画像生成"
         ModelRole.SAFETY_MODERATION -> "安全チェック（モデレーション）"
         else -> role
+    }
+
+    /** Role descriptions, mirroring the model-routing screen. */
+    fun roleDescriptionJa(role: String): String = when (role) {
+        ModelRole.POST_GENERATION_GENERAL -> "日常・テック・創作などの一般住人の投稿生成"
+        ModelRole.POST_GENERATION_SPICE -> "規約準拠の範囲でクセ強系ペルソナの投稿生成（DeepSeek系は自動除外）"
+        ModelRole.PERSONA_GENERATION -> "新しいAI住人の名前・Bio・趣味の生成"
+        ModelRole.POST_TEXT_ANALYSIS -> "全投稿の8特徴量・トピック・品質スコア抽出"
+        ModelRole.IMAGE_VISION_ANALYSIS -> "写真付き投稿の内容理解（対応モデルのみ）"
+        ModelRole.ALGORITHM_SELF_IMPROVEMENT -> "滞在・エンゲージメント傾向からの重み最適化"
+        ModelRole.IMAGE_GENERATION -> "Grok Imagine等によるAI投稿への画像添付（任意）"
+        ModelRole.SAFETY_MODERATION -> "OpenAI無料Moderation / Guardモデルによる公開前検査（任意）"
+        else -> ""
+    }
+
+    /** Selection modes offered for [role] (UI and assistant share this list). */
+    private fun allowedModes(role: String): List<Pair<String, String>> = buildList {
+        if (role == ModelRole.POST_GENERATION_GENERAL ||
+            role == ModelRole.POST_GENERATION_SPICE
+        ) {
+            add(RoleSelectionMode.ASSIGNED_ACCOUNT_MODEL to "担当モデル優先")
+        }
+        add(RoleSelectionMode.RANDOM_POOL to "ランダム抽選")
+        add(RoleSelectionMode.CHEAPEST_FIRST to "最安優先")
+        add(RoleSelectionMode.ROUND_ROBIN_POOL to "順番切替")
+        add(RoleSelectionMode.SINGLE to "固定1モデル")
+        if (role == ModelRole.IMAGE_GENERATION ||
+            role == ModelRole.SAFETY_MODERATION
+        ) {
+            add(RoleSelectionMode.DISABLED to "無効")
+        }
+    }
+
+    /**
+     * Why a selected model ID cannot actually serve [role], or null when it
+     * is eligible. A stale ID (deleted model/provider), a disabled model or
+     * provider, a provider without a key or circuit-broken, and a
+     * capability mismatch (including DeepSeek in the spice role) must never
+     * look "set" to the assistant. Reasons carry no secret or refusal detail.
+     */
+    private fun ineligibilityReason(
+        role: String,
+        modelId: String,
+        snapshot: SettingsSnapshot,
+    ): String? {
+        val model = snapshot.models.firstOrNull { it.id == modelId }
+            ?: return "失効（登録済みモデルに存在しないID）"
+        if (!model.isEnabled) return "無効（モデルが無効化されている）"
+        val provider = snapshot.providers.firstOrNull { it.id == model.providerId }
+            ?: return "失効（プロバイダー登録がない）"
+        if (!provider.isEnabled) return "無効（プロバイダーが無効化されている）"
+        if (provider.encryptedApiKey.isBlank()) return "不適格（APIキー未設定）"
+        if (!provider.circuitBrokenReason.isNullOrBlank()) {
+            return "無効（プロバイダーが自動停止中）"
+        }
+        if (model.modelCapability != requiredCapability(role)) {
+            return "不適格（用途=${model.modelCapability}でこの役割に合わない）"
+        }
+        if (role == ModelRole.IMAGE_VISION_ANALYSIS && !model.supportsVision) {
+            return "不適格（Vision非対応）"
+        }
+        if (role == ModelRole.POST_GENERATION_SPICE) {
+            val isDeepSeek = provider.providerType == ProviderType.DEEPSEEK ||
+                model.modelId.lowercase().startsWith("deepseek/")
+            if (isDeepSeek) return "不適格（DeepSeek系はスパイス役割から除外）"
+        }
+        return null
     }
 
     private fun requiredCapability(role: String): String = when (role) {
@@ -273,7 +349,7 @@ object ExtendedSettings {
                     key = "roleModels.$role",
                     category = SettingCategory.PROVIDERS,
                     nameJa = "用途別モデル割り当て「$label」のモデル",
-                    descriptionJa = "「$label」に使うモデルの一覧（文字列配列）。" +
+                    descriptionJa = "「$label」（${roleDescriptionJa(role)}）に使うモデルの一覧（文字列配列）。" +
                         "用途に合う登録済み・有効なモデルだけ選択可能。空配列は自動（フォールバック方針に従う）",
                     type = SettingType.STRING_LIST,
                     danger = SettingDanger.CONFIRM,
@@ -283,22 +359,7 @@ object ExtendedSettings {
                 currentValue = SettingValue.StringListVal(selectedIds),
                 apply = ExtendedApply.RoleModels(role),
             )
-            val modes = buildList {
-                if (role == ModelRole.POST_GENERATION_GENERAL ||
-                    role == ModelRole.POST_GENERATION_SPICE
-                ) {
-                    add(RoleSelectionMode.ASSIGNED_ACCOUNT_MODEL to "担当モデル優先")
-                }
-                add(RoleSelectionMode.RANDOM_POOL to "ランダム抽選")
-                add(RoleSelectionMode.CHEAPEST_FIRST to "最安優先")
-                add(RoleSelectionMode.ROUND_ROBIN_POOL to "順番切替")
-                add(RoleSelectionMode.SINGLE to "固定1モデル")
-                if (role == ModelRole.IMAGE_GENERATION ||
-                    role == ModelRole.SAFETY_MODERATION
-                ) {
-                    add(RoleSelectionMode.DISABLED to "無効")
-                }
-            }
+            val modes = allowedModes(role)
             val currentMode = assignment?.selectionMode ?: RoleSelectionMode.RANDOM_POOL
             result += ExtendedSettingDescriptor(
                 descriptor = descriptor(
@@ -835,21 +896,37 @@ object ExtendedSettings {
         appendLine(
             "未設定・未選択のモデルや用途を聞かれたら、この一覧をそのまま列挙して答えること。" +
                 "フォールバック先がある用途でも、専用モデルが未選択なら未設定として数える。" +
+                "選択済みでも失効・無効・不適格なIDは「設定済み」と答えず、その理由とともに" +
+                "この一覧のとおりに伝えること。" +
                 "「未設定はない」と答えてよいのは、この一覧が「なし」の場合だけ。",
         )
         val unsetModelPurposes = buildList {
-            if (settings.settingsChatModelConfigId.isNullOrBlank()) {
-                add("- 設定アシスタントで使うモデル (settingsChatModelConfigId): 未選択（未設定）")
+            fun MutableList<String>.dedicated(label: String, key: String, id: String?, unsetNote: String) {
+                if (id.isNullOrBlank()) {
+                    add("- $label ($key): 未選択（未設定$unsetNote）")
+                } else {
+                    // Dedicated models are text models, judged like the
+                    // general role (registered/enabled/key/capability).
+                    ineligibilityReason(
+                        ModelRole.POST_GENERATION_GENERAL, id, snapshot,
+                    )?.let { reason ->
+                        add("- $label ($key): 選択ID=$id は$reason")
+                    }
+                }
             }
-            if (settings.feedPromptModelConfigId.isNullOrBlank()) {
-                add("- プロンプト調整で使うモデル (feedPromptModelConfigId): 未選択（未設定）")
-            }
-            if (settings.reportReviewModelConfigId.isNullOrBlank()) {
-                add(
-                    "- 通報審査で使うモデル (reportReviewModelConfigId): 未選択（未設定。" +
-                        "未選択時は投稿テキスト分析の役割モデルへフォールバック）",
-                )
-            }
+            dedicated(
+                "設定アシスタントで使うモデル", "settingsChatModelConfigId",
+                settings.settingsChatModelConfigId, "",
+            )
+            dedicated(
+                "プロンプト調整で使うモデル", "feedPromptModelConfigId",
+                settings.feedPromptModelConfigId, "",
+            )
+            dedicated(
+                "通報審査で使うモデル", "reportReviewModelConfigId",
+                settings.reportReviewModelConfigId,
+                "。未選択時は投稿テキスト分析の役割モデルへフォールバック",
+            )
             val assignmentByRoleForUnset = snapshot.assignments.associateBy { it.role }
             for (role in ModelRole.ALL) {
                 val assignment = assignmentByRoleForUnset[role]
@@ -863,11 +940,56 @@ object ExtendedSettings {
                             "未選択（未設定。自動／フォールバック方針に従う" +
                             if (disabled) "。選択方式は無効）" else "）",
                     )
+                } else {
+                    val invalid = selected.mapNotNull { id ->
+                        ineligibilityReason(role, id, snapshot)?.let { id to it }
+                    }
+                    val effectivelyUnset = invalid.size == selected.size
+                    invalid.forEach { (id, reason) ->
+                        add(
+                            "- 用途別モデル割り当て「${roleLabelJa(role)}」(roleModels.$role): " +
+                                "選択ID=$id は$reason" +
+                                if (effectivelyUnset) "（有効な選択がなく実質未選択）" else "",
+                        )
+                    }
                 }
+                val mode = assignment?.selectionMode
+                if (mode != null && allowedModes(role).none { it.first == mode }) {
+                    add(
+                        "- 用途別モデル割り当て「${roleLabelJa(role)}」(roleMode.$role): " +
+                            "選択方式=$mode はこの役割では使えない値（無効）",
+                    )
+                }
+                val fallback = assignment?.fallbackPolicy
+                if (fallback != null && fallback !in setOf(
+                        RoleFallbackPolicy.FALLBACK_ANY_ACTIVE,
+                        RoleFallbackPolicy.PAUSE_ROLE,
+                    )
+                ) {
+                    add(
+                        "- 用途別モデル割り当て「${roleLabelJa(role)}」(roleFallback.$role): " +
+                            "フォールバック=$fallback は不明な値（無効）",
+                    )
+                }
+            }
+            // Spice archetypes: the UI only offers the known six, so an
+            // unknown ID in the enabled set is invisible there but still
+            // counts as "some spice enabled" internally. Surface it here.
+            val unknownSpice = settings.enabledSpiceArchetypes -
+                ProviderSafetyPolicy.ALL_SPICE_ARCHETYPES.toSet()
+            unknownSpice.sorted().forEach { id ->
+                add("- スパイス属性 (spiceArchetype.$id): 不明なID（無効。画面の選択肢にない）")
+            }
+            if (settings.enabledSpiceArchetypes.isNotEmpty() &&
+                settings.enabledSpiceArchetypes.none {
+                    it in ProviderSafetyPolicy.ALL_SPICE_ARCHETYPES
+                }
+            ) {
+                add("- スパイス属性: 有効な属性がなく実質すべて無効")
             }
         }
         if (unsetModelPurposes.isEmpty()) {
-            appendLine("- なし（全用途にモデルが選択されています）")
+            appendLine("- なし（全用途に有効なモデルが選択されています）")
         } else {
             unsetModelPurposes.forEach { appendLine(it) }
         }
@@ -893,13 +1015,14 @@ object ExtendedSettings {
             )
         }
         appendLine()
-        appendLine("## プロバイダーとモデル（APIキーは含まない）")
+        appendLine("## プロバイダーとモデル（APIキー本体は含まない。設定有無の真偽値のみ）")
         if (snapshot.providers.isEmpty()) appendLine("- 登録済みプロバイダーなし")
         val providerById = snapshot.providers.associateBy { it.id }
         for (provider in snapshot.providers) {
             appendLine(
                 "- ${provider.displayName} (${provider.providerType}) ${provider.baseUrl} " +
-                    "有効=${provider.isEnabled} 自動停止中=${!provider.circuitBrokenReason.isNullOrBlank()} " +
+                    "有効=${provider.isEnabled} APIキー設定済み=${provider.encryptedApiKey.isNotBlank()} " +
+                    "自動停止中=${!provider.circuitBrokenReason.isNullOrBlank()} " +
                     "予算: トークン${provider.tokenLimit?.toString() ?: "無制限"} / " +
                     "USD${provider.costLimitUsd?.toString() ?: "無制限"} / " +
                     "超過停止${provider.budgetPauseDurationMinutes / 60}時間",
@@ -930,11 +1053,18 @@ object ExtendedSettings {
                 "- ${preset.displayName} (${preset.providerType}) 状態=$status " +
                     "既定URL=${preset.defaultBaseUrl}",
             )
+            appendLine("  - ポリシー注意: ${preset.policyNoticeJa}")
             if (preset.models.isEmpty()) {
                 appendLine("  - モデルは登録時に手動で追加する")
             } else {
                 preset.models.forEach { spec ->
-                    appendLine("  - ${spec.displayName} (${spec.modelId}) 用途=${spec.capability}")
+                    appendLine(
+                        "  - ${spec.displayName} (${spec.modelId}) 用途=${spec.capability} " +
+                            "Vision=${spec.supportsVision} " +
+                            "入力単価=${spec.inputPricePerMillionUsd}USD/1M " +
+                            "出力単価=${spec.outputPricePerMillionUsd}USD/1M " +
+                            "画像単価=${spec.pricePerImageUsd}USD/枚",
+                    )
                 }
             }
         }
@@ -947,7 +1077,8 @@ object ExtendedSettings {
             val selected = assignment?.let { parseModelIds(it.selectedModelConfigIdsJson) }.orEmpty()
                 .map { id -> modelById[id]?.let { modelLabel(it, providerById) } ?: id }
             appendLine(
-                "- ${roleLabelJa(role)}: 方式=${assignment?.selectionMode ?: RoleSelectionMode.RANDOM_POOL} " +
+                "- ${roleLabelJa(role)}（${roleDescriptionJa(role)}）: " +
+                    "方式=${assignment?.selectionMode ?: RoleSelectionMode.RANDOM_POOL} " +
                     "モデル=${if (selected.isEmpty()) "未選択（自動）" else selected.joinToString("、")} " +
                     "フォールバック=${assignment?.fallbackPolicy ?: RoleFallbackPolicy.FALLBACK_ANY_ACTIVE}",
             )
@@ -958,7 +1089,11 @@ object ExtendedSettings {
         appendLine("- 現在の重みバージョン: ${activeVersion?.version ?: 1}")
         appendLine("- 興味なし記録: ${snapshot.notInterestedCount}件")
         appendLine("- おすすめ既読記録: ${snapshot.ownerSeenPostCount}件（既読投稿はおすすめに再表示されません）")
-        val topTopics = snapshot.topicAffinities
+        // The reserved explicit-tuning row is feed-tuning state (blacklisted
+        // via feedTuningJson), not an interest: never list it here.
+        val interestTopics = snapshot.topicAffinities
+            .filter { it.topic != FeedPromptTuning.EXPLICIT_PROFILE_KEY }
+        val topTopics = interestTopics
             .sortedByDescending { it.positiveScore + it.negativeScore }
             .take(15)
         if (topTopics.isNotEmpty()) {
@@ -969,6 +1104,9 @@ object ExtendedSettings {
                         "+${"%.2f".format(topic.positiveScore)} / " +
                         "-${"%.2f".format(topic.negativeScore)} (${topic.interactionCount}回)",
                 )
+            }
+            if (interestTopics.size > topTopics.size) {
+                appendLine("  - ほか${interestTopics.size - topTopics.size}件は省略")
             }
         }
         if (snapshot.weightVersions.isNotEmpty()) {
@@ -983,6 +1121,11 @@ object ExtendedSettings {
         appendLine("## MCP（トークン・鍵・Instance ID・リレーシークレットは含まない）")
         appendLine("- サーバー有効: ${settings.mcpServerEnabled} / バインド: ${settings.mcpBindMode} / ポート: ${settings.mcpPort}")
         appendLine("- リレーURL: ${settings.mcpRelayUrl.ifBlank { "未設定" }}")
+        appendLine("- リレー接続状態: ${snapshot.mcpRelayStatus ?: "不明"}")
+        appendLine(
+            "- スマホ用リレーシークレット保存済み: ${snapshot.mcpRelaySecretConfigured}" +
+                "（真偽値のみ。シークレット本体は渡されない）",
+        )
         snapshot.mcpServerStatus?.let { appendLine("- サーバー状態: $it") }
         snapshot.mcpEndpointUrl?.let { appendLine("- エンドポイント: $it") }
         snapshot.mcpNetworkWarning?.let { appendLine("- ネットワーク警告: $it") }
@@ -1010,16 +1153,32 @@ object ExtendedSettings {
                     "投稿=${key.dailyPostLimit}/日 有効期限=${key.expiresAtEpochMs?.toString() ?: "無期限"}",
             )
         }
+        val auditTotal = maxOf(snapshot.mcpAuditTotalCount, snapshot.mcpAudits.size)
+        val auditStatusText = if (snapshot.mcpAuditStatusCounts.isEmpty()) {
+            "なし"
+        } else {
+            snapshot.mcpAuditStatusCounts.entries
+                .sortedByDescending { it.value }
+                .joinToString("、") { "${it.key} ${it.value}件" }
+        }
+        appendLine("- 監査ログ集計: 全${auditTotal}件 / 状態別: $auditStatusText")
         if (snapshot.mcpAudits.isNotEmpty()) {
-            appendLine("- 監査ログ（直近${snapshot.mcpAudits.size}件、接続元IPは除く）:")
-            snapshot.mcpAudits.take(15).forEach { log ->
+            val shown = snapshot.mcpAudits.take(15)
+            appendLine("- 監査ログ（直近${shown.size}件、接続元IPは除く）:")
+            shown.forEach { log ->
                 appendLine("  - [${log.status}] ${log.toolName ?: log.method} (${log.latencyMs}ms)")
+            }
+            if (auditTotal > shown.size) {
+                appendLine("  - ほか${auditTotal - shown.size}件は省略（集計は全件）")
             }
         }
         appendLine()
         appendLine("## データ管理・利用規約")
+        appendLine("- データ管理カテゴリ13種の説明と利用規約本文・通報カテゴリ対応表・MCPツール一覧・ペルソナ属性カタログは、固定リファレンス側に含まれている")
         appendLine("- エクスポート/インポート/初期化はファイル選択やパスワード入力を伴うため、このチャットからは実行できない。設定画面のデータ管理へ案内する")
-        appendLine("- 利用規約・プロバイダーポリシーは設定の「利用規約」画面で確認できる")
+        appendLine("## このチャットから実行できないUI操作（案内のみ）")
+        appendLine("- 次の操作はこのチャットからは実行できない。実行したふりをせず、該当画面での操作を案内すること: 今すぐAIサイクル実行（手動サイクル）、プロバイダーの接続テスト、APIキーの登録・更新、プロバイダーの新規追加、カスタムモデルの手動追加、用途別モデル割り当ての「おすすめ初期値」リセット、MCPトークンの新規発行、Ed25519公開鍵の登録、スマホ用リレーシークレットの保存、Device Instance IDの再発行、暗号化エクスポート/インポート/データ初期化、設定アシスタント会話履歴の削除")
+        appendLine("- 逆に、自己改善の実行だけは actions（RUN_SELF_IMPROVEMENT）で提案でき、プロバイダー削除・自動停止解除・MCPトークン/鍵の失効と権限・上限変更は changes で提案できる")
         appendLine("- モデレーション履歴の詳細（本文・理由・スコア・対象住民/投稿・遮断内容・拒否理由・サーキットブレーカー停止理由）はブラックリスト対象で渡されない。集計のみが別途与えられる")
     }.trimEnd()
 }

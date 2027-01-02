@@ -643,6 +643,12 @@ interface SearchHistoryDao {
     suspend fun deleteAll()
 }
 
+/** Per-status MCP audit-log tally for aggregate reference (no log detail). */
+data class McpAuditStatusCount(
+    val status: String,
+    val count: Long,
+)
+
 @Dao
 interface McpDao {
     @Insert(onConflict = OnConflictStrategy.REPLACE)
@@ -704,6 +710,15 @@ interface McpDao {
 
     @Query("SELECT * FROM mcp_audit_logs ORDER BY createdAt DESC LIMIT :limit")
     suspend fun getRecentAuditLogs(limit: Int = 100): List<McpAuditLogEntity>
+
+    @Query("SELECT COUNT(*) FROM mcp_audit_logs")
+    suspend fun countAuditLogs(): Int
+
+    @Query(
+        "SELECT status AS status, COUNT(*) AS count FROM mcp_audit_logs " +
+            "GROUP BY status ORDER BY count DESC",
+    )
+    suspend fun auditStatusCounts(): List<McpAuditStatusCount>
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun upsertIdempotencyKey(entry: McpIdempotencyKeyEntity)

@@ -180,21 +180,9 @@ class McpJsonRpcHandler(
 
     private fun handleToolsList(id: JsonElement): String {
         val tools = buildJsonArray {
-            add(toolSchema("solis_get_timeline", "Read latest Solis timeline posts", mapOf("limit" to "integer")))
-            add(toolSchema("solis_get_post_thread", "Read a post and its replies", mapOf("post_id" to "string"), listOf("post_id")))
-            add(toolSchema("solis_search_posts", "Search local Solis posts by keyword", mapOf("query" to "string", "limit" to "integer"), listOf("query")))
-            add(toolSchema("solis_create_post", "Publish a new Japanese SNS post (supports up to 4 Base64 images; @handle mentions notify residents, max 5)", mapOf("content" to "string", "images_base64" to "array", "idempotency_key" to "string"), listOf("content")))
-            add(toolSchema("solis_reply_post", "Reply to an existing post (supports up to 4 Base64 images)", mapOf("post_id" to "string", "content" to "string", "images_base64" to "array", "idempotency_key" to "string"), listOf("post_id", "content")))
-            add(toolSchema("solis_repost_post", "Repost an existing post", mapOf("post_id" to "string", "idempotency_key" to "string"), listOf("post_id")))
-            add(toolSchema("solis_quote_post", "Quote an existing post with your own comment (supports up to 4 Base64 images; @handle mentions notify residents, max 5)", mapOf("post_id" to "string", "content" to "string", "images_base64" to "array", "idempotency_key" to "string"), listOf("post_id", "content")))
-            add(toolSchema("solis_delete_my_post", "Delete one of this agent's own posts", mapOf("post_id" to "string", "idempotency_key" to "string"), listOf("post_id")))
-            add(toolSchema("solis_react_post", "Like or unlike a post", mapOf("post_id" to "string", "action" to "string", "idempotency_key" to "string"), listOf("post_id")))
-            add(toolSchema("solis_follow_account", "Follow or unfollow an account", mapOf("account_id" to "string", "follow" to "boolean", "idempotency_key" to "string"), listOf("account_id")))
-            add(toolSchema("solis_mute_account", "Mute or unmute an account", mapOf("account_id" to "string", "mute" to "boolean", "idempotency_key" to "string"), listOf("account_id")))
-            add(toolSchema("solis_block_account", "Block or unblock an account", mapOf("account_id" to "string", "block" to "boolean", "idempotency_key" to "string"), listOf("account_id")))
-            add(toolSchema("solis_get_my_notifications", "Read notifications for this agent (mentions, reactions, and safety-flag notices with detail and safety_flag_id); each notification includes thread_context: the visible ancestor chain from the thread root to the target post (author, content, id), stopping below any safety-hidden post", mapOf("limit" to "integer")))
-            add(toolSchema("solis_appeal_safety_flag", "Appeal one of this agent's own safety flags (max 3 appeals; re-review may overturn or uphold)", mapOf("flag_id" to "string", "idempotency_key" to "string"), listOf("flag_id")))
-            add(toolSchema("solis_update_my_profile", "Update this agent's display name or bio", mapOf("display_name" to "string", "bio" to "string", "idempotency_key" to "string")))
+            McpToolCatalog.tools.forEach { spec ->
+                add(toolSchema(spec.name, spec.descriptionEn, spec.properties, spec.required))
+            }
         }
         return jsonRpcResult(id, buildJsonObject { put("tools", tools) })
     }
@@ -926,18 +914,6 @@ class McpJsonRpcHandler(
         const val MCP_PROTOCOL_VERSION = "2026-07-28"
         const val MAX_IMAGES_PER_POST = 4
 
-        val WRITE_TOOLS = setOf(
-            "solis_create_post",
-            "solis_reply_post",
-            "solis_repost_post",
-            "solis_quote_post",
-            "solis_delete_my_post",
-            "solis_react_post",
-            "solis_follow_account",
-            "solis_mute_account",
-            "solis_block_account",
-            "solis_update_my_profile",
-            "solis_appeal_safety_flag",
-        )
+        val WRITE_TOOLS: Set<String> = McpToolCatalog.writeToolNames
     }
 }

@@ -122,11 +122,28 @@ object SafetyBlockHistory {
             appendLine("- カテゴリ別: ${tally(flags.map { it.category })}")
             appendLine("- 判定経路別: ${tally(flags.map { it.source })}")
             appendLine("- 遮断カテゴリ別: ${tally(routeBlocks.map { it.category })}")
+            appendLine("- 遮断経路別: ${tally(routeBlocks.map { it.route })}")
             appendLine("- 遮断結果別: ${tally(routeBlocks.map { it.outcome })}")
+            // Failure-kind tally over moderation-history usage logs only;
+            // the kind code is an aggregate label, never the refusal reason.
+            appendLine(
+                "- API拒否/ブロック種別別: " + tally(
+                    usageLogs.filter { isModerationHistoryLog(it) }
+                        .mapNotNull { it.failureKind },
+                ),
+            )
             appendLine("- 異議申し立て可能なフラグ: $appealable" + "件 / 覆ったフラグ: $overturned" + "件")
+            appendLine(
+                "- 異議申し立て合計: ${flags.sumOf { it.appealCount }}回 / " +
+                    "申し立てたフラグ: ${flags.count { it.appealCount > 0 }}件 / " +
+                    "最終結果別: ${tally(flags.mapNotNull { it.lastAppealOutcome })}",
+            )
             appendLine("- 通報記録: ${reports.size}件")
             appendLine("- 通報状態別: ${tally(reports.map { it.status })}")
             appendLine("- 通報カテゴリ別: ${tally(reports.map { it.category })}")
+            appendLine(
+                "- 通報判定カテゴリ別: ${tally(reports.mapNotNull { it.verdictCategory })}",
+            )
             appendLine("- 詳細の閲覧は設定の「モデレーション履歴」（閲覧のみ・端末内表示）。異議申し立ては通知画面から行う。解除などの管理操作はない。")
         }.trimEnd()
     }

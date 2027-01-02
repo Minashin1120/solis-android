@@ -133,6 +133,8 @@ object ApiUsageAnalytics {
         "IMAGE_GENERATION" -> "画像生成"
         "SAFETY_MODERATION" -> "安全モデレーション"
         "SETTINGS_CHAT" -> "設定アシスタント"
+        "REPORT_REVIEW" -> "通報審査"
+        "CONNECTION_TEST" -> "接続テスト"
         "FEED_PROMPT_TUNING" -> "プロンプト調整"
         "PRE_PUBLISH_SAFETY_BLOCK" -> "公開前安全ブロック"
         "PRE_PUBLISH_QUALITY_BLOCK" -> "公開前品質ブロック"
@@ -166,12 +168,14 @@ object ApiUsageAnalytics {
             appendLine("# API費用サマリー（端末内記録・推定費用。請求額そのものではない）")
             appendLine(
                 "- 記録期間: ${result.firstDateKey} 〜 ${result.lastDateKey} / " +
-                    "総コール ${result.totalCalls}回（成功${result.successCalls}・失敗${result.failedCalls}）",
+                    "総コール ${result.totalCalls}回（成功${result.successCalls}・" +
+                    "失敗${result.failedCalls}・安全ブロック${result.safetyBlockedCalls}）",
             )
             appendLine(
                 "- 推定費用合計: $${"%.4f".format(result.totalCostUsd)} / " +
                     "入力 ${result.promptTokens} tokens・出力 ${result.completionTokens} tokens・" +
-                    "キャッシュ読取 ${result.cachedPromptTokens}・推論 ${result.reasoningTokens}",
+                    "キャッシュ読取 ${result.cachedPromptTokens}・" +
+                    "キャッシュ書込 ${result.cacheWritePromptTokens}・推論 ${result.reasoningTokens}",
             )
             if (today != null) {
                 appendLine(
@@ -187,21 +191,40 @@ object ApiUsageAnalytics {
                     appendLine("  - $it")
                 }
             }
-            appendLine("- プロバイダ別（費用順）:")
-            result.byProvider.take(8).forEach {
-                appendLine("  - ${it.label}: ${it.calls}回 / $${"%.4f".format(it.costUsd)} / ${it.totalTokens} tokens")
+            // Truncated breakdowns must say so: a silent top-8 reads as the
+            // full list and the assistant would deny the rest exists.
+            fun StringBuilder.appendBuckets(title: String, buckets: List<ApiUsageBucket>) {
+                appendLine("- $title（費用順）:")
+                buckets.take(8).forEach {
+                    appendLine(
+                        "  - ${it.label}: ${it.calls}回 / " +
+                            "$${"%.4f".format(it.costUsd)} / ${it.totalTokens} tokens",
+                    )
+                }
+                if (buckets.size > 8) {
+                    appendLine("  - ほか${buckets.size - 8}件は省略")
+                }
             }
-            appendLine("- 用途別（費用順）:")
-            result.byPurpose.take(8).forEach {
-                appendLine("  - ${it.label}: ${it.calls}回 / $${"%.4f".format(it.costUsd)} / ${it.totalTokens} tokens")
+            appendBuckets("プロバイダ別", result.byProvider)
+            appendBuckets("用途別", result.byPurpose)
+            appendBuckets("モデル別", result.byModel)
+            appendLine(
+                "- 日別（直近${result.byDay.size}日分を集計" +
+                    if (result.byDay.size >= MAX_DAYS) {
+                        "。日別集計は記録のある直近${MAX_DAYS}日までで、それより前は省略）:"
+                    } else {
+                        "）:"
+                    },
+            )
+            val shownDays = result.byDay.takeLast(14)
+            shownDays.forEach {
+                appendLine(
+                    "  - ${it.key}: ${it.calls}回 / $${"%.4f".format(it.costUsd)} / " +
+                        "${it.totalTokens} tokens",
+                )
             }
-            appendLine("- モデル別（費用順）:")
-            result.byModel.take(8).forEach {
-                appendLine("  - ${it.label}: ${it.calls}回 / $${"%.4f".format(it.costUsd)} / ${it.totalTokens} tokens")
-            }
-            appendLine("- 日別（直近${result.byDay.size}日）:")
-            result.byDay.takeLast(14).forEach {
-                appendLine("  - ${it.key}: ${it.calls}回 / $${"%.4f".format(it.costUsd)}")
+            if (result.byDay.size > shownDays.size) {
+                appendLine("  - ほか${result.byDay.size - shownDays.size}日分は省略")
             }
             appendLine(
                 "- 注記: キャッシュ/推論トークンとプロバイダ名は記録開始以降の分のみ。" +

@@ -689,6 +689,7 @@ class SolisViewModel(
     private suspend fun buildSettingsSnapshot(current: SolisSettings): SettingsSnapshot {
         val netStatus = container.mcpNetworkMonitor.evaluate(current.mcpBindMode)
         val serverState = container.mcpServer.state.value
+        val relayState = container.mcpRelayClient.state.value
         val allAccounts = db.accountDao().getAll()
         return SettingsSnapshot(
             providers = db.llmConfigDao().getAllProviders(),
@@ -708,6 +709,20 @@ class SolisViewModel(
             appVersionCode = currentVersionCode,
             mcpServerStatus = serverState.statusMessage,
             mcpEndpointUrl = serverState.endpointUrl,
+            // Relay phase/message and secret presence only: the secret
+            // itself is blacklisted and never enters the snapshot.
+            mcpRelayStatus = relayState.phase.name +
+                (relayState.message?.let { ": $it" } ?: "") +
+                if (relayState.retryAttempt > 0) {
+                    "（再接続${relayState.retryAttempt}回目・約" +
+                        "${(relayState.reconnectDelayMs + 999) / 1000}秒後）"
+                } else {
+                    ""
+                },
+            mcpRelaySecretConfigured = container.preferences.hasMcpRelaySecret(),
+            mcpAuditTotalCount = db.mcpDao().countAuditLogs(),
+            mcpAuditStatusCounts = db.mcpDao().auditStatusCounts()
+                .associate { it.status to it.count.toInt() },
             mcpNetworkWarning = netStatus.warningMessage,
             tailscaleIp = netStatus.tailscaleIp,
             lanWifiIp = netStatus.lanWifiIp,

@@ -356,8 +356,8 @@ object SettingsRegistry {
         add(int(
             key = "maxThreadDepth",
             category = SettingCategory.CONTENT,
-            nameJa = "スレッド返信深さ上限",
-            descriptionJa = "AI同士の返信が連鎖する最大の深さ（あなたが関わるスレッドでは適用されません）",
+            nameJa = "スレッド減衰の基準深さ",
+            descriptionJa = "上限ではなく確率減衰の基準深さ。深いスレッドほどAI返信確率が下がり、硬い深さ上限はない（画面表示と同じ）",
             range = 2..8,
             suffixJa = "段",
             get = { it.maxThreadDepth },
@@ -625,7 +625,7 @@ object SettingsRegistry {
             key = "mcpRelayUrl",
             category = SettingCategory.MCP,
             nameJa = "MCPリレー URL",
-            descriptionJa = "MCPリレー方式で接続するリレーサーバーのURL。wss://必須で、userinfo・クエリ・フラグメントは使えません。スマホ用リレーシークレットは別に暗号化して端末内のみに保存し、設定アシスタントにもエクスポートにも含めません（URLのホスト変更時はクリアされます）",
+            descriptionJa = "MCPリレー方式で接続するリレーサーバーのURL。wss://必須で、userinfo・クエリ・フラグメントは使えません。スマホ用リレーシークレットは別に暗号化して保存し、設定アシスタントには含めません（保存有無の真偽値のみ）。エクスポートでは「秘密情報」カテゴリを選択した暗号化バックアップにのみ含まれます（URLのホスト変更時はクリアされます）",
             type = SettingType.STRING,
             danger = SettingDanger.CONFIRM,
             read = { SettingValue.StringVal(it.mcpRelayUrl) },
@@ -925,7 +925,7 @@ object SettingsBlacklist {
 
     /** Provider entity fields never shown to the assistant. */
     val providerFields: Map<String, String> = mapOf(
-        "encryptedApiKey" to "APIキー（機密）",
+        "encryptedApiKey" to "APIキー本体（機密）。設定有無の真偽値のみ渡す",
         "circuitBrokenReason" to "プロバイダー拒否理由の詳細はBANリスク内容のため渡さない（停止中かどうかだけ）",
         "budgetPausedUntilEpochMs" to "制限状態サマリーで再開時刻として集計表示する",
         "budgetWindowStartEpochMs" to "内部予算状態",

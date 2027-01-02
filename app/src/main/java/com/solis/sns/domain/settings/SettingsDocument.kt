@@ -1,6 +1,13 @@
 package com.solis.sns.domain.settings
 
+import com.solis.sns.data.DataCategory
+import com.solis.sns.data.llm.ProviderType
 import com.solis.sns.data.local.prefs.SolisSettings
+import com.solis.sns.domain.safety.ProviderSafetyPolicy
+import com.solis.sns.domain.safety.ReportCategories
+import com.solis.sns.domain.safety.TermsOfServiceText
+import com.solis.sns.domain.simulation.PersonaArchetypes
+import com.solis.sns.mcp.McpToolCatalog
 
 /**
  * Builds the model-facing settings document and system prompt purely from
@@ -47,6 +54,78 @@ object SettingsDocument {
         for (n in SettingsRegistry.navItems) {
             sb.appendLine("- ${n.nameJa}: ${n.descriptionJa}")
         }
+        // Static catalogs shown on the settings/detail screens. They never
+        // change between turns, so they belong in this cache-stable part.
+        sb.appendLine()
+        sb.appendLine("## データ管理カテゴリ（全${DataCategory.entries.size}種）")
+        sb.appendLine(
+            "エクスポート／インポート／初期化で選択するカテゴリ。実行自体は" +
+                "ファイル選択やパスワード入力を伴うためこのチャットからはできず、" +
+                "設定画面のデータ管理へ案内する。秘密情報は暗号化バックアップにのみ含まれる。",
+        )
+        for (category in DataCategory.entries) {
+            sb.appendLine("- ${category.name}「${category.labelJa}」: ${category.descriptionJa}")
+        }
+        sb.appendLine()
+        sb.appendLine("## 利用規約本文（設定の「利用規約」画面と同じ）")
+        sb.appendLine(TermsOfServiceText.SUMMARY_JP.trim())
+        sb.appendLine()
+        sb.appendLine("## 通報カテゴリ対応表")
+        sb.appendLine(
+            "全投稿は規約違反カテゴリで通報でき、どの著者種別（人間オーナー・" +
+                "AI住民・外部MCPエージェント）の投稿にもAI報告（AI_BOT）ができる。" +
+                "自分の投稿は通報できない。相手への通知は違反判定の場合のみ。",
+        )
+        for (category in ReportCategories.ALL) {
+            sb.appendLine(
+                "- ${category.code}「${category.labelJa}」: ${category.descriptionJa}" +
+                    if (category.isAiReport) "（AI報告）" else "",
+            )
+        }
+        sb.appendLine()
+        sb.appendLine("## MCPツール一覧（外部エージェント用）")
+        sb.appendLine(
+            "読み取りツールは read 権限、書き込みツールは write 権限が必要。" +
+                "このチャットからMCPツールを実行することはできない。",
+        )
+        for (tool in McpToolCatalog.tools) {
+            val required = if (tool.required.isEmpty()) {
+                "必須引数なし"
+            } else {
+                "必須: ${tool.required.joinToString(", ")}"
+            }
+            sb.appendLine("- `${tool.name}`: ${tool.descriptionJa}（$required）")
+        }
+        sb.appendLine()
+        sb.appendLine("## ペルソナ属性カタログとプロバイダー制限")
+        sb.appendLine("- 一般属性（GENERAL）:")
+        PersonaArchetypes.generalSpecs.forEach { spec ->
+            sb.appendLine(
+                "  - 「${spec.labelJa}」話題: ${spec.defaultTopics.joinToString("、")}",
+            )
+        }
+        sb.appendLine("- スパイス属性（個別ON/OFFは spiceArchetype.* キー）:")
+        ProviderSafetyPolicy.ALL_SPICE_ARCHETYPES.forEach { id ->
+            val spec = PersonaArchetypes.spiceSpecs[id]
+            sb.appendLine(
+                "  - $id「${spec?.labelJa ?: id}」話題: " +
+                    (spec?.defaultTopics?.joinToString("、") ?: ""),
+            )
+        }
+        sb.appendLine("- プロバイダー別の属性制限（規約準拠のため自動で絞られる）:")
+        sb.appendLine(
+            "  - DeepSeek系（OpenRouterのdeepseek/含む）: 一般属性と" +
+                "SPICE_OJISANのみ。スパイス役割のモデルからもDeepSeek系は除外される",
+        )
+        sb.appendLine(
+            "  - Z.AI系（OpenRouterのz-ai/glm系含む）: 一般属性と" +
+                "SPICE_OJISAN・SPICE_SOCIAL_DEBATERのみ",
+        )
+        sb.appendLine("  - Anthropic系: SPICE_CONTRARIANを除く全属性")
+        sb.appendLine(
+            "  - その他（${ProviderType.GEMINI} / ${ProviderType.OPENAI} / " +
+                "${ProviderType.XAI_GROK} 等）: 全属性",
+        )
         return sb.toString()
     }
 
@@ -102,7 +181,10 @@ object SettingsDocument {
         appendLine("- 全投稿は規約違反カテゴリで通報でき、どの投稿にもAI報告（ボットっぽい）もできる。AI住民も人間オーナーを含む他者をAI報告しうる。判定は設定の通報審査モデル（reportReviewModelConfigId、未選択時は投稿テキスト分析モデル）が行い、この設定自体は変更提案できる。違反判定では投稿が非表示になり異議申し立てできる")
         appendLine()
         appendLine("## 未設定・未選択モデルの質問")
-        appendLine("- 「未設定のモデル／用途はあるか」のような質問には、現在値に含まれる「未設定・未選択のモデル用途」の一覧だけを根拠に列挙すること。通報審査モデルのようにフォールバック先がある用途でも、専用モデルが未選択なら未設定として答える。一覧が「なし」の場合にだけ「未設定はない」と答える")
+        appendLine("- 「未設定のモデル／用途はあるか」のような質問には、現在値に含まれる「未設定・未選択のモデル用途」の一覧だけを根拠に列挙すること。通報審査モデルのようにフォールバック先がある用途でも、専用モデルが未選択なら未設定として答える。選択済みでも失効・無効・不適格と明示されたIDや不明なスパイス属性IDは「設定済み」と答えず理由とともに伝える。一覧が「なし」の場合にだけ「未設定はない」と答える")
+        appendLine()
+        appendLine("## このチャットから実行できない操作")
+        appendLine("- 手動AIサイクル実行・接続テスト・APIキー登録/更新・プロバイダー新規追加・カスタムモデル手動追加・おすすめ初期値リセット・MCPトークン発行・公開鍵登録・リレーシークレット保存・Device Instance ID再発行・エクスポート/インポート/初期化・会話履歴削除は、このチャットからは実行できない。実行したふりをせず、現在値の「このチャットから実行できないUI操作」の案内どおり該当画面へ案内すること。自己改善の実行だけは actions で提案できる")
         appendLine()
         appendLine("## 安全ルール")
         appendLine("- APIキー・トークン・秘密情報は受け取らない・表示しない・変更しない")

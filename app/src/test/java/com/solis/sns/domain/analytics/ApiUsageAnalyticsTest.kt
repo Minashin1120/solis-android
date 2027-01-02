@@ -20,6 +20,8 @@ class ApiUsageAnalyticsTest {
         success: Boolean = true,
         cached: Long = 0L,
         reasoning: Long = 0L,
+        cacheWrite: Long = 0L,
+        safetyBlocked: Boolean = false,
     ) = ApiUsageLogEntity(
         id = id,
         dateKey = dateKey,
@@ -30,8 +32,10 @@ class ApiUsageAnalyticsTest {
         completionTokens = completion,
         costUsd = cost,
         success = success,
+        safetyBlocked = safetyBlocked,
         createdAt = id.hashCode().toLong(),
         cachedPromptTokens = cached,
+        cacheWritePromptTokens = cacheWrite,
         reasoningTokens = reasoning,
         providerName = providerName,
     )
@@ -82,5 +86,42 @@ class ApiUsageAnalyticsTest {
             ApiUsageAnalytics.summaryTextForAssistant(result, "2027-01-01")
                 .contains("記録がまだありません"),
         )
+    }
+    @Test
+    fun `assistant summary shows safety blocks cache write truncation and daily tokens`() {
+        val logs = buildList {
+            // 10 providers/models over 16 days: every breakdown truncates.
+            for (i in 1..16) {
+                add(
+                    log(
+                        id = "d$i",
+                        dateKey = "2027-01-%02d".format(i),
+                        providerId = "p${i % 10}",
+                        providerName = "Provider${i % 10}",
+                        modelId = "m${i % 10}",
+                        purpose = if (i == 1) "REPORT_REVIEW" else "POST_GENERATION_GENERAL",
+                        prompt = 100,
+                        completion = 50,
+                        cost = 0.01 * i,
+                        cacheWrite = 7,
+                        safetyBlocked = i == 2,
+                    ),
+                )
+            }
+        }
+        val result = ApiUsageAnalytics.aggregate(logs)
+        assertEquals(1, result.safetyBlockedCalls)
+        assertEquals(112L, result.cacheWritePromptTokens)
+        assertTrue(result.byPurpose.any { it.label == "通報審査" })
+        val text = ApiUsageAnalytics.summaryTextForAssistant(result, "2027-01-16")
+        assertTrue(text.contains("安全ブロック1"))
+        assertTrue(text.contains("キャッシュ書込 112"))
+        assertTrue(text.contains("通報審査"))
+        // Provider/model lists are top-8 of 10; the rest is stated, not hidden.
+        assertTrue(text.contains("ほか2件は省略"))
+        // Daily rows carry tokens and the omitted days are stated.
+        assertTrue(text.contains("2027-01-16: 1回"))
+        assertTrue(text.contains("150 tokens"))
+        assertTrue(text.contains("ほか2日分は省略"))
     }
 }

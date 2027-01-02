@@ -5,6 +5,8 @@ import com.solis.sns.data.local.entity.LlmModelConfigEntity
 import com.solis.sns.data.local.entity.LlmProviderEntity
 import com.solis.sns.data.local.entity.McpAgentKeyEntity
 import com.solis.sns.data.local.entity.McpAgentTokenEntity
+import com.solis.sns.data.local.entity.McpAuditLogEntity
+import com.solis.sns.data.local.entity.UserTopicAffinityEntity
 import com.solis.sns.data.local.entity.ModelCapability
 import com.solis.sns.data.local.entity.ModelRole
 import com.solis.sns.data.local.entity.ApiUsageLogEntity
@@ -12,6 +14,7 @@ import com.solis.sns.data.local.entity.ModelRoleAssignmentEntity
 import com.solis.sns.data.local.entity.PostReportEntity
 import com.solis.sns.data.local.entity.RouteBlockHistoryEntity
 import com.solis.sns.data.local.entity.SafetyFlagEntity
+import com.solis.sns.domain.algorithm.FeedPromptTuning
 import com.solis.sns.domain.safety.SafetyBlockHistory
 import com.solis.sns.data.local.prefs.SolisSettings
 import java.lang.reflect.Modifier
@@ -257,7 +260,7 @@ class ExtendedSettingsTest {
                     "(roleModels.${ModelRole.IMAGE_GENERATION}): 未選択",
             ),
         )
-        assertFalse(text.contains("- なし（全用途にモデルが選択されています）"))
+        assertFalse(text.contains("- なし（全用途に有効なモデルが選択されています）"))
         // The system prompt routes unset questions to that list.
         assertTrue(SettingsDocument.buildSystemPrompt().contains("未設定・未選択のモデル用途"))
         // Blacklisted secrets never appear.
@@ -272,9 +275,14 @@ class ExtendedSettingsTest {
     fun `unset model list says none only when every purpose is selected`() {
         val snap = snapshot().copy(
             assignments = ModelRole.ALL.map { role ->
+                val id = when (role) {
+                    ModelRole.IMAGE_GENERATION -> "img"
+                    ModelRole.SAFETY_MODERATION -> "mod"
+                    else -> "gpt"
+                }
                 ModelRoleAssignmentEntity(
                     role = role,
-                    selectedModelConfigIdsJson = "[\"gpt\"]",
+                    selectedModelConfigIdsJson = "[\"$id\"]",
                     updatedAt = 1L,
                 )
             },
@@ -287,7 +295,7 @@ class ExtendedSettingsTest {
         val text = ExtendedSettings.buildReferenceText(
             snap, settings, ExtendedSettings.descriptors(snap, settings),
         )
-        assertTrue(text.contains("- なし（全用途にモデルが選択されています）"))
+        assertTrue(text.contains("- なし（全用途に有効なモデルが選択されています）"))
         assertFalse(text.contains("通報審査で使うモデル (reportReviewModelConfigId): 未選択"))
     }
 
@@ -473,5 +481,177 @@ class ExtendedSettingsTest {
         assertTrue(summary.contains("フラグ記録"))
         assertTrue(summary.contains("遮断履歴: 1件"))
         assertTrue(reference.contains("ブラックリスト"))
+    }
+    @Test
+    fun `stale disabled and ineligible selections are listed as unset`() {
+        val snap = snapshot().copy(
+            providers = snapshot().providers + provider("nokey", key = ""),
+            models = snapshot().models + model("nokeymodel", "nokey"),
+            assignments = listOf(
+                ModelRoleAssignmentEntity(
+                    role = ModelRole.POST_GENERATION_SPICE,
+                    selectionMode = "DISABLED",
+                    selectedModelConfigIdsJson = "[\"ds\",\"gone\"]",
+                    fallbackPolicy = "BOGUS",
+                    updatedAt = 1L,
+                ),
+                ModelRoleAssignmentEntity(
+                    role = ModelRole.IMAGE_VISION_ANALYSIS,
+                    selectedModelConfigIdsJson = "[\"novision\",\"gpt\"]",
+                    updatedAt = 1L,
+                ),
+            ),
+        )
+        val settings = SolisSettings(
+            settingsChatModelConfigId = "deleted-model",
+            feedPromptModelConfigId = "off",
+            reportReviewModelConfigId = "nokeymodel",
+            enabledSpiceArchetypes = setOf("SPICE_UNKNOWN_X"),
+        )
+        val text = ExtendedSettings.buildReferenceText(
+            snap, settings, ExtendedSettings.descriptors(snap, settings),
+        )
+        assertTrue(text.contains("settingsChatModelConfigId): 選択ID=deleted-model は失効"))
+        assertTrue(text.contains("feedPromptModelConfigId): 選択ID=off は無効"))
+        assertTrue(text.contains("reportReviewModelConfigId): 選択ID=nokeymodel は不適格（APIキー未設定）"))
+        assertTrue(text.contains("選択ID=ds は不適格（DeepSeek系はスパイス役割から除外）"))
+        assertTrue(text.contains("選択ID=gone は失効"))
+        assertTrue(text.contains("有効な選択がなく実質未選択"))
+        assertTrue(text.contains("選択ID=novision は不適格（Vision非対応）"))
+        assertTrue(text.contains("選択方式=DISABLED はこの役割では使えない値"))
+        assertTrue(text.contains("フォールバック=BOGUS は不明な値"))
+        assertTrue(text.contains("spiceArchetype.SPICE_UNKNOWN_X): 不明なID"))
+        assertTrue(text.contains("スパイス属性: 有効な属性がなく実質すべて無効"))
+        assertFalse(text.contains("- なし（全用途に有効なモデルが選択されています）"))
+    }
+
+    @Test
+    fun `reference shows key presence presets roles relay audit and ui only ops`() {
+        val snap = snapshot().copy(
+            providers = snapshot().providers + provider("nokey", key = ""),
+            mcpRelayStatus = "CONNECTED: リレー接続中",
+            mcpRelaySecretConfigured = true,
+            mcpAudits = listOf(
+                McpAuditLogEntity(
+                    id = "a1", agentTokenId = "tok1", method = "tools/call",
+                    toolName = "solis_get_timeline", status = "OK",
+                    clientIp = "SECRET_IP", idempotencyKey = "SECRET_IDEM",
+                    latencyMs = 12L, createdAt = 1L,
+                ),
+            ),
+            mcpAuditTotalCount = 42,
+            mcpAuditStatusCounts = mapOf("OK" to 40, "RATE_LIMITED" to 2),
+            topicAffinities = listOf(
+                UserTopicAffinityEntity(
+                    topic = FeedPromptTuning.EXPLICIT_PROFILE_KEY,
+                    interactionCount = 3, updatedAt = 1L,
+                    positiveScore = 99.0,
+                ),
+                UserTopicAffinityEntity(
+                    topic = "猫", interactionCount = 2, updatedAt = 1L,
+                    positiveScore = 1.5,
+                ),
+            ),
+        )
+        val settings = SolisSettings()
+        val text = ExtendedSettings.buildReferenceText(
+            snap, settings, ExtendedSettings.descriptors(snap, settings),
+        )
+        // API-key presence is a boolean only, never the key itself.
+        assertTrue(text.contains("APIキー設定済み=true"))
+        assertTrue(text.contains("APIキー設定済み=false"))
+        assertFalse(text.contains("encrypted-secret-value"))
+        // Preset policy notice, Vision and prices.
+        assertTrue(text.contains("ポリシー注意:"))
+        assertTrue(text.contains("Vision=true"))
+        assertTrue(text.contains("入力単価="))
+        assertTrue(text.contains("画像単価="))
+        // Role descriptions mirror the routing screen.
+        assertTrue(text.contains("日常・テック・創作などの一般住人の投稿生成"))
+        assertTrue(text.contains("OpenAI無料Moderation / Guardモデルによる公開前検査"))
+        // Relay state + secret presence (boolean only).
+        assertTrue(text.contains("リレー接続状態: CONNECTED"))
+        assertTrue(text.contains("スマホ用リレーシークレット保存済み: true"))
+        // MCP audit aggregates with truncation note; IP/idempotency excluded.
+        assertTrue(text.contains("監査ログ集計: 全42件 / 状態別: OK 40件、RATE_LIMITED 2件"))
+        assertTrue(text.contains("ほか41件は省略（集計は全件）"))
+        assertFalse(text.contains("SECRET_IP"))
+        assertFalse(text.contains("SECRET_IDEM"))
+        // Explicit-tuning row never appears as an interest.
+        assertFalse(text.contains(FeedPromptTuning.EXPLICIT_PROFILE_KEY))
+        assertTrue(text.contains("猫"))
+        // UI-only operations are guidance, not executable actions.
+        assertTrue(text.contains("このチャットから実行できないUI操作"))
+        assertTrue(text.contains("今すぐAIサイクル実行（手動サイクル）"))
+        assertTrue(text.contains("プロバイダーの接続テスト"))
+        assertTrue(text.contains("APIキーの登録・更新"))
+    }
+
+    @Test
+    fun `static catalogs and descriptor wording match the screens`() {
+        val reference = SettingsDocument.buildReference()
+        // Data categories (13), terms body, report categories, MCP tools,
+        // persona catalog with provider restrictions.
+        assertTrue(reference.contains("データ管理カテゴリ（全13種）"))
+        assertTrue(reference.contains("SECRETS「秘密情報」"))
+        assertTrue(reference.contains("Solis 利用規約（要点）"))
+        assertTrue(reference.contains("AI_BOT「AI報告（ボットっぽい）」"))
+        assertTrue(reference.contains("HARASSMENT「嫌がらせ・誹謗中傷」"))
+        assertTrue(reference.contains("`solis_get_timeline`"))
+        assertTrue(reference.contains("`solis_appeal_safety_flag`"))
+        assertTrue(reference.contains("SPICE_SHARP_TONGUE「毒舌・口が悪い系」"))
+        assertTrue(reference.contains("DeepSeek系（OpenRouterのdeepseek/含む）"))
+        // Descriptor wording no longer contradicts behaviour.
+        val depth = SettingsRegistry.byKey("maxThreadDepth")!!
+        assertTrue(depth.nameJa.contains("減衰"))
+        assertTrue(depth.descriptionJa.contains("硬い深さ上限はない"))
+        val relayUrl = SettingsRegistry.byKey("mcpRelayUrl")!!
+        assertTrue(relayUrl.descriptionJa.contains("暗号化バックアップにのみ含まれます"))
+        assertFalse(relayUrl.descriptionJa.contains("エクスポートにも含めません"))
+    }
+
+    @Test
+    fun `moderation summary tallies verdict route failure kind and appeals`() {
+        val flag = SafetyFlagEntity(
+            id = "f1", postId = "p1", authorAccountId = "a1",
+            category = "HARASSMENT", reason = "SECRET_REASON",
+            source = "REPORT", appealCount = 2,
+            lastAppealOutcome = "UPHELD",
+            lastAppealDetail = "SECRET_APPEAL_DETAIL",
+            createdAt = 1L, updatedAt = 1L,
+        )
+        val routeBlock = RouteBlockHistoryEntity(
+            id = "r1", route = "POST_TEXT_ANALYSIS",
+            targetLabel = "SECRET_TARGET", category = "sexual",
+            outcome = "REROUTED", createdAt = 2L,
+            reason = "SECRET_ROUTE_REASON",
+        )
+        val refusal = ApiUsageLogEntity(
+            id = "l1", dateKey = "2027-01-01", providerId = "p",
+            modelId = "m", purpose = "POST_GENERATION_GENERAL",
+            success = false, safetyBlocked = true, createdAt = 3L,
+            failureKind = "SAFETY_OR_POLICY_REFUSAL",
+            refusalReason = "SECRET_REFUSAL",
+        )
+        val report = PostReportEntity(
+            id = "rep1", postId = "p1", reporterAccountId = "a2",
+            authorAccountId = "a1", category = "SPAM",
+            status = "VIOLATION", verdictCategory = "HARASSMENT",
+            reviewReason = "SECRET_REVIEW_REASON",
+            createdAt = 4L, updatedAt = 4L,
+        )
+        val summary = SafetyBlockHistory.assistantSummary(
+            flags = listOf(flag), usageLogs = listOf(refusal),
+            routeBlocks = listOf(routeBlock), reports = listOf(report),
+        )
+        assertTrue(summary.contains("通報判定カテゴリ別: HARASSMENT 1件"))
+        assertTrue(summary.contains("遮断経路別: POST_TEXT_ANALYSIS 1件"))
+        assertTrue(summary.contains("API拒否/ブロック種別別: SAFETY_OR_POLICY_REFUSAL 1件"))
+        assertTrue(summary.contains("異議申し立て合計: 2回"))
+        assertTrue(summary.contains("最終結果別: UPHELD 1件"))
+        listOf(
+            "SECRET_REASON", "SECRET_APPEAL_DETAIL", "SECRET_TARGET",
+            "SECRET_ROUTE_REASON", "SECRET_REFUSAL", "SECRET_REVIEW_REASON",
+        ).forEach { assertFalse(summary.contains(it)) }
     }
 }
