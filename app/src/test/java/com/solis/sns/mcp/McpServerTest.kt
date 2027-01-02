@@ -670,6 +670,19 @@ class McpServerTest {
         override suspend fun getRepostsOfPosts(postIds: List<String>) =
             items.value.filter { it.repostOfPostId in postIds && !it.isHiddenBySafety }
                 .sortedByDescending { it.createdAt }
+        override suspend fun getByAuthorIncludingHidden(authorId: String, limit: Int) =
+            items.value.filter { it.authorId == authorId }
+                .sortedByDescending { it.createdAt }.take(limit)
+        override suspend fun countByAuthorSince(authorId: String, sinceMs: Long) =
+            items.value.count { it.authorId == authorId && it.createdAt >= sinceMs }
+        override suspend fun countHiddenByAuthorSince(authorId: String, sinceMs: Long) =
+            items.value.count {
+                it.authorId == authorId && it.isHiddenBySafety && it.createdAt >= sinceMs
+            }
+        override suspend fun countByAuthor(authorId: String) =
+            items.value.count { it.authorId == authorId }
+        override suspend fun countHiddenByAuthor(authorId: String) =
+            items.value.count { it.authorId == authorId && it.isHiddenBySafety }
         override suspend fun deleteById(postId: String) {
             items.value = items.value.filterNot { it.id == postId }
         }

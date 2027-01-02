@@ -20,6 +20,8 @@ import com.solis.sns.data.local.entity.PostEntity
  * - REPORT / REPORT_RESULT: a plain row with the metadata-only detail
  *   (report category / AI-review outcome). The reported post body is not
  *   rendered in the row; a violation's appeal lives on its SAFETY_FLAG row.
+ *   REPORT rows are legacy: filing no longer notifies the author, and
+ *   REPORT_RESULT is created only for a violation verdict.
  */
 object NotificationPresentation {
 

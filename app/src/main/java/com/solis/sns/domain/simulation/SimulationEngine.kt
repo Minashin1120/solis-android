@@ -843,12 +843,15 @@ class SimulationEngine(
 
 
     /**
-     * Considers pending report notifications for a reported resident's
-     * anger reaction. The roll is drawn from persona traits (aggression
-     * cap, rebuttal tendency) plus the global aggression setting; a
-     * declined roll or a `NO_POST` consumes the row, while a generation
-     * failure (budget/provider) stays queued until the 24-hour expiry.
-     * Human/external authors never react here. Returns posts created.
+     * Considers decided reports for a reported resident's anger reaction.
+     * The author learns about a report only when the verdict is a
+     * violation, so the reaction roll (persona traits plus the global
+     * aggression setting) is drawn only for violation verdicts;
+     * no-violation rows are consumed silently and pending rows never
+     * reach here. A declined roll or a `NO_POST` consumes the row, while
+     * a generation failure (budget/provider) stays queued until 24 hours
+     * after the verdict. Human/external authors never react here.
+     * Returns posts created.
      */
     suspend fun processPendingReportReactions(
         settings: SolisSettings,
@@ -865,8 +868,10 @@ class SimulationEngine(
             if (considered >= limit) break
             val author = accountDao.getById(report.authorAccountId)
             val reporter = accountDao.getById(report.reporterAccountId)
-            val expired = now - report.createdAt > 24 * 60 * 60 * 1000L
-            if (author == null || reporter == null || expired ||
+            val decidedAt = report.resolvedAt ?: report.createdAt
+            val expired = now - decidedAt > 24 * 60 * 60 * 1000L
+            if (!ReportPolicy.shouldConsiderAngerReaction(report.status) ||
+                author == null || reporter == null || expired ||
                 author.isHumanOwner || author.isExternalAgent ||
                 author.isBlocked || author.isMuted
             ) {

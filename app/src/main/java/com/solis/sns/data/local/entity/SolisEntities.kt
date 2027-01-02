@@ -273,7 +273,7 @@ data class BookmarkEntity(
 )
 data class NotificationEntity(
     @PrimaryKey val id: String,
-    val type: String, // LIKE, REPLY, REPOST, FOLLOW, MENTION, QUOTE, SAFETY_FLAG, SAFETY_APPEAL_RESULT, REPORT, REPORT_RESULT
+    val type: String, // LIKE, REPLY, REPOST, FOLLOW, MENTION, QUOTE, SAFETY_FLAG, SAFETY_APPEAL_RESULT, REPORT (legacy), REPORT_RESULT
     val actorAccountId: String,
     /** Recipient account; null means the human owner (legacy rows). */
     val recipientAccountId: String? = null,
@@ -749,8 +749,10 @@ object PostReportStatus {
  * Detail fields (reporter/author identity, category, review reason) are
  * moderation detail: blacklisted from the settings assistant (aggregate
  * counts only) and shown in full only in the on-device moderation history.
- * [isReactionProcessed] tracks the reported resident's optional anger
- * reaction to the report notification, drawn from persona traits.
+ * The reported author is notified only on a violation verdict (filing,
+ * pending and no-violation never notify). [isReactionProcessed] tracks
+ * the reported resident's optional anger reaction to that violation
+ * notice, drawn from persona traits.
  */
 @Serializable
 @Entity(

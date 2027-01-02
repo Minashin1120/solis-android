@@ -160,10 +160,27 @@ object ReportPolicy {
     }
 
     /**
-     * Probability that a reported resident reacts angrily (posts about the
-     * report) instead of shrugging it off. Drawn from the resident's fixed
-     * persona traits plus the global aggression setting; being reported as
-     * a bot, or actually being judged in violation, stings more.
+     * The reported author is notified only when the verdict is a violation.
+     * Filing a report, a pending review, and a no-violation verdict never
+     * notify the author.
+     */
+    fun shouldNotifyAuthor(status: String): Boolean =
+        status == PostReportStatus.VIOLATION
+
+    /**
+     * A reported resident's anger reaction is considered only after a
+     * violation verdict (same rule as [shouldNotifyAuthor]); pending and
+     * no-violation reports never trigger one.
+     */
+    fun shouldConsiderAngerReaction(status: String): Boolean =
+        status == PostReportStatus.VIOLATION
+
+    /**
+     * Probability that a resident judged in violation reacts angrily (posts
+     * about the report) instead of shrugging it off. Drawn from the
+     * resident's fixed persona traits plus the global aggression setting;
+     * being reported as a bot stings more. Only drawn when
+     * [shouldConsiderAngerReaction] holds.
      */
     fun angerReactionProbability(
         traits: ResidentTraits?,

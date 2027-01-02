@@ -194,6 +194,32 @@ interface PostDao {
     )
     suspend fun getRepostsOfPosts(postIds: List<String>): List<PostEntity>
 
+    /**
+     * Newest posts by one author INCLUDING safety-hidden rows, for report
+     * review context. Callers must never send a hidden body externally;
+     * hidden rows are counts/placeholders only there.
+     */
+    @Query(
+        "SELECT * FROM posts WHERE authorId = :authorId " +
+            "ORDER BY createdAt DESC LIMIT :limit",
+    )
+    suspend fun getByAuthorIncludingHidden(authorId: String, limit: Int): List<PostEntity>
+
+    @Query("SELECT COUNT(*) FROM posts WHERE authorId = :authorId AND createdAt >= :sinceMs")
+    suspend fun countByAuthorSince(authorId: String, sinceMs: Long): Int
+
+    @Query(
+        "SELECT COUNT(*) FROM posts WHERE authorId = :authorId " +
+            "AND isHiddenBySafety = 1 AND createdAt >= :sinceMs",
+    )
+    suspend fun countHiddenByAuthorSince(authorId: String, sinceMs: Long): Int
+
+    @Query("SELECT COUNT(*) FROM posts WHERE authorId = :authorId")
+    suspend fun countByAuthor(authorId: String): Int
+
+    @Query("SELECT COUNT(*) FROM posts WHERE authorId = :authorId AND isHiddenBySafety = 1")
+    suspend fun countHiddenByAuthor(authorId: String): Int
+
     @Query("DELETE FROM posts WHERE id = :postId")
     suspend fun deleteById(postId: String)
 
@@ -985,10 +1011,23 @@ interface PostReportDao {
     )
     suspend fun getPendingDue(nowMs: Long, limit: Int): List<PostReportEntity>
 
+    /**
+     * Reaction queue: only decided reports. A resident is told about a
+     * report (and may angrily react) only when the verdict is a violation,
+     * so PENDING rows stay queued until decided and NO_VIOLATION rows are
+     * returned once so the engine can consume them silently.
+     */
     @Query(
-        "SELECT * FROM post_reports WHERE isReactionProcessed = 0 ORDER BY createdAt ASC",
+        "SELECT * FROM post_reports WHERE isReactionProcessed = 0 " +
+            "AND status IN ('VIOLATION', 'NO_VIOLATION') ORDER BY createdAt ASC",
     )
     suspend fun getAllUnprocessedReactions(): List<PostReportEntity>
+
+    @Query(
+        "SELECT COUNT(*) FROM post_reports WHERE authorAccountId = :authorId " +
+            "AND status = :status",
+    )
+    suspend fun countByAuthorAndStatus(authorId: String, status: String): Int
 
     @Query(
         "UPDATE post_reports SET isReactionProcessed = 1, reactionPostId = :reactionPostId, " +

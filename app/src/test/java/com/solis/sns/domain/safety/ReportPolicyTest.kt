@@ -226,6 +226,21 @@ class ReportPolicyTest {
     }
 
     @Test
+    fun `author notification and anger reaction only on violation verdict`() {
+        // Filing/pending and no-violation never notify the author and
+        // never trigger the anger reaction; only a violation does.
+        assertEquals(false, ReportPolicy.shouldNotifyAuthor(PostReportStatus.PENDING))
+        assertEquals(false, ReportPolicy.shouldNotifyAuthor(PostReportStatus.NO_VIOLATION))
+        assertEquals(true, ReportPolicy.shouldNotifyAuthor(PostReportStatus.VIOLATION))
+        assertEquals(false, ReportPolicy.shouldConsiderAngerReaction(PostReportStatus.PENDING))
+        assertEquals(
+            false,
+            ReportPolicy.shouldConsiderAngerReaction(PostReportStatus.NO_VIOLATION),
+        )
+        assertEquals(true, ReportPolicy.shouldConsiderAngerReaction(PostReportStatus.VIOLATION))
+    }
+
+    @Test
     fun `review retry delay backs off and caps`() {
         assertEquals(60L * 60 * 1000, ReportPolicy.reviewRetryDelayMs(1))
         assertTrue(ReportPolicy.reviewRetryDelayMs(3) > ReportPolicy.reviewRetryDelayMs(1))

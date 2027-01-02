@@ -847,12 +847,12 @@ class AiContentGenerator(
             appendLine(stylePlan.promptFragment())
             appendLine("出力は日本語のSNS投稿本文のみ、または投稿しない場合は NO_POST のみ。説明や引用符は不要。")
         }
-        val statusLine = when (report.status) {
-            PostReportStatus.VIOLATION ->
-                "AI審査の結果、違反と判定されて投稿は非表示になりました。"
-            PostReportStatus.NO_VIOLATION ->
-                "AI審査の結果、規約違反ではないと判定されました。"
-            else -> "AI審査はまだ終わっていません。"
+        // Only violation verdicts reach the anger reaction: the author is
+        // not told about a report unless it is judged a violation.
+        val statusLine = if (report.status == PostReportStatus.VIOLATION) {
+            "AI審査の結果、違反と判定されて投稿は非表示になりました。"
+        } else {
+            "AI審査の結果が確定しました。"
         }
         val userPrompt = buildString {
             appendLine(residentTimeLine(author))

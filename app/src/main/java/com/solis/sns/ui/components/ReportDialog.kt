@@ -59,8 +59,8 @@ fun ReportDialog(
             ) {
                 Text(
                     text = "${author.displayName} (@${author.handle}) の投稿を通報します。" +
-                        "相手に通知され、設定で選んだモデルがAI審査します。" +
-                        "違反と判定されると投稿は非表示になり、相手は異議申し立てできます。",
+                        "設定で選んだモデルが、相手の直近の投稿傾向も含めてAI審査します。" +
+                        "相手への通知は違反と判定された場合のみで、その場合は投稿が非表示になり、相手は異議申し立てできます。",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
