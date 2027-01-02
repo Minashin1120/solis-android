@@ -36,15 +36,19 @@ class BudgetPauseHealWorker(
         const val INTERVAL_MINUTES = 30L
 
         fun schedule(context: Context) {
-            val request = PeriodicWorkRequestBuilder<BudgetPauseHealWorker>(
-                INTERVAL_MINUTES,
-                TimeUnit.MINUTES,
-            ).build()
-            WorkManager.getInstance(context).enqueueUniquePeriodicWork(
-                UNIQUE_WORK_NAME,
-                ExistingPeriodicWorkPolicy.UPDATE,
-                request,
-            )
+            // WorkManager may be uninitialized in unit tests / custom-init
+            // setups; the screen-open and reserve-time heals still apply.
+            runCatching {
+                val request = PeriodicWorkRequestBuilder<BudgetPauseHealWorker>(
+                    INTERVAL_MINUTES,
+                    TimeUnit.MINUTES,
+                ).build()
+                WorkManager.getInstance(context).enqueueUniquePeriodicWork(
+                    UNIQUE_WORK_NAME,
+                    ExistingPeriodicWorkPolicy.UPDATE,
+                    request,
+                )
+            }
         }
     }
 }
