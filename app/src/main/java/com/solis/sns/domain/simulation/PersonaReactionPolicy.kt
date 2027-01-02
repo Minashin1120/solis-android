@@ -24,7 +24,19 @@ object PersonaReactionPolicy {
         val replyProbability: Double,
         val followProbability: Double,
         val notInterestedProbability: Double,
-    )
+    ) {
+        /**
+         * Expected positive engagement minus not-interested likelihood used to
+         * rank a resident's For You feed: posts this resident is more likely to
+         * react to float higher, while posts likely to be dismissed sink.
+         */
+        val expectedReactionScore: Double
+            get() = 1.0 * likeProbability +
+                1.5 * repostProbability +
+                1.8 * replyProbability +
+                0.8 * followProbability -
+                2.0 * notInterestedProbability
+    }
 
     fun judge(
         resident: AccountEntity,

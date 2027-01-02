@@ -66,4 +66,23 @@ class PersonaReactionPolicyTest {
         )
         assertTrue(debate.replyProbability > general.replyProbability)
     }
+
+    @Test
+    fun `expectedReactionScore ranks likely reactions above dislikes`() {
+        val notes = listOf(
+            PersonaInterestNote("猫", kind = "like", freshness = "new", note = "", updatedAtMs = 1L),
+            PersonaInterestNote("株", kind = "dislike", freshness = "new", note = "", updatedAtMs = 1L),
+        )
+        val liked = PersonaReactionPolicy.judge(
+            resident(), emptyList(), notes, listOf("猫"), analysis(relatability = 0.8),
+        )
+        val neutral = PersonaReactionPolicy.judge(
+            resident(), emptyList(), notes, listOf("天気"), analysis(relatability = 0.5),
+        )
+        val disliked = PersonaReactionPolicy.judge(
+            resident(), emptyList(), notes, listOf("株"), analysis(relatability = 0.5),
+        )
+        assertTrue(liked.expectedReactionScore > neutral.expectedReactionScore)
+        assertTrue(neutral.expectedReactionScore > disliked.expectedReactionScore)
+    }
 }

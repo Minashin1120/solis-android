@@ -6,6 +6,8 @@ import com.solis.sns.data.local.entity.PostAnalysisEntity
 import com.solis.sns.data.local.entity.PostEntity
 import com.solis.sns.data.local.entity.SafetyStatus
 import com.solis.sns.domain.safety.ProviderSafetyPolicy
+import com.solis.sns.domain.simulation.PersonaInterestNote
+import com.solis.sns.domain.simulation.ResidentTraits
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -356,6 +358,48 @@ class AlgorithmEngineTest {
         assertTrue((counts[AiBrowseMode.SEARCH] ?: 0) in 50..150)
         // Keep unused FakeClock referenced cleanly
         assertEquals(1000L, FakeClock(1000L).nowMs())
+    }
+
+    @Test
+    fun `AI FOR_YOU feed ranks posts with higher per-resident reaction probability higher`() {
+        val engine = FeedRankingEngine(random = Random(5))
+        val now = 2_000_000L
+        val viewer = account("viewer", interests = "[]")
+        val alice = account("alice")
+        val accounts = mapOf(viewer.id to viewer, alice.id to alice)
+        val likedTopicPost = post("liked", alice.id, content = "猫の話", createdAt = now - 60_000L)
+        val neutralPost = post("neutral", alice.id, content = "天気の話", createdAt = now - 60_000L)
+        val dislikedTopicPost = post("disliked", alice.id, content = "株の話", createdAt = now - 60_000L)
+        val analyses = mapOf(
+            "liked" to analysis("liked", quality = 0.5, topics = """["猫"]"""),
+            "neutral" to analysis("neutral", quality = 0.5, topics = """["天気"]"""),
+            "disliked" to analysis("disliked", quality = 0.5, topics = """["株"]"""),
+        )
+        val notes = listOf(
+            PersonaInterestNote("猫", kind = "like", freshness = "new", note = "", updatedAtMs = now),
+            PersonaInterestNote("株", kind = "dislike", freshness = "new", note = "", updatedAtMs = now),
+        )
+
+        val feed = engine.buildAiBrowseFeed(
+            viewerAi = viewer,
+            mode = AiBrowseMode.FOR_YOU,
+            posts = listOf(dislikedTopicPost, neutralPost, likedTopicPost),
+            analysesByPostId = analyses,
+            accountsById = accounts,
+            viewerFollowingIds = emptySet(),
+            weights = RankingWeights(explorationRate = 0.0),
+            nowMs = now,
+            residentNotes = notes,
+            residentTraits = ResidentTraits(
+                aggressionCap = 0.2,
+                rebuttalTendency = 0.5,
+                adultInterest = 0.1,
+            ),
+        )
+
+        assertEquals(listOf("liked", "neutral", "disliked"), feed.map { it.post.id })
+        assertTrue(feed[0].score > feed[1].score)
+        assertTrue(feed[1].score > feed[2].score)
     }
 
     @Test

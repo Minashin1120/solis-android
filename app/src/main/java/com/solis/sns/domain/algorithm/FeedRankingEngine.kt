@@ -5,6 +5,9 @@ import com.solis.sns.data.local.entity.PostAnalysisEntity
 import com.solis.sns.data.local.entity.PostEntity
 import com.solis.sns.data.local.entity.SafetyStatus
 import com.solis.sns.domain.safety.ProviderSafetyPolicy
+import com.solis.sns.domain.simulation.PersonaInterestNote
+import com.solis.sns.domain.simulation.PersonaReactionPolicy
+import com.solis.sns.domain.simulation.ResidentTraits
 import kotlinx.serialization.json.Json
 import kotlin.math.exp
 import kotlin.math.ln
@@ -44,6 +47,8 @@ class FeedRankingEngine(
         const val IN_NETWORK_BOOST = 0.35
         const val OWNER_POST_LIFT = 0.9
         const val RESIDENT_NOT_INTERESTED_PENALTY = 3.0
+        /** Weight of per-resident reaction probability score in AI For You ranking. */
+        const val RESIDENT_REACTION_PROBABILITY_WEIGHT = 1.0
         const val NEGATIVE_AUTHOR_MULTIPLIER = 2.2
 
         /** Negative topic/category/composite evidence counts extra, like authors. */
@@ -394,10 +399,19 @@ class FeedRankingEngine(
          * are not recommendations and keep showing them).
          */
         seenPostIds: Set<String> = emptySet(),
+        /** Evolving persona interest notes (likes/dislikes/fading) for reaction probability scoring. */
+        residentNotes: List<PersonaInterestNote> = emptyList(),
+        /** Optional per-resident numeric traits; defaults to parsing [viewerAi.personaJson]. */
+        residentTraits: ResidentTraits? = null,
+        /** Global rebuttal slider (0..100) used when estimating rebuttal reply probability. */
+        rebuttalPercent: Int = 30,
+        /** Global adult-topic slider (0..100) used when estimating adult-post reaction probability. */
+        nsfwPercent: Int = 0,
     ): List<ScoredPost> {
         // Owner prompt tuning never bends resident interests.
-        val aiInterests = parseTopics(viewerAi.interestTopicsJson)
-            .map { it.lowercase() }.toSet()
+        val parsedInterests = parseTopics(viewerAi.interestTopicsJson)
+        val aiInterests = parsedInterests.map { it.lowercase() }.toSet()
+        val effectiveTraits = residentTraits ?: ResidentTraits.fromAccount(viewerAi)
         val postsById = posts.associateBy { it.id }
 
         // Replies are first-class browse candidates: a resident can see
@@ -520,6 +534,22 @@ class FeedRankingEngine(
                         if (isDebateOrSpice && analysis != null) {
                             score += analysis.controversy * 0.85 + analysis.conversational * 0.35
                         }
+                        // Per-resident reaction probability: posts this resident is
+                        // more likely to like/repost/reply/follow rank higher, while
+                        // posts likely to trigger not-interested sink.
+                        val reactionJudgment = PersonaReactionPolicy.judge(
+                            resident = viewerAi,
+                            interestTopics = parsedInterests,
+                            notes = residentNotes,
+                            postTopics = topics,
+                            analysis = analysis,
+                            traits = effectiveTraits,
+                            rebuttalPercent = rebuttalPercent,
+                            nsfwPercent = nsfwPercent,
+                            isAdultPost = post.isAdult,
+                        )
+                        score += RESIDENT_REACTION_PROBABILITY_WEIGHT *
+                            reactionJudgment.expectedReactionScore
                         // Owner posts get a decaying visibility lift in
                         // resident feeds: without it an owner post must
                         // outrank every resident post on persona interest

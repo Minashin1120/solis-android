@@ -273,6 +273,8 @@ class SimulationEngine(
             } else {
                 emptySet()
             }
+            val aiNotes = personaEvolution?.notesOf(ai) ?: emptyList()
+            val aiTraits = ResidentTraits.fromAccount(ai)
             val browsedFeed = feedRankingEngine.buildAiBrowseFeed(
                 viewerAi = ai,
                 mode = browseMode,
@@ -287,6 +289,10 @@ class SimulationEngine(
                 residentNotInterestedIds =
                     personaEvolution?.notInterestedIds(ai) ?: emptySet(),
                 seenPostIds = residentSeenPostIds,
+                residentNotes = aiNotes,
+                residentTraits = aiTraits,
+                rebuttalPercent = settings.rebuttalPercent,
+                nsfwPercent = settings.nsfwPercent,
             )
 
             // Action A: Original post (always if timeline empty, otherwise pace probability)
@@ -375,10 +381,10 @@ class SimulationEngine(
                 val judgment = PersonaReactionPolicy.judge(
                     resident = ai,
                     interestTopics = feedRankingEngine.parseTopics(ai.interestTopicsJson),
-                    notes = personaEvolution?.notesOf(ai) ?: emptyList(),
+                    notes = aiNotes,
                     postTopics = targetTopicsForJudgment,
                     analysis = analysesByPostId[targetPost.id],
-                    traits = ResidentTraits.fromAccount(ai),
+                    traits = aiTraits,
                     rebuttalPercent = settings.rebuttalPercent,
                     nsfwPercent = settings.nsfwPercent,
                     isAdultPost = targetPost.isAdult,
