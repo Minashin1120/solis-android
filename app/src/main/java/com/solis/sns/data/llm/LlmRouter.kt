@@ -749,7 +749,11 @@ class LlmRouter(
                 provider.id != excludeProviderId &&
                 provider.isEnabled &&
                 provider.circuitBrokenReason == null &&
-                (provider.budgetPausedUntilEpochMs == null || provider.budgetPausedUntilEpochMs <= now) &&
+                // Free OpenAI Moderation stays usable during a budget pause
+                // (see ModelRoleRoutingManager); protection stops still apply.
+                (provider.providerType == ProviderType.OPENAI ||
+                    provider.budgetPausedUntilEpochMs == null ||
+                    provider.budgetPausedUntilEpochMs <= now) &&
                 provider.encryptedApiKey.isNotBlank()
             ) {
                 return ResolvedModelTarget(provider, model)

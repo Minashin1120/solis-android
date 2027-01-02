@@ -181,10 +181,21 @@ class ModelRoleRoutingManager(
         }
         val activeProviders = allProviders
             .filter { p ->
+                // The OpenAI Moderation API is free, so a budget pause earned
+                // by paid OpenAI models must not block safety moderation.
+                // Capability filtering below still limits this role to
+                // moderation models, and the 401/403 protection stop
+                // (circuitBrokenReason / isEnabled) still applies. Paid
+                // moderation (e.g. OpenRouter guard models) keeps following
+                // the budget pause.
+                val budgetExempt = role == ModelRole.SAFETY_MODERATION &&
+                    p.providerType == ProviderType.OPENAI
                 p.isEnabled &&
                     p.circuitBrokenReason.isNullOrBlank() &&
                     p.id !in excludeProviderIds &&
-                    (p.budgetPausedUntilEpochMs == null || p.budgetPausedUntilEpochMs <= now)
+                    (budgetExempt ||
+                        p.budgetPausedUntilEpochMs == null ||
+                        p.budgetPausedUntilEpochMs <= now)
             }
             .associateBy { it.id }
 

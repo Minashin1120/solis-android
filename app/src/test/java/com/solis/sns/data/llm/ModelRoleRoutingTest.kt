@@ -248,4 +248,58 @@ class ModelRoleRoutingTest {
         assertTrue(refusalLog.contentSnapshot.orEmpty().contains("analyze"))
         assertEquals("POST_TEXT_ANALYSIS", refusalLog.purpose)
     }
+    @Test
+    fun openAiModerationResolvesDuringBudgetPauseButPaidRolesStayPaused() = runTest {
+        val pausedUntil = clock.nowMs() + 24L * 60 * 60_000L
+        val openaiProv = LlmProviderEntity(
+            id = "p_oai_paused",
+            providerType = ProviderType.OPENAI,
+            displayName = "OpenAI",
+            baseUrl = "https://api.openai.com/v1",
+            encryptedApiKey = "",
+            budgetPausedUntilEpochMs = pausedUntil,
+            createdAt = clock.nowMs(),
+        )
+        db.llmConfigDao().upsertProvider(openaiProv)
+        db.llmConfigDao().upsertModels(
+            ProviderPresets.byType(ProviderType.OPENAI).models.map { it.toEntity("p_oai_paused") },
+        )
+        routing.ensureRecommendedDefaults(forceOverwrite = true)
+
+        // Free Moderation API: budget pause must not block it.
+        val modTarget = routing.resolveForRole(ModelRole.SAFETY_MODERATION)
+        assertNotNull(modTarget)
+        assertEquals("omni-moderation-latest", modTarget!!.model.modelId)
+
+        // Paid OpenAI roles remain budget-paused.
+        assertNull(routing.resolveForRole(ModelRole.POST_TEXT_ANALYSIS))
+
+        // Protection stop (401/403 circuit breaker) still blocks moderation.
+        db.llmConfigDao().upsertProvider(
+            openaiProv.copy(circuitBrokenReason = "HTTP 403"),
+        )
+        assertNull(routing.resolveForRole(ModelRole.SAFETY_MODERATION))
+    }
+
+    @Test
+    fun openRouterGuardModerationStillRespectsBudgetPause() = runTest {
+        val openRouterProv = LlmProviderEntity(
+            id = "p_or_paused",
+            providerType = ProviderType.OPENROUTER,
+            displayName = "OpenRouter",
+            baseUrl = "https://openrouter.ai/api/v1",
+            encryptedApiKey = "",
+            budgetPausedUntilEpochMs = clock.nowMs() + 24L * 60 * 60_000L,
+            createdAt = clock.nowMs(),
+        )
+        db.llmConfigDao().upsertProvider(openRouterProv)
+        db.llmConfigDao().upsertModels(
+            ProviderPresets.byType(ProviderType.OPENROUTER).models.map { it.toEntity("p_or_paused") },
+        )
+        routing.ensureRecommendedDefaults(forceOverwrite = true)
+
+        // Paid guard models are not exempt from the budget pause.
+        assertNull(routing.resolveForRole(ModelRole.SAFETY_MODERATION))
+    }
+
 }
