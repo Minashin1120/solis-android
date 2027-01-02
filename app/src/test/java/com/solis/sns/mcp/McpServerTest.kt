@@ -6,6 +6,7 @@ import com.solis.sns.core.media.MediaStorage
 import com.solis.sns.core.time.FakeClock
 import com.solis.sns.data.local.dao.AccountDao
 import com.solis.sns.data.local.dao.EngagementDao
+import com.solis.sns.data.local.dao.McpAuditStatusCount
 import com.solis.sns.data.local.dao.McpDao
 import com.solis.sns.data.local.dao.PostAnalysisDao
 import com.solis.sns.data.local.dao.PostDao
@@ -912,6 +913,11 @@ class McpServerTest {
         }
         override fun observeAuditLogs(limit: Int) = audits
         override suspend fun getRecentAuditLogs(limit: Int) = audits.value.take(limit)
+        override suspend fun countAuditLogs() = audits.value.size
+        override suspend fun auditStatusCounts() =
+            audits.value.groupingBy { it.status }.eachCount()
+                .map { (status, count) -> McpAuditStatusCount(status, count.toLong()) }
+                .sortedByDescending { it.count }
         override suspend fun upsertIdempotencyKey(entry: McpIdempotencyKeyEntity) {
             idempotency[entry.agentTokenId to entry.idempotencyKey] = entry
         }
