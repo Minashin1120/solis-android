@@ -2,6 +2,13 @@
 
 リリースノートはMarkdown形式で、絵文字は使わない。各リリースは次のテンプレートで記録する。
 
+## v1.0.36
+tolerate uninitialized WorkManager when scheduling budget heal
+
+### 詳細
+- fix: tolerate uninitialized WorkManager when scheduling budget heal
+- fix: pause providers only at 100% budget usage with stale-pause self-heal
+
 ## v1.0.35
 report review uses recent author activity, notify author only on violation
 
