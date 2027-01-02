@@ -2,6 +2,12 @@
 
 リリースノートはMarkdown形式で、絵文字は使わない。各リリースは次のテンプレートで記録する。
 
+## v1.0.42
+unify budget pause checks, add provider failover, and self-heal on startup/routing
+
+### 詳細
+- fix: unify budget pause checks, add provider failover, and self-heal on startup/routing
+
 ## v1.0.41
 keep required meta-element prohibition terms in SafetyConstitution
 
