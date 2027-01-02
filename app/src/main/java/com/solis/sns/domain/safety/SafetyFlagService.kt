@@ -132,13 +132,17 @@ class SafetyFlagService(
     suspend fun check(
         content: String,
         images: List<LlmImageInput> = emptyList(),
+        // Analysis passes thread context plus the target post; that
+        // combined text is not a single post, so the 500-char post limit
+        // must not flag it. Publish-time checks keep the default limit.
+        maxChars: Int = 500,
     ): SafetyFlagCheck {
         // An image-only post has no text to inspect locally; its images
         // still go through moderation below when configured.
         val local = if (content.isBlank() && images.isNotEmpty()) {
             SafetyCheckResult(allowed = true)
         } else {
-            OutputSafetyFilter.inspectPostText(content)
+            OutputSafetyFilter.inspectPostText(content, maxChars = maxChars)
         }
         if (!local.allowed) {
             return SafetyFlagCheck(

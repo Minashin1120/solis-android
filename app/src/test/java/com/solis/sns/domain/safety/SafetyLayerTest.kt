@@ -116,6 +116,15 @@ class SafetyLayerTest {
     }
 
     @Test
+    fun `analysis thread context is not subject to the single-post length limit`() {
+        val context = "[スレッド] " + "あ".repeat(600) + "\n[対象投稿] 問題ない投稿"
+        assertFalse(OutputSafetyFilter.inspectPostText(context).allowed)
+        assertTrue(
+            OutputSafetyFilter.inspectPostText(context, maxChars = Int.MAX_VALUE).allowed,
+        )
+    }
+
+    @Test
     fun `OutputSafetyFilter enforces thread depth, argument cap, and anti-stalking`() {
         assertTrue(OutputSafetyFilter.canAiReplyToPost(0, 6, 0, false).allowed)
         assertTrue(OutputSafetyFilter.canAiReplyToPost(6, 6, 0, false).allowed) // no depth cap; decay instead

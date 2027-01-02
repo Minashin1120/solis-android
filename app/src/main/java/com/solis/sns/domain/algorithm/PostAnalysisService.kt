@@ -194,9 +194,9 @@ class PostAnalysisService(
         // safety-hidden and recorded/notified as a safety flag, and the
         // external analysis call is skipped so its body never leaves the
         // device as analysis context.
-        val preCheck = safetyFlagService?.check(checkedText, imageInputs)
+        val preCheck = safetyFlagService?.check(checkedText, imageInputs, maxChars = Int.MAX_VALUE)
             ?: run {
-                val local = OutputSafetyFilter.inspectPostText(checkedText)
+                val local = OutputSafetyFilter.inspectPostText(checkedText, maxChars = Int.MAX_VALUE)
                 if (!local.allowed) {
                     com.solis.sns.domain.safety.SafetyFlagCheck(
                         allowed = false,
