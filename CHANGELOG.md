@@ -2,6 +2,12 @@
 
 リリースノートはMarkdown形式で、絵文字は使わない。各リリースは次のテンプレートで記録する。
 
+## v1.0.45
+weight AI For You ranking by per-resident reaction probability
+
+### 詳細
+- feat: weight AI For You ranking by per-resident reaction probability
+
 ## v1.0.44
 reach 6h analysis retry cap and cover schema v16 migration
 
