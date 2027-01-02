@@ -49,7 +49,12 @@ class McpForegroundService : Service() {
         }
 
         container.notificationHelper.ensureChannels()
-        startForegroundCompat("MCP サーバー起動中...")
+        if (!startForegroundCompat("MCP サーバー起動中...")) {
+            // Android refused the foreground start (e.g. type restrictions
+            // from BOOT_COMPLETED). Never crash; the next app open retries.
+            stopSelf()
+            return START_NOT_STICKY
+        }
         registerNetworkWatcher()
 
         serviceScope.launch {
@@ -185,7 +190,7 @@ class McpForegroundService : Service() {
         stopSelf()
     }
 
-    private fun startForegroundCompat(contentText: String) {
+    private fun startForegroundCompat(contentText: String): Boolean {
         val stopIntent = Intent(this, McpForegroundService::class.java).apply {
             action = ACTION_STOP
         }
@@ -203,10 +208,24 @@ class McpForegroundService : Service() {
             .addAction(0, "停止", stopPending)
             .build()
 
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-            startForeground(NOTIFICATION_ID, notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC)
-        } else {
-            startForeground(NOTIFICATION_ID, notification)
+        return try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+                startForeground(
+                    NOTIFICATION_ID,
+                    notification,
+                    ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE,
+                )
+            } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                startForeground(NOTIFICATION_ID, notification, 0)
+            } else {
+                startForeground(NOTIFICATION_ID, notification)
+            }
+            true
+        } catch (e: IllegalStateException) {
+            // Includes ForegroundServiceStartNotAllowedException (API 31+).
+            false
+        } catch (e: SecurityException) {
+            false
         }
     }
 
