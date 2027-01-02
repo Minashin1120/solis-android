@@ -215,14 +215,14 @@ abstract class SolisDatabase : RoomDatabase() {
     }
 
     companion object {
-        const val SCHEMA_VERSION = 15
+        const val SCHEMA_VERSION = 16
         private const val DB_NAME = "solis.db"
 
         fun create(context: Context): SolisDatabase {
             // NOTE: fallbackToDestructiveMigration() is intentionally NOT used.
             // Future schema changes must provide explicit Migration(from, to) definitions.
             return Room.databaseBuilder(context.applicationContext, SolisDatabase::class.java, DB_NAME)
-                .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7, MIGRATION_7_8, MIGRATION_8_9, MIGRATION_9_10, MIGRATION_10_11, MIGRATION_11_12, MIGRATION_12_13, MIGRATION_13_14, MIGRATION_14_15)
+                .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7, MIGRATION_7_8, MIGRATION_8_9, MIGRATION_9_10, MIGRATION_10_11, MIGRATION_11_12, MIGRATION_12_13, MIGRATION_13_14, MIGRATION_14_15, MIGRATION_15_16)
                 .addCallback(singleHumanOwnerTriggerCallback())
                 .build()
         }
@@ -787,6 +787,24 @@ abstract class SolisDatabase : RoomDatabase() {
                 db.execSQL(
                     "CREATE INDEX IF NOT EXISTS `index_seen_posts_seenAt` " +
                         "ON `seen_posts` (`seenAt`)",
+                )
+            }
+        }
+
+        /**
+         * v16: bounded post-analysis retry queue. `posts` gains the
+         * failed-attempt count and next-retry time so a budget pause or
+         * provider failure no longer leaves a post permanently unjudged.
+         * Existing FAILED rows default to 0 attempts / no retry time and
+         * are due immediately, backfilling already-unjudged posts.
+         */
+        val MIGRATION_15_16 = object : Migration(15, 16) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    "ALTER TABLE `posts` ADD COLUMN `analysisAttempts` INTEGER NOT NULL DEFAULT 0",
+                )
+                db.execSQL(
+                    "ALTER TABLE `posts` ADD COLUMN `analysisNextRetryAt` INTEGER",
                 )
             }
         }

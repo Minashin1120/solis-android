@@ -230,7 +230,8 @@ fun NotificationsScreen(
                                         style = MaterialTheme.typography.bodyMedium,
                                     )
                                     val reportDetail = notif.detail
-                                    if (NotificationPresentation.isReportNotification(notif.type) &&
+                                    if ((NotificationPresentation.isReportNotification(notif.type) ||
+                                            notif.type == "ANALYSIS_QUEUED") &&
                                         !reportDetail.isNullOrBlank()
                                     ) {
                                         Text(

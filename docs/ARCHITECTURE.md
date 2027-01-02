@@ -51,7 +51,7 @@ flowchart TD
 - `core/notification/`: SNS通知・セキュリティ（1回即停止サーキットブレーカー）通知・MCP常駐通知。
 - `core/time/`: テスト容易性のための `Clock` 抽象化。
 - `core/update/`: アプリ内更新のAndroid側処理（不明なアプリのインストール許可確認、APKのパッケージ名・バージョンコード・署名証明書の事前確認、API 31以降はPackageInstallerセッションによるインストールと進捗・結果通知、それ未満はFileProvider経由でシステムインストーラーへの引き渡し）。
-- `data/local/`: Room SQLite データベース（スキーマバージョン15、27テーブル）のEntityおよびDAO、DataStore設定管理。
+- `data/local/`: Room SQLite データベース（スキーマバージョン16、27テーブル）のEntityおよびDAO、DataStore設定管理。
 - `data/export/`: パスワード暗号化必須・13カテゴリ選択式のZIP／JSONバックアップおよび全置換／マージ復元（旧平文ZIPインポート互換）。
 - `data/update/`: GitHub Releases APIから最新リリースを取得し（レート制限・サーバーエラー時は `releases.atom` フィードへフォールバック、ETag再検証あり）、`solis-v*.apk` をダウンロードして `SHA256SUMS.txt` で検証するクライアント（HTTPS・想定ホストのみ許可、サイズ上限・キャンセル対応）。
 - `data/llm/`: 7社＋カスタム互換クライアント、モデレーションAPI、8用途モデルルーティング、事前トークン/コスト予測、並行予約方式予算管理、1回即停止ルーター。
@@ -69,7 +69,7 @@ flowchart TD
 
 ## 2. データベース設計とマイグレーション方針
 
-### 主要テーブル一覧（計27テーブル、スキーマバージョン15）
+### 主要テーブル一覧（計27テーブル、スキーマバージョン16）
 - ソーシャル系: `accounts`, `posts`, `post_analyses`, `follows`, `likes`, `bookmarks`, `notifications`（宛先 `recipientAccountId`、メタ情報 `detail`、安全フラグ参照 `safetyFlagId` 付き）, `post_mentions`（解決済みメンション／返信先住民の優先反応キュー状態。`kind` で `MENTION` / `REPLY` を区別。v2→v3マイグレーションで追加、`kind` はv7→v8、再訪状態 `reactionAttempts` / `nextReactionAt` はv8→v9で追加）, `search_history`
 - モデレーション系: `safety_flags`（全著者共通の安全フラグ記録。対象投稿・著者・理由カテゴリ・判定経路・状態・異議申し立て回数・住民反応キュー状態に加え、v13で著者/投稿/本文/判定対象テキストのスナップショット・全カテゴリスコア・異議試行/結果/詳細・反応投稿スナップショットを追加。v6→v7マイグレーションで追加し、`notifications.detail` / `notifications.safetyFlagId` も同時追加）、`route_block_history`（v12で追加、v13で対象/代替先・理由・遮断内容スナップショット・全スコアを追加）、`post_reports`（v14で追加。通報者・対象著者・カテゴリ・AI審査の判定/理由/確信度/審査モデル・再審査状態・住民怒り反応キュー状態）。フラグ通知・異議申し立て・設定のモデレーション履歴・アルゴリズム解析のブロック件数はこの記録を共通利用します。API拒否/403は `api_usage_logs` にHTTPステータス・拒否理由・サーキットブレーカー停止理由・送信内容スナップショット付きで記録されます（v13）。モデレーション詳細は全フィールドが設定アシスタントのブラックリスト対象で、集計のみが渡ります。v13より前の旧記録は詳細が残っていない項目を「記録なし」と表示します
 - アルゴリズム系: `user_interactions`, `user_topic_affinities`（自由トピック／固定カテゴリ／カテゴリ×トピック複合キー、正負証拠分離・信号種別回数付き）, `user_author_affinities`（同形式）, `not_interested_posts`（興味なし記録。露出減点とAI拡散低下に使用。v4→v5で追加）, `seen_posts`（おすすめ既読記録。閲覧者×投稿で、おすすめ候補から永久除外。v14→v15で追加）, `algorithm_weight_versions`
@@ -79,7 +79,7 @@ flowchart TD
 
 ### 不変条件とマイグレーション原則
 1. **人間アカウント1名制約**: `accounts` テーブルに SQLite の `BEFORE INSERT` / `BEFORE UPDATE` トリガーを設置し、`isHumanOwner = 1` のレコードが2件以上登録されることをデータベース層で防止します。
-2. **非破壊マイグレーション**: Room の `exportSchema = true` を有効化し、`app/schemas/` へスキーマJSONを出力・管理します。`fallbackToDestructiveMigration()` は一切使用せず、バージョンアップ時は明示的な `Migration(from, to)` を記述します（v1→v2は `mcp_agent_keys` 追加、v2→v3は `post_mentions` 追加と `notifications.recipientAccountId` 追加、v3→v4は `settings_chat_messages` 追加、v4→v5は親和性テーブルへの正負証拠・信号回数カラム追加（既存のネットスコアから振り分け）と `not_interested_posts` 追加、v5→v6は `api_usage_logs` へのキャッシュ/推論トークンとプロバイダ種別・名前スナップショット追加、v6→v7は `safety_flags` 追加と `notifications.detail` / `notifications.safetyFlagId` 追加、v7→v8は `post_mentions.kind` 追加、v8→v9は `post_mentions` への再訪状態カラム追加、v9→v10は旧NULL宛先のMCP自己返信通知を所有者宛てへ整理し明示的自己REPLY通知を削除するデータマイグレーション、v10→v11は引用投稿、v11→v12は成人投稿フラグ・モデレーションスコア・遮断履歴、v12→v13はモデレーション履歴の詳細スナップショット/拒否詳細カラム追加と既存フラグのスナップショット補完、v13→v14は `post_reports` 追加、v14→v15は `seen_posts` 追加）。生成スキーマJSONはローカルで生成せず、CIがビルド時に再生成して同一ブランチへ自動コミットします。
+2. **非破壊マイグレーション**: Room の `exportSchema = true` を有効化し、`app/schemas/` へスキーマJSONを出力・管理します。`fallbackToDestructiveMigration()` は一切使用せず、バージョンアップ時は明示的な `Migration(from, to)` を記述します（v1→v2は `mcp_agent_keys` 追加、v2→v3は `post_mentions` 追加と `notifications.recipientAccountId` 追加、v3→v4は `settings_chat_messages` 追加、v4→v5は親和性テーブルへの正負証拠・信号回数カラム追加（既存のネットスコアから振り分け）と `not_interested_posts` 追加、v5→v6は `api_usage_logs` へのキャッシュ/推論トークンとプロバイダ種別・名前スナップショット追加、v6→v7は `safety_flags` 追加と `notifications.detail` / `notifications.safetyFlagId` 追加、v7→v8は `post_mentions.kind` 追加、v8→v9は `post_mentions` への再訪状態カラム追加、v9→v10は旧NULL宛先のMCP自己返信通知を所有者宛てへ整理し明示的自己REPLY通知を削除するデータマイグレーション、v10→v11は引用投稿、v11→v12は成人投稿フラグ・モデレーションスコア・遮断履歴、v12→v13はモデレーション履歴の詳細スナップショット/拒否詳細カラム追加と既存フラグのスナップショット補完、v13→v14は `post_reports` 追加、v14→v15は `seen_posts` 追加、v15→v16は `posts` への投稿分析再試行キュー用カラム（`analysisAttempts` / `analysisNextRetryAt`）追加）。生成スキーマJSONはローカルで生成せず、CIがビルド時に再生成して同一ブランチへ自動コミットします。
 3. **AIアカウント完全削除**: 非人間アカウントの削除時は Room トランザクション内で対象アカウントの投稿・分析孤立レコード・フォロー・いいね・通知・メンション・安全フラグ・通報記録・MCPトークンを整合的に削除します（人間所有者のアカウント・投稿は保護されます）。SNSデータ初期化でも安全フラグ記録は削除されます。
 
 ---

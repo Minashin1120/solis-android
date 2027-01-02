@@ -114,6 +114,31 @@ object AnalysisSafetyPolicy {
  * except sexual-only adult content, which stays visible blurred
  * ([AnalysisSafetyPolicy]).
  */
+/**
+ * Bounded retry queue for post analysis. A budget pause, provider outage,
+ * or missing model must not leave a post permanently unjudged (no Q/C
+ * pill): the failure is queued and retried by the pending batch in later
+ * simulation cycles, after the pause lifts. Attempts are capped and
+ * backed off so a permanently broken configuration cannot retry forever
+ * or burn API cost; budget-rejected retries are rejected before any
+ * paid call. Existing FAILED rows from before this queue (attempts = 0,
+ * no retry time) are due immediately, so already-unjudged posts backfill.
+ */
+object AnalysisRetryPolicy {
+    const val MAX_ATTEMPTS = 10
+
+    /** Retry delay after [attempts] failed attempts (1-indexed). */
+    fun retryDelayMs(attempts: Int): Long {
+        val base = 15L * 60 * 1000
+        val shift = (attempts - 1).coerceIn(0, 4)
+        return (base shl shift).coerceAtMost(6L * 60 * 60 * 1000)
+    }
+
+    /** Next retry time, or null when the attempt cap is reached. */
+    fun nextRetryAt(attempts: Int, nowMs: Long): Long? =
+        if (attempts >= MAX_ATTEMPTS) null else nowMs + retryDelayMs(attempts)
+}
+
 /** Safety-hidden posts never enter external analysis context. */
 object AnalysisContextPolicy {
     /** Ancestors nearest-first; a hidden ancestor truncates the chain. */
@@ -336,7 +361,19 @@ JSON出力例:
                 isHumanTriggered = isHumanTriggered,
             )
         }.getOrElse {
-            postDao.updateAnalysisStatus(post.id, AnalysisStatus.FAILED)
+            // Queue for a bounded retry instead of leaving the post
+            // permanently unjudged: budget pauses and provider failures
+            // are transient, and the pending batch re-runs due retries
+            // in later cycles once the pause lifts.
+            val attempts = fresh.analysisAttempts + 1
+            postDao.updateAnalysisFailure(
+                post.id,
+                attempts,
+                AnalysisRetryPolicy.nextRetryAt(attempts, clock.nowMs()),
+            )
+            if (attempts == 1) {
+                notifyAnalysisQueued()
+            }
             return null
         }
 
@@ -395,6 +432,36 @@ JSON出力例:
         return entity
     }
 
+    /**
+     * One aggregated in-app notification for the analysis retry queue:
+     * a single deterministic row is upserted (with the current queued
+     * count) when a post first enters the queue, so a budget pause that
+     * queues many posts does not flood the notifications tab, and later
+     * retries of the same post do not re-notify.
+     */
+    private suspend fun notifyAnalysisQueued() {
+        val dao = engagementDao ?: return
+        val owner = accountDao.getHumanOwner() ?: return
+        val queued = runCatching {
+            postDao.countQueuedAnalysis(AnalysisRetryPolicy.MAX_ATTEMPTS)
+        }.getOrDefault(1).coerceAtLeast(1)
+        runCatching {
+            dao.upsertNotification(
+                NotificationEntity(
+                    id = "notif_analysis_queued",
+                    type = "ANALYSIS_QUEUED",
+                    actorAccountId = owner.id,
+                    recipientAccountId = owner.id,
+                    targetPostId = null,
+                    isRead = false,
+                    createdAt = clock.nowMs(),
+                    detail = "投稿分析を再試行キューに追加しました（現在${queued}件）。" +
+                        "費用上限・プロバイダー停止の解除後に自動で再判定します。",
+                ),
+            )
+        }
+    }
+
     private suspend fun notifySkippedHiddenAnalysis(
         postId: String,
         deleted: Boolean,
@@ -429,7 +496,11 @@ JSON出力例:
     }
 
     suspend fun analyzePendingBatch(settings: SolisSettings, limit: Int = 5): Int {
-        val pending = postDao.getPendingAnalysis(limit)
+        val pending = postDao.getPendingAnalysis(
+            clock.nowMs(),
+            AnalysisRetryPolicy.MAX_ATTEMPTS,
+            limit,
+        )
         var done = 0
         for (p in pending) {
             if (analyzePost(p, settings) != null) done++

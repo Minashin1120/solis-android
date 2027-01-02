@@ -67,6 +67,10 @@ data class PostEntity(
     val repostCount: Int = 0,
     val quoteCount: Int = 0,
     val analysisStatus: String = AnalysisStatus.PENDING,
+    /** Failed analysis attempts so far; bounded retry queue (DB v16). */
+    @ColumnInfo(defaultValue = "0") val analysisAttempts: Int = 0,
+    /** Earliest retry time for a FAILED analysis; null when not queued. */
+    val analysisNextRetryAt: Long? = null,
     val isHiddenBySafety: Boolean = false,
     /** Adult post (blurred in UI, tap to reveal). */
     @ColumnInfo(defaultValue = "0") val isAdult: Boolean = false,

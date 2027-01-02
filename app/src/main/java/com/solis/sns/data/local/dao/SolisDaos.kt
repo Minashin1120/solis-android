@@ -140,8 +140,32 @@ interface PostDao {
     )
     suspend fun getThread(rootId: String): List<PostEntity>
 
-    @Query("SELECT * FROM posts WHERE analysisStatus = 'PENDING' AND isHiddenBySafety = 0 ORDER BY createdAt ASC LIMIT :limit")
-    suspend fun getPendingAnalysis(limit: Int = 20): List<PostEntity>
+    /**
+     * Analysis queue: never-analyzed posts first, then due FAILED retries
+     * (budget pause / provider failure) oldest first. FAILED rows at the
+     * attempt cap are terminal and never returned again.
+     */
+    @Query(
+        "SELECT * FROM posts WHERE isHiddenBySafety = 0 AND (" +
+            "analysisStatus = 'PENDING' OR (" +
+            "analysisStatus = 'FAILED' AND analysisAttempts < :maxAttempts AND " +
+            "(analysisNextRetryAt IS NULL OR analysisNextRetryAt <= :nowMs))) " +
+            "ORDER BY CASE WHEN analysisStatus = 'PENDING' THEN 0 ELSE 1 END, createdAt ASC " +
+            "LIMIT :limit",
+    )
+    suspend fun getPendingAnalysis(nowMs: Long, maxAttempts: Int, limit: Int = 20): List<PostEntity>
+
+    @Query(
+        "SELECT COUNT(*) FROM posts WHERE isHiddenBySafety = 0 AND " +
+            "analysisStatus = 'FAILED' AND analysisAttempts < :maxAttempts",
+    )
+    suspend fun countQueuedAnalysis(maxAttempts: Int): Int
+
+    @Query(
+        "UPDATE posts SET analysisStatus = 'FAILED', analysisAttempts = :attempts, " +
+            "analysisNextRetryAt = :nextRetryAt WHERE id = :postId",
+    )
+    suspend fun updateAnalysisFailure(postId: String, attempts: Int, nextRetryAt: Long?)
 
     @Query(
         "SELECT * FROM posts WHERE isHiddenBySafety = 0 AND " +
@@ -151,7 +175,12 @@ interface PostDao {
     )
     suspend fun searchByContent(query: String, limit: Int = 100): List<PostEntity>
 
-    @Query("UPDATE posts SET analysisStatus = :status WHERE id = :postId")
+    @Query(
+        "UPDATE posts SET analysisStatus = :status, " +
+            "analysisAttempts = CASE WHEN :status = 'DONE' THEN 0 ELSE analysisAttempts END, " +
+            "analysisNextRetryAt = CASE WHEN :status = 'DONE' THEN NULL ELSE analysisNextRetryAt END " +
+            "WHERE id = :postId",
+    )
     suspend fun updateAnalysisStatus(postId: String, status: String)
 
     @Query("UPDATE posts SET isHiddenBySafety = :hidden WHERE id = :postId")

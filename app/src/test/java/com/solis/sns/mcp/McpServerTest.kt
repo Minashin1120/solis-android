@@ -630,7 +630,32 @@ class McpServerTest {
         override suspend fun getByAuthor(authorId: String, limit: Int) = items.value.filter { it.authorId == authorId }.take(limit)
         override suspend fun getReplies(postId: String) = items.value.filter { it.replyToPostId == postId }
         override suspend fun getThread(rootId: String) = items.value.filter { it.rootThreadPostId == rootId }
-        override suspend fun getPendingAnalysis(limit: Int) = items.value.filter { it.analysisStatus == "PENDING" }.take(limit)
+        override suspend fun getPendingAnalysis(nowMs: Long, maxAttempts: Int, limit: Int) =
+            items.value.filter {
+                !it.isHiddenBySafety && (it.analysisStatus == "PENDING" ||
+                    (it.analysisStatus == "FAILED" && it.analysisAttempts < maxAttempts &&
+                        (it.analysisNextRetryAt == null || it.analysisNextRetryAt <= nowMs)))
+            }.sortedWith(
+                compareBy({ if (it.analysisStatus == "PENDING") 0 else 1 }, { it.createdAt }),
+            ).take(limit)
+        override suspend fun countQueuedAnalysis(maxAttempts: Int) =
+            items.value.count {
+                !it.isHiddenBySafety && it.analysisStatus == "FAILED" &&
+                    it.analysisAttempts < maxAttempts
+            }
+        override suspend fun updateAnalysisFailure(postId: String, attempts: Int, nextRetryAt: Long?) {
+            items.value = items.value.map {
+                if (it.id == postId) {
+                    it.copy(
+                        analysisStatus = "FAILED",
+                        analysisAttempts = attempts,
+                        analysisNextRetryAt = nextRetryAt,
+                    )
+                } else {
+                    it
+                }
+            }
+        }
         override suspend fun searchByContent(query: String, limit: Int) =
             items.value.filter { !it.isHiddenBySafety && it.content.contains(query, ignoreCase = true) }.take(limit)
         override suspend fun updateAnalysisStatus(postId: String, status: String) {
