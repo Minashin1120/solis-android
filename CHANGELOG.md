@@ -2,6 +2,12 @@
 
 リリースノートはMarkdown形式で、絵文字は使わない。各リリースは次のテンプレートで記録する。
 
+## v1.0.29
+keep residents from posting about app meta elements
+
+### 詳細
+- fix: keep residents from posting about app meta elements
+
 ## v1.0.28
 image-only adult blur with opt-out, AI cycle time budget, notification thread context
 
