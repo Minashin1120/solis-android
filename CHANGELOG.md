@@ -2,6 +2,12 @@
 
 リリースノートはMarkdown形式で、絵文字は使わない。各リリースは次のテンプレートで記録する。
 
+## v1.0.30
+use specialUse foreground service type to avoid boot crash
+
+### 詳細
+- fix: use specialUse foreground service type to avoid boot crash
+
 ## v1.0.29
 keep residents from posting about app meta elements
 
