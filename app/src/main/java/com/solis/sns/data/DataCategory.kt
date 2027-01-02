@@ -13,7 +13,7 @@ enum class DataCategory(val labelJa: String, val descriptionJa: String) {
     RESIDENT_ACCOUNTS("住民アカウント", "AI住民（外部エージェントは秘密情報も選択したときだけ消えます。エクスポート時はオーナー含む）"),
     ENGAGEMENT("フォロー・いいね・ブックマーク", "フォロー関係、いいね、ブックマーク"),
     NOTIFICATIONS("通知・メンション", "通知とメンション記録"),
-    ALGORITHM_LEARNING("アルゴリズム学習", "興味プロファイル・重み・操作履歴・興味なし・調整ルール"),
+    ALGORITHM_LEARNING("アルゴリズム学習", "興味プロファイル・重み・操作履歴・興味なし・おすすめ既読記録・調整ルール"),
     POST_ANALYSES("投稿分析", "トピック・特徴量などの分析結果"),
     SEARCH_HISTORY("検索履歴", "検索キーワード履歴"),
     SETTINGS_CHAT("設定・調整チャット履歴", "設定アシスタントと調整チャットの履歴"),

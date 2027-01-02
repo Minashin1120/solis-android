@@ -32,6 +32,7 @@ import com.solis.sns.data.local.entity.ModelRoleAssignmentEntity
 import com.solis.sns.data.local.entity.NotificationEntity
 import com.solis.sns.data.local.entity.PostEntity
 import com.solis.sns.data.local.entity.SearchHistoryEntity
+import com.solis.sns.data.local.entity.SeenPostEntity
 import com.solis.sns.data.local.entity.SettingsChatMessageEntity
 import com.solis.sns.data.local.prefs.McpBindMode
 import com.solis.sns.data.local.prefs.SolisSettings
@@ -178,6 +179,24 @@ class SolisViewModel(
         .stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
 
     /**
+     * Posts the owner has already seen in the For You feed. They are
+     * permanently excluded from future For You ranking (the on-screen
+     * list keeps its membership until pull-to-refresh, like every other
+     * ranking input). Residents keep their own seen sets in the same
+     * table; only the owner's is observed here.
+     */
+    @OptIn(ExperimentalCoroutinesApi::class)
+    val ownerSeenPostIds: StateFlow<Set<String>> =
+        ownerAccount.flatMapLatest { owner ->
+            if (owner == null) {
+                kotlinx.coroutines.flow.flowOf(emptyList())
+            } else {
+                db.algorithmDao().observeSeenPostIds(owner.id)
+            }
+        }.map { it.toSet() }
+            .stateIn(viewModelScope, SharingStarted.Eagerly, emptySet())
+
+    /**
      * Posts replaced with a not-interested placeholder card in the For You
      * feed until the user undoes or pulls to refresh. Session-scoped only:
      * the persisted suppression penalty (decaying, never a hard exclusion)
@@ -192,6 +211,7 @@ class SolisViewModel(
     // Per-session guards so scrolling past / reopening the same post does
     // not farm repeated dwell or detail-open signals.
     private val detailOpenRecordedPostIds = mutableSetOf<String>()
+    private val seenRecordedPostIds = mutableSetOf<String>()
     private val longDwellRecordedPostIds = mutableSetOf<String>()
     private val shortDwellRecordedPostIds = mutableSetOf<String>()
 
@@ -1634,6 +1654,45 @@ class SolisViewModel(
         }
     }
 
+    /**
+     * Fresh owner seen set read straight from the DB at ranking time, so
+     * the initial For You load can never race the [ownerSeenPostIds]
+     * flow's first emission and re-recommend seen posts.
+     */
+    suspend fun fetchOwnerSeenPostIds(): Set<String> {
+        val ownerId = ownerAccount.value?.id
+            ?: db.accountDao().getHumanOwner()?.id
+            ?: return emptySet()
+        return db.algorithmDao().getSeenPostIds(ownerId).toSet()
+    }
+
+    /**
+     * Records For You impressions that met the seen threshold (see
+     * SeenPostPolicy): these posts never enter the owner's recommended
+     * candidates again. Unlike dwell learning this is not gated by the
+     * dwell setting and includes the owner's own posts — anything shown
+     * in For You counts as seen. The visible list is not reshuffled;
+     * exclusion applies from the next pull-to-refresh / launch.
+     */
+    fun markRecommendedSeen(posts: List<PostEntity>) {
+        val ownerId = ownerAccount.value?.id ?: return
+        val fresh = posts.filter { seenRecordedPostIds.add(it.id) }
+        if (fresh.isEmpty()) return
+        val nowMs = System.currentTimeMillis()
+        viewModelScope.launch(Dispatchers.IO) {
+            db.algorithmDao().insertSeenPosts(
+                fresh.map { post ->
+                    SeenPostEntity(
+                        viewerId = ownerId,
+                        postId = post.id,
+                        authorId = post.authorId,
+                        seenAt = nowMs,
+                    )
+                },
+            )
+        }
+    }
+
     /** Detail-open is a mild positive signal, once per post per session. */
     fun recordDetailOpen(post: PostEntity) {
         if (post.authorId == ownerAccount.value?.id) return
@@ -2252,6 +2311,7 @@ class SolisViewModel(
         _hiddenNotInterestedPostIds.value = emptySet()
         synchronized(notInterestedSnapshots) { notInterestedSnapshots.clear() }
         detailOpenRecordedPostIds.clear()
+        seenRecordedPostIds.clear()
         longDwellRecordedPostIds.clear()
         shortDwellRecordedPostIds.clear()
     }

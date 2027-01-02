@@ -59,6 +59,7 @@ fun AlgorithmInsightScreen(
     val versions by viewModel.weightVersions.collectAsState()
     val topics by viewModel.topicAffinities.collectAsState()
     val notInterested by viewModel.notInterestedPosts.collectAsState()
+    val ownerSeenPostIds by viewModel.ownerSeenPostIds.collectAsState()
     val usageLogs by viewModel.apiUsageLogs.collectAsState()
     val safetyFlags by viewModel.safetyFlags.collectAsState()
     val settings by viewModel.settings.collectAsState()
@@ -229,7 +230,7 @@ fun AlgorithmInsightScreen(
             if (topics.isNotEmpty()) {
                 Text("学習済み興味プロファイル (Top 15)", style = MaterialTheme.typography.titleSmall)
                 Text(
-                    "正の証拠と負の証拠は分けて記録されます。「カテゴリ × トピック」は複合キーです。興味なし記録: ${notInterested.size}件",
+                    "正の証拠と負の証拠は分けて記録されます。「カテゴリ × トピック」は複合キーです。興味なし記録: ${notInterested.size}件 / おすすめ既読記録: ${ownerSeenPostIds.size}件（既読投稿はおすすめに再表示されません）",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )

@@ -136,6 +136,73 @@ class AlgorithmEngineTest {
     }
 
     @Test
+    fun `seen posts are hard-excluded from human For You including reposts of seen originals`() {
+        val engine = FeedRankingEngine(random = Random(3))
+        val now = 2_000_000L
+        val a1 = account("ai_1")
+        val a2 = account("ai_2")
+        val accounts = mapOf(a1.id to a1, a2.id to a2)
+        val seen = post("seen", a1.id, createdAt = now - 60_000L)
+        val repostOfSeen = post("repost", a2.id, repostOf = "seen", createdAt = now - 50_000L)
+        val fresh = post("fresh", a1.id, createdAt = now - 40_000L)
+        val posts = listOf(seen, repostOfSeen, fresh)
+        val analyses = posts.associate { it.id to analysis(it.id) }
+
+        val ranked = engine.rankForHuman(
+            posts = posts,
+            analysesByPostId = analyses,
+            accountsById = accounts,
+            weights = RankingWeights(explorationRate = 0.0),
+            topicAffinities = emptyMap(),
+            authorAffinities = emptyMap(),
+            seenPostIds = setOf("seen"),
+            nowMs = now,
+        )
+        assertEquals(listOf("fresh"), ranked.map { it.post.id })
+
+        // Following and Global are not recommendations: seen posts stay.
+        val following = engine.buildFollowingTimeline(
+            posts = posts,
+            analysesByPostId = analyses,
+            accountsById = accounts,
+            followingIds = setOf(a1.id, a2.id),
+            ownerId = null,
+        )
+        assertTrue(following.any { it.post.id == "seen" })
+        val global = engine.buildGlobalTimeline(posts, analyses, accounts)
+        assertTrue(global.any { it.post.id == "seen" })
+    }
+
+    @Test
+    fun `seen posts are excluded from resident FOR_YOU but not FOLLOWING or SEARCH`() {
+        val engine = FeedRankingEngine(random = Random(5))
+        val now = 2_000_000L
+        val viewer = account("viewer")
+        val author = account("author")
+        val accounts = mapOf(viewer.id to viewer, author.id to author)
+        val seen = post("seen", author.id, content = "プログラミングの話", createdAt = now - 60_000L)
+        val fresh = post("fresh", author.id, content = "プログラミングの続き", createdAt = now - 50_000L)
+        val posts = listOf(seen, fresh)
+        val analyses = posts.associate { it.id to analysis(it.id) }
+
+        fun browse(mode: AiBrowseMode) = engine.buildAiBrowseFeed(
+            viewerAi = viewer,
+            mode = mode,
+            posts = posts,
+            analysesByPostId = analyses,
+            accountsById = accounts,
+            viewerFollowingIds = setOf(author.id),
+            weights = RankingWeights(explorationRate = 0.0),
+            nowMs = now,
+            seenPostIds = setOf("seen"),
+        )
+
+        assertEquals(listOf("fresh"), browse(AiBrowseMode.FOR_YOU).map { it.post.id })
+        assertTrue(browse(AiBrowseMode.FOLLOWING).any { it.post.id == "seen" })
+        assertTrue(browse(AiBrowseMode.SEARCH).any { it.post.id == "seen" })
+    }
+
+    @Test
     fun `AI browse feed surfaces followed reposts in FOLLOWING mode and viral posts in FOR_YOU mode`() {
         val engine = FeedRankingEngine(random = Random(7))
         val now = 2_000_000L

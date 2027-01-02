@@ -44,6 +44,7 @@ import com.solis.sns.data.local.entity.PostReportEntity
 import com.solis.sns.data.local.entity.RouteBlockHistoryEntity
 import com.solis.sns.data.local.entity.SafetyFlagEntity
 import com.solis.sns.data.local.entity.SearchHistoryEntity
+import com.solis.sns.data.local.entity.SeenPostEntity
 import com.solis.sns.data.local.entity.SettingsChatMessageEntity
 import com.solis.sns.data.local.entity.UserAuthorAffinityEntity
 import com.solis.sns.data.local.entity.UserInteractionEntity
@@ -77,6 +78,7 @@ import com.solis.sns.data.local.entity.UserTopicAffinityEntity
         SafetyFlagEntity::class,
         RouteBlockHistoryEntity::class,
         PostReportEntity::class,
+        SeenPostEntity::class,
     ],
     version = SolisDatabase.SCHEMA_VERSION,
     exportSchema = true,
@@ -116,6 +118,7 @@ abstract class SolisDatabase : RoomDatabase() {
             engagementDao().deleteNotificationsByActor(accountId)
             engagementDao().deleteNotificationsByRecipient(accountId)
             algorithmDao().deleteNotInterestedPostsByAuthor(accountId)
+            algorithmDao().deleteSeenPostsForAccount(accountId)
             algorithmDao().deleteAuthorAffinity(accountId)
             mcpDao().deleteTokensForAccount(accountId)
             mcpDao().deleteAgentKeysForAccount(accountId)
@@ -161,6 +164,7 @@ abstract class SolisDatabase : RoomDatabase() {
                 algorithmDao().deleteAllTopicAffinities()
                 algorithmDao().deleteAllAuthorAffinities()
                 algorithmDao().deleteAllNotInterestedPosts()
+                algorithmDao().deleteAllSeenPosts()
                 algorithmDao().deleteAllWeightVersions()
             }
             if (has(DataCategory.SEARCH_HISTORY)) searchHistoryDao().deleteAll()
@@ -211,14 +215,14 @@ abstract class SolisDatabase : RoomDatabase() {
     }
 
     companion object {
-        const val SCHEMA_VERSION = 14
+        const val SCHEMA_VERSION = 15
         private const val DB_NAME = "solis.db"
 
         fun create(context: Context): SolisDatabase {
             // NOTE: fallbackToDestructiveMigration() is intentionally NOT used.
             // Future schema changes must provide explicit Migration(from, to) definitions.
             return Room.databaseBuilder(context.applicationContext, SolisDatabase::class.java, DB_NAME)
-                .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7, MIGRATION_7_8, MIGRATION_8_9, MIGRATION_9_10, MIGRATION_10_11, MIGRATION_11_12, MIGRATION_12_13, MIGRATION_13_14)
+                .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7, MIGRATION_7_8, MIGRATION_8_9, MIGRATION_9_10, MIGRATION_10_11, MIGRATION_11_12, MIGRATION_12_13, MIGRATION_13_14, MIGRATION_14_15)
                 .addCallback(singleHumanOwnerTriggerCallback())
                 .build()
         }
@@ -749,6 +753,40 @@ abstract class SolisDatabase : RoomDatabase() {
                 db.execSQL(
                     "CREATE INDEX IF NOT EXISTS `index_post_reports_isReactionProcessed_createdAt` " +
                         "ON `post_reports` (`isReactionProcessed`, `createdAt`)",
+                )
+            }
+        }
+
+        /**
+         * v15: recommended-feed seen records (`seen_posts`), one row per
+         * (viewer, post) for the owner and every AI resident. Seen posts
+         * are permanently excluded from that viewer's For You candidates.
+         * No existing table changes.
+         */
+        val MIGRATION_14_15 = object : Migration(14, 15) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `seen_posts` (
+                        `viewerId` TEXT NOT NULL,
+                        `postId` TEXT NOT NULL,
+                        `authorId` TEXT NOT NULL,
+                        `seenAt` INTEGER NOT NULL,
+                        PRIMARY KEY(`viewerId`, `postId`)
+                    )
+                    """.trimIndent(),
+                )
+                db.execSQL(
+                    "CREATE INDEX IF NOT EXISTS `index_seen_posts_postId` " +
+                        "ON `seen_posts` (`postId`)",
+                )
+                db.execSQL(
+                    "CREATE INDEX IF NOT EXISTS `index_seen_posts_authorId` " +
+                        "ON `seen_posts` (`authorId`)",
+                )
+                db.execSQL(
+                    "CREATE INDEX IF NOT EXISTS `index_seen_posts_seenAt` " +
+                        "ON `seen_posts` (`seenAt`)",
                 )
             }
         }

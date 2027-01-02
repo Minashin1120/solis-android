@@ -17,9 +17,11 @@ import com.solis.sns.data.local.entity.FollowEntity
 import com.solis.sns.data.local.entity.LikeEntity
 import com.solis.sns.data.local.entity.NotificationEntity
 import com.solis.sns.data.local.entity.PostEntity
+import com.solis.sns.data.local.entity.SeenPostEntity
 import com.solis.sns.data.local.prefs.AppPreferences
 import com.solis.sns.data.local.prefs.SearchTopicStrength
 import com.solis.sns.data.local.prefs.SolisSettings
+import com.solis.sns.domain.algorithm.AiBrowseMode
 import com.solis.sns.domain.algorithm.AlgorithmSelfImprovementEngine
 import com.solis.sns.domain.algorithm.FeedPromptTuning
 import com.solis.sns.domain.algorithm.FeedRankingEngine
@@ -255,6 +257,15 @@ class SimulationEngine(
                 searchPercent = settings.aiBrowseSearchPercent,
             )
             val aiFollowees = engagementDao.getFolloweeIds(ai.id).toSet()
+            // Seen exclusion, same rule as the owner's For You: posts this
+            // resident already browsed in a previous For You sample are
+            // never recommended to them again. FOLLOWING/SEARCH browsing
+            // is not a recommendation and is unaffected.
+            val residentSeenPostIds = if (browseMode == AiBrowseMode.FOR_YOU) {
+                algorithmDao?.getSeenPostIds(ai.id)?.toSet() ?: emptySet()
+            } else {
+                emptySet()
+            }
             val browsedFeed = feedRankingEngine.buildAiBrowseFeed(
                 viewerAi = ai,
                 mode = browseMode,
@@ -268,7 +279,25 @@ class SimulationEngine(
                 notInterestedPosts = notInterestedPosts,
                 residentNotInterestedIds =
                     personaEvolution?.notInterestedIds(ai) ?: emptySet(),
+                seenPostIds = residentSeenPostIds,
             )
+            if (browseMode == AiBrowseMode.FOR_YOU && browsedFeed.isNotEmpty()) {
+                // The whole sample enters the resident's generation
+                // context, so the whole sample counts as seen — not just
+                // the reaction target picked from its head.
+                runCatching {
+                    algorithmDao?.insertSeenPosts(
+                        browsedFeed.map { scored ->
+                            SeenPostEntity(
+                                viewerId = ai.id,
+                                postId = scored.post.id,
+                                authorId = scored.post.authorId,
+                                seenAt = now,
+                            )
+                        },
+                    )
+                }
+            }
 
             // Action A: Original post (always if timeline empty, otherwise pace probability)
             if (recentPosts.isEmpty() || random.nextDouble() < paceSpec.originalPostProbability) {

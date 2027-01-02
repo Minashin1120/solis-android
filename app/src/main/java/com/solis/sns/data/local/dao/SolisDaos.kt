@@ -28,6 +28,7 @@ import com.solis.sns.data.local.entity.PostReportEntity
 import com.solis.sns.data.local.entity.RouteBlockHistoryEntity
 import com.solis.sns.data.local.entity.SafetyFlagEntity
 import com.solis.sns.data.local.entity.SearchHistoryEntity
+import com.solis.sns.data.local.entity.SeenPostEntity
 import com.solis.sns.data.local.entity.SettingsChatMessageEntity
 import com.solis.sns.data.local.entity.UserAuthorAffinityEntity
 import com.solis.sns.data.local.entity.UserInteractionEntity
@@ -452,6 +453,30 @@ interface AlgorithmDao {
 
     @Query("DELETE FROM not_interested_posts")
     suspend fun deleteAllNotInterestedPosts()
+
+    /** Records recommended-feed impressions; first sighting wins. */
+    @Insert(onConflict = OnConflictStrategy.IGNORE)
+    suspend fun insertSeenPosts(items: List<SeenPostEntity>)
+
+    /**
+     * Seen post IDs for one viewer, served by the (viewerId, postId)
+     * primary-key index so the set stays cheap as it grows. Callers
+     * filter candidates in memory instead of a NOT IN subquery.
+     */
+    @Query("SELECT postId FROM seen_posts WHERE viewerId = :viewerId")
+    suspend fun getSeenPostIds(viewerId: String): List<String>
+
+    @Query("SELECT postId FROM seen_posts WHERE viewerId = :viewerId")
+    fun observeSeenPostIds(viewerId: String): Flow<List<String>>
+
+    @Query("SELECT * FROM seen_posts ORDER BY seenAt ASC")
+    suspend fun getAllSeenPosts(): List<SeenPostEntity>
+
+    @Query("DELETE FROM seen_posts WHERE viewerId = :accountId OR authorId = :accountId")
+    suspend fun deleteSeenPostsForAccount(accountId: String)
+
+    @Query("DELETE FROM seen_posts")
+    suspend fun deleteAllSeenPosts()
 
     @Query("DELETE FROM user_interactions")
     suspend fun deleteAllInteractions()

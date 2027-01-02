@@ -199,6 +199,31 @@ data class NotInterestedPostEntity(
     val createdAt: Long,
 )
 
+/**
+ * A post a viewer has already been shown in a recommended (For You) feed.
+ * One row per (viewer, post): the human owner and every AI resident have
+ * their own seen set, and a seen post is permanently excluded from that
+ * viewer's recommended candidates (never from Following/Global/profile/
+ * search/notifications). [authorId] is denormalized so account deletion
+ * can clean rows up without joining posts.
+ */
+@Serializable
+@Entity(
+    tableName = "seen_posts",
+    primaryKeys = ["viewerId", "postId"],
+    indices = [
+        Index(value = ["postId"]),
+        Index(value = ["authorId"]),
+        Index(value = ["seenAt"]),
+    ],
+)
+data class SeenPostEntity(
+    val viewerId: String,
+    val postId: String,
+    val authorId: String,
+    val seenAt: Long,
+)
+
 @Serializable
 @Entity(tableName = "algorithm_weight_versions")
 data class AlgorithmWeightVersionEntity(

@@ -23,6 +23,7 @@ import com.solis.sns.data.local.entity.PostReportEntity
 import com.solis.sns.data.local.entity.RouteBlockHistoryEntity
 import com.solis.sns.data.local.entity.SafetyFlagEntity
 import com.solis.sns.data.local.entity.SearchHistoryEntity
+import com.solis.sns.data.local.entity.SeenPostEntity
 import com.solis.sns.data.local.entity.SettingsChatMessageEntity
 import com.solis.sns.data.local.entity.UserAuthorAffinityEntity
 import com.solis.sns.data.local.entity.UserInteractionEntity
@@ -80,6 +81,8 @@ data class SolisExportPayload(
     val mentions: List<MentionEntity> = emptyList(),
     /** Explicit not-interested marks; absent in older backups. */
     val notInterestedPosts: List<NotInterestedPostEntity> = emptyList(),
+    /** Recommended-feed seen records per viewer; absent in older backups. */
+    val seenPosts: List<SeenPostEntity> = emptyList(),
     val settingsChatMessages: List<SettingsChatMessageEntity> = emptyList(),
     /**
      * Safety-flag records with full moderation-history detail snapshots
@@ -171,6 +174,7 @@ class DataExportManager(
             notifications = if (DataCategory.NOTIFICATIONS in categories) db.engagementDao().getAllNotifications() else emptyList(),
             mentions = if (DataCategory.NOTIFICATIONS in categories) db.mentionDao().getAll() else emptyList(),
             notInterestedPosts = if (DataCategory.ALGORITHM_LEARNING in categories) db.algorithmDao().getAllNotInterestedPosts() else emptyList(),
+            seenPosts = if (DataCategory.ALGORITHM_LEARNING in categories) db.algorithmDao().getAllSeenPosts() else emptyList(),
             settingsChatMessages = if (DataCategory.SETTINGS_CHAT in categories) db.settingsChatDao().getAll() else emptyList(),
             safetyFlags = if (DataCategory.SAFETY_FLAGS in categories) db.safetyFlagDao().getAll() else emptyList(),
             routeBlockHistory = if (DataCategory.SAFETY_FLAGS in categories) db.routeBlockHistoryDao().getAll() else emptyList(),
@@ -448,6 +452,7 @@ class DataExportManager(
                         db.algorithmDao().deleteAllAuthorAffinities()
                         db.algorithmDao().deleteAllWeightVersions()
                         db.algorithmDao().deleteAllNotInterestedPosts()
+                        db.algorithmDao().deleteAllSeenPosts()
                     }
                     if (has(DataCategory.SEARCH_HISTORY)) db.searchHistoryDao().deleteAll()
                     if (has(DataCategory.API_USAGE)) {
@@ -509,6 +514,7 @@ class DataExportManager(
                         db.algorithmDao().insertAuthorAffinities(payload.authorAffinities)
                         db.algorithmDao().insertWeightVersions(payload.weightVersions)
                         db.algorithmDao().insertNotInterestedPosts(payload.notInterestedPosts)
+                        db.algorithmDao().insertSeenPosts(payload.seenPosts)
                     }
                     if (has(DataCategory.ENGAGEMENT)) {
                         db.engagementDao().insertFollows(payload.follows)
@@ -591,6 +597,14 @@ class DataExportManager(
                         db.algorithmDao().insertNotInterestedPosts(
                             payload.notInterestedPosts.map { n ->
                                 n.copy(authorId = authorIdRemap[n.authorId] ?: n.authorId)
+                            },
+                        )
+                        db.algorithmDao().insertSeenPosts(
+                            payload.seenPosts.map { seen ->
+                                seen.copy(
+                                    viewerId = authorIdRemap[seen.viewerId] ?: seen.viewerId,
+                                    authorId = authorIdRemap[seen.authorId] ?: seen.authorId,
+                                )
                             },
                         )
                     }

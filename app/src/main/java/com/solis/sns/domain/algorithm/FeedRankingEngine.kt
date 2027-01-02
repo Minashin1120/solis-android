@@ -29,6 +29,12 @@ data class ScoredPost(
  * 1) Human owner's "For You" and chronological "Following" timelines
  * 2) AI residents' algorithm-driven browsing ("For You" ~75%, chronological "Following" with reposts ~15%, "Search" ~10%)
  *    enabling organic viral propagation and buzz/mini-flame cascades.
+ *
+ * Seen exclusion: a post the viewer has already been shown in a
+ * recommended feed (`seen_posts`, one set per viewer — owner and every
+ * resident) is a hard exclusion from that viewer's For You candidates,
+ * permanently. Following/Global/search/profile/notification surfaces
+ * never apply it.
  */
 class FeedRankingEngine(
     private val random: Random = Random.Default,
@@ -163,6 +169,7 @@ class FeedRankingEngine(
         weights: RankingWeights,
         topicAffinities: Map<String, Double>,
         authorAffinities: Map<String, Double>,
+        /** Posts this viewer already saw in For You; hard-excluded, never re-recommended. */
         seenPostIds: Set<String> = emptySet(),
         followingIds: Set<String> = emptySet(),
         /** postId -> marked-at epoch ms for explicit not-interested marks. */
@@ -172,6 +179,13 @@ class FeedRankingEngine(
         val postsById = posts.associateBy { it.id }
         val visible = posts.filter { post ->
             if (post.isHiddenBySafety) return@filter false
+            // Seen in For You before: never recommended again. A repost
+            // card shows the original, so a seen original excludes its
+            // reposts too (a quote is a new post and stays eligible).
+            if (post.id in seenPostIds) return@filter false
+            if (post.repostOfPostId != null && post.repostOfPostId in seenPostIds) {
+                return@filter false
+            }
             if (post.repostOfPostId?.let { postsById[it]?.isHiddenBySafety } == true) {
                 return@filter false
             }
@@ -200,7 +214,6 @@ class FeedRankingEngine(
                 weights = weights,
                 topicAffinities = topicAffinities,
                 authorAffinity = authorAffinities[post.authorId] ?: 0.0,
-                isSeen = post.id in seenPostIds,
                 nowMs = nowMs,
                 featureScoreOverride = featureTerms[index],
             )
@@ -358,6 +371,12 @@ class FeedRankingEngine(
         notInterestedPosts: Map<String, Long> = emptyMap(),
         /** This resident's own not-interested marks; sinks posts for them. */
         residentNotInterestedIds: Set<String> = emptySet(),
+        /**
+         * Posts this resident already browsed in a previous For You
+         * sample; hard-excluded from FOR_YOU only (FOLLOWING and SEARCH
+         * are not recommendations and keep showing them).
+         */
+        seenPostIds: Set<String> = emptySet(),
     ): List<ScoredPost> {
         // Owner prompt tuning never bends resident interests.
         val aiInterests = parseTopics(viewerAi.interestTopicsJson)
@@ -448,7 +467,9 @@ class FeedRankingEngine(
             AiBrowseMode.FOR_YOU -> {
                 val isDebateOrSpice = viewerAi.archetypeCategory != ProviderSafetyPolicy.ARCHETYPE_GENERAL
                 val interestMap = aiInterests.associateWith { 1.0 }
-                val browseCandidates = candidatePosts.filter { it.repostOfPostId == null }
+                val browseCandidates = candidatePosts.filter {
+                    it.repostOfPostId == null && it.id !in seenPostIds
+                }
                 val browseFeatureTerms = featurePercentiles(
                     browseCandidates.map { rawFeatureScore(analysesByPostId[it.id], weights) },
                 )
@@ -464,7 +485,6 @@ class FeedRankingEngine(
                             weights = weights,
                             topicAffinities = interestMap,
                             authorAffinity = if (post.authorId in viewerFollowingIds) 0.6 else 0.0,
-                            isSeen = false,
                             nowMs = nowMs,
                             featureScoreOverride = browseFeatureTerms[index],
                         )
@@ -585,7 +605,6 @@ class FeedRankingEngine(
         weights: RankingWeights,
         topicAffinities: Map<String, Double>,
         authorAffinity: Double,
-        isSeen: Boolean,
         nowMs: Long,
         featureScoreOverride: Double? = null,
     ): Double {
@@ -611,8 +630,6 @@ class FeedRankingEngine(
         // stronger personalization does not become a filter bubble.
         val explore = random.nextDouble() * weights.explorationRate * EXPLORATION_SCALE *
             if (hasAffinityData) 1.0 else COLD_EXPLORATION_MULTIPLIER
-        val seenPenalty = if (isSeen) 0.55 else 0.0
-
         // Negative author affinity (not-interested / mute / block / short
         // dwell) counts extra: pushing away a disliked author matters more
         // than a small positive nudge.
@@ -626,7 +643,7 @@ class FeedRankingEngine(
             authorTerm +
             weights.socialEngagement * social +
             weights.freshness * freshness +
-            explore - seenPenalty
+            explore
     }
 
     private fun applyDiversityRerank(sorted: List<ScoredPost>): List<ScoredPost> {

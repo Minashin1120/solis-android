@@ -48,6 +48,7 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -60,6 +61,8 @@ import com.solis.sns.domain.algorithm.FeedPromptTuning
 import com.solis.sns.domain.algorithm.RankingWeights
 import com.solis.sns.domain.algorithm.effectiveScore
 import com.solis.sns.domain.algorithm.ScoredPost
+import com.solis.sns.domain.algorithm.SeenPostPolicy
+import com.solis.sns.domain.algorithm.SeenVisibilityTracker
 import com.solis.sns.ui.SolisTabIndicator
 import com.solis.sns.ui.solisAnimateItem
 import com.solis.sns.ui.SolisViewModel
@@ -102,6 +105,7 @@ fun HomeScreen(
     val topicAffinities by viewModel.topicAffinities.collectAsState()
     val authorAffinities by viewModel.authorAffinities.collectAsState()
     val notInterestedPosts by viewModel.notInterestedPosts.collectAsState()
+    val ownerSeenPostIds by viewModel.ownerSeenPostIds.collectAsState()
     val hiddenNotInterestedIds by viewModel.hiddenNotInterestedPostIds.collectAsState()
     val feedCache by viewModel.homeFeedCache.collectAsState()
     val coroutineScope = rememberCoroutineScope()
@@ -155,6 +159,7 @@ fun HomeScreen(
                     it.authorId to it.effectiveScore(nowMs)
                 },
                 followingIds = followingIds,
+                seenPostIds = viewModel.fetchOwnerSeenPostIds(),
                 notInterestedPosts = notInterestedPosts.associate { it.postId to it.createdAt },
                 nowMs = nowMs,
             ).let { ranked ->
@@ -227,6 +232,49 @@ fun HomeScreen(
             preserveOrder = scrolledAway,
         )
         viewModel.updateHomeFeedCache(tab, stabilized)
+    }
+
+    // Seen tracking for the For You tab only: sample the list layout a
+    // few times a second and record posts that stay at least half
+    // visible for a continuous second (SeenPostPolicy). Recording does
+    // not reshuffle the on-screen list; seen posts drop out of the
+    // candidates at the next pull-to-refresh. Following/Global never
+    // record seen, so browsing them cannot burn recommendations.
+    val seenTracker = remember { SeenVisibilityTracker() }
+    // The sampling loop outlives recompositions; read the latest maps
+    // through updated-state holders instead of stale captures.
+    val currentPostsById by rememberUpdatedState(postsById)
+    val currentHiddenNotInterestedIds by rememberUpdatedState(hiddenNotInterestedIds)
+    LaunchedEffect(selectedTab) {
+        if (selectedTab != 0) return@LaunchedEffect
+        while (true) {
+            delay(200)
+            val layoutInfo = listStates[0].layoutInfo
+            val viewportPx = layoutInfo.viewportEndOffset - layoutInfo.viewportStartOffset
+            if (viewportPx <= 0) continue
+            val sufficientlyVisibleIds = layoutInfo.visibleItemsInfo.mapNotNull { item ->
+                val visiblePx = minOf(item.offset + item.size, layoutInfo.viewportEndOffset) -
+                    maxOf(item.offset, layoutInfo.viewportStartOffset)
+                if (!SeenPostPolicy.isSufficientlyVisible(visiblePx, item.size, viewportPx)) {
+                    return@mapNotNull null
+                }
+                val rawId = item.key as? String ?: return@mapNotNull null
+                val originalId = currentPostsById[rawId]?.repostOfPostId ?: rawId
+                if (originalId in currentHiddenNotInterestedIds || rawId in currentHiddenNotInterestedIds) {
+                    return@mapNotNull null
+                }
+                originalId
+            }.toSet()
+            val newlySeenIds = seenTracker.onSample(
+                System.currentTimeMillis(),
+                sufficientlyVisibleIds,
+            )
+            if (newlySeenIds.isNotEmpty()) {
+                viewModel.markRecommendedSeen(
+                    newlySeenIds.mapNotNull { currentPostsById[it] },
+                )
+            }
+        }
     }
 
     fun refreshCurrentTab() {
@@ -369,7 +417,12 @@ fun HomeScreen(
                         )
                         Spacer(Modifier.height(4.dp))
                         Text(
-                            text = if (selectedTab == 1) "フォロー中の投稿がありません" else "まだ投稿がありません",
+                            text = when {
+                                selectedTab == 1 -> "フォロー中の投稿がありません"
+                                selectedTab == 0 && ownerSeenPostIds.isNotEmpty() ->
+                                    "おすすめの未読投稿がありません"
+                                else -> "まだ投稿がありません"
+                            },
                             style = MaterialTheme.typography.titleMedium,
                         )
                         Text(
