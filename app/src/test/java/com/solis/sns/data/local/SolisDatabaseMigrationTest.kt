@@ -6,8 +6,8 @@ import org.junit.Test
 class SolisDatabaseMigrationTest {
 
     @Test
-    fun `schema version 15 is covered by explicit migrations`() {
-        assertEquals(15, SolisDatabase.SCHEMA_VERSION)
+    fun `schema version 16 is covered by explicit migrations`() {
+        assertEquals(16, SolisDatabase.SCHEMA_VERSION)
         assertEquals(1, SolisDatabase.MIGRATION_1_2.startVersion)
         assertEquals(2, SolisDatabase.MIGRATION_1_2.endVersion)
         assertEquals(2, SolisDatabase.MIGRATION_2_3.startVersion)
@@ -36,5 +36,7 @@ class SolisDatabaseMigrationTest {
         assertEquals(14, SolisDatabase.MIGRATION_13_14.endVersion)
         assertEquals(14, SolisDatabase.MIGRATION_14_15.startVersion)
         assertEquals(15, SolisDatabase.MIGRATION_14_15.endVersion)
+        assertEquals(15, SolisDatabase.MIGRATION_15_16.startVersion)
+        assertEquals(16, SolisDatabase.MIGRATION_15_16.endVersion)
     }
 }

@@ -130,7 +130,7 @@ object AnalysisRetryPolicy {
     /** Retry delay after [attempts] failed attempts (1-indexed). */
     fun retryDelayMs(attempts: Int): Long {
         val base = 15L * 60 * 1000
-        val shift = (attempts - 1).coerceIn(0, 4)
+        val shift = (attempts - 1).coerceIn(0, 5)
         return (base shl shift).coerceAtMost(6L * 60 * 60 * 1000)
     }
 
