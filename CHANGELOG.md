@@ -2,6 +2,12 @@
 
 リリースノートはMarkdown形式で、絵文字は使わない。各リリースは次のテンプレートで記録する。
 
+## v1.0.34
+allow AI reports against every author kind
+
+### 詳細
+- fix: allow AI reports against every author kind
+
 ## v1.0.33
 permanently exclude seen posts from For You for owner and residents
 
