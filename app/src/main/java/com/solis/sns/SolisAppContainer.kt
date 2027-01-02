@@ -25,6 +25,7 @@ import com.solis.sns.domain.algorithm.FeedRankingEngine
 import com.solis.sns.domain.algorithm.InteractionTracker
 import com.solis.sns.domain.algorithm.PostAnalysisService
 import com.solis.sns.domain.mention.MentionService
+import com.solis.sns.domain.safety.ReportService
 import com.solis.sns.domain.safety.SafetyFlagService
 import com.solis.sns.domain.simulation.AiAccountGenerator
 import com.solis.sns.domain.simulation.AiContentGenerator
@@ -127,6 +128,18 @@ class SolisAppContainer(
         clock = clock,
     )
 
+    val reportService = ReportService(
+        accountDao = database.accountDao(),
+        postDao = database.postDao(),
+        reportDao = database.postReportDao(),
+        engagementDao = database.engagementDao(),
+        safetyFlagService = safetyFlagService,
+        router = llmRouter,
+        mediaStorage = mediaStorage,
+        notificationHelper = notificationHelper,
+        clock = clock,
+    )
+
     val postAnalysisService = PostAnalysisService(
         postDao = database.postDao(),
         postAnalysisDao = database.postAnalysisDao(),
@@ -189,6 +202,8 @@ class SolisAppContainer(
         engagementDao = database.engagementDao(),
         mentionDao = database.mentionDao(),
         safetyFlagDao = database.safetyFlagDao(),
+        postReportDao = database.postReportDao(),
+        reportService = reportService,
         searchHistoryDao = database.searchHistoryDao(),
         algorithmDao = database.algorithmDao(),
         personaEvolution = personaEvolution,

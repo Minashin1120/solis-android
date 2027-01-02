@@ -33,9 +33,12 @@ import androidx.compose.ui.unit.dp
 import com.solis.sns.data.local.entity.AccountEntity
 import com.solis.sns.data.local.entity.ApiUsageLogEntity
 import com.solis.sns.data.local.entity.PostEntity
+import com.solis.sns.data.local.entity.PostReportEntity
+import com.solis.sns.data.local.entity.PostReportStatus
 import com.solis.sns.data.local.entity.RouteBlockHistoryEntity
 import com.solis.sns.data.local.entity.SafetyFlagEntity
 import com.solis.sns.data.local.entity.SafetyFlagStatus
+import com.solis.sns.domain.safety.ReportCategories
 import com.solis.sns.domain.safety.SafetyAppealPolicy
 import com.solis.sns.domain.safety.SafetyBlockHistory
 import com.solis.sns.ui.SolisViewModel
@@ -52,7 +55,8 @@ private const val UNRECORDED = "記録なし（旧記録）"
 
 /**
  * View-only moderation history with full on-device detail: safety flags
- * (body/checked-text snapshots, scores, appeal and reaction detail), route
+ * (body/checked-text snapshots, scores, appeal and reaction detail), post
+ * reports (reporter/author, category, AI-review verdict and model), route
  * blocks (blocked content snapshot, target/alternative, reason, scores),
  * and API refusals / 401 / 403 records (HTTP status, refusal reason,
  * circuit-breaker reason, request snapshot). Nothing is blurred or hidden
@@ -70,6 +74,7 @@ fun ModerationHistoryScreen(
     onBack: () -> Unit,
 ) {
     val flags by viewModel.safetyFlags.collectAsState()
+    val reports by viewModel.postReports.collectAsState()
     val routeBlocks by viewModel.routeBlockHistory.collectAsState()
     val usageLogs by viewModel.apiUsageLogs.collectAsState()
     val accounts by viewModel.accounts.collectAsState()
@@ -122,7 +127,7 @@ fun ModerationHistoryScreen(
                             style = MaterialTheme.typography.titleSmall,
                         )
                         Text(
-                            "フラグ記録 ${summary.flagCount}件 / " +
+                            "フラグ記録 ${summary.flagCount}件 / 通報記録 ${reports.size}件 / " +
                                 "遮断履歴 ${summary.routeBlockCount}件 / " +
                                 "旧記録・API拒否/403 ${summary.unlinkedUsageLogCount}件",
                             style = MaterialTheme.typography.bodySmall,
@@ -141,7 +146,7 @@ fun ModerationHistoryScreen(
                 }
             }
 
-            if (flags.isEmpty() && unlinkedLogs.isEmpty() && routeBlocks.isEmpty()) {
+            if (flags.isEmpty() && reports.isEmpty() && unlinkedLogs.isEmpty() && routeBlocks.isEmpty()) {
                 item {
                     Text(
                         "安全ブロックの記録はまだありません。",
@@ -164,6 +169,21 @@ fun ModerationHistoryScreen(
                         reactionAuthor = flag.reactionPostId
                             ?.let { postsById[it] }
                             ?.let { accountsById[it.authorId] },
+                    )
+                }
+            }
+
+            if (reports.isNotEmpty()) {
+                item {
+                    Text("通報記録（${reports.size}件）", style = MaterialTheme.typography.titleSmall)
+                }
+                items(reports, key = { it.id }, contentType = { "postReport" }) { report ->
+                    PostReportHistoryCard(
+                        report = report,
+                        reporter = accountsById[report.reporterAccountId],
+                        author = accountsById[report.authorAccountId],
+                        post = postsById[report.postId],
+                        reactionPost = report.reactionPostId?.let { postsById[it] },
                     )
                 }
             }
@@ -368,6 +388,92 @@ private fun SafetyFlagHistoryCard(
             }
         }
     }
+}
+
+
+@Composable
+private fun PostReportHistoryCard(
+    report: PostReportEntity,
+    reporter: AccountEntity?,
+    author: AccountEntity?,
+    post: PostEntity?,
+    reactionPost: PostEntity?,
+) {
+    Card(
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant),
+        modifier = Modifier.fillMaxWidth(),
+    ) {
+        SelectionContainer {
+            Column(
+                modifier = Modifier.padding(12.dp),
+                verticalArrangement = Arrangement.spacedBy(4.dp),
+            ) {
+                Text(
+                    text = "通報: ${ReportCategories.labelJa(report.category)}" +
+                        "（${report.category}）/ ${reportStatusLabel(report.status)}",
+                    style = MaterialTheme.typography.bodyMedium,
+                    fontWeight = FontWeight.Bold,
+                )
+                Detail("通報ID", report.id)
+                Detail("通報日時", formatDateTime(report.createdAt))
+                Detail("更新日時", formatDateTime(report.updatedAt))
+                Detail(
+                    "通報者",
+                    reporter?.let { "${it.displayName} (@${it.handle})" }
+                        ?: "削除済み/不明（${report.reporterAccountId}）",
+                )
+                Detail(
+                    "対象著者",
+                    author?.let { "${it.displayName} (@${it.handle})" }
+                        ?: "削除済み/不明（${report.authorAccountId}）",
+                )
+                Detail("対象投稿ID", report.postId)
+                Detail(
+                    "対象投稿の現在状態",
+                    if (post != null) {
+                        "存在する（安全非表示=${post.isHiddenBySafety}）"
+                    } else {
+                        "削除済み"
+                    },
+                )
+                Detail("対象投稿本文", post?.content ?: "削除済み/不明")
+                Detail("状態", "${reportStatusLabel(report.status)}（${report.status}）")
+                Detail(
+                    "判定カテゴリ",
+                    report.verdictCategory?.let {
+                        "${ReportCategories.labelJa(it)}（$it）"
+                    } ?: "未判定",
+                )
+                Detail("審査理由", report.reviewReason ?: "未判定")
+                Detail(
+                    "審査確信度",
+                    report.reviewConfidence?.let { "%.2f".format(it) } ?: "未判定",
+                )
+                Detail("審査モデル", report.reviewModelLabel ?: "未判定")
+                Detail("安全フラグID", report.safetyFlagId ?: "なし")
+                Detail("審査試行回数", report.reviewAttempts.toString())
+                Detail(
+                    "次回審査再試行日時",
+                    report.nextReviewAt?.let { formatDateTime(it) } ?: "なし",
+                )
+                Detail("直近の審査エラー", report.lastReviewError ?: "なし")
+                Detail("解決日時", report.resolvedAt?.let { formatDateTime(it) } ?: "なし")
+                Detail("住民反応処理済み", report.isReactionProcessed.toString())
+                Detail("住民反応日時", report.reactedAt?.let { formatDateTime(it) } ?: "なし")
+                Detail("住民の反応投稿ID", report.reactionPostId ?: "なし")
+                if (reactionPost != null) {
+                    Detail("住民の反応投稿本文", reactionPost.content)
+                }
+            }
+        }
+    }
+}
+
+private fun reportStatusLabel(status: String): String = when (status) {
+    PostReportStatus.PENDING -> "審査待ち"
+    PostReportStatus.VIOLATION -> "違反（非表示）"
+    PostReportStatus.NO_VIOLATION -> "違反なし"
+    else -> status
 }
 
 @Composable

@@ -68,6 +68,7 @@ sealed class ExtendedApply {
     data class McpKeyDailyPostLimit(val keyId: String) : ExtendedApply()
     object SettingsChatModel : ExtendedApply()
     object FeedPromptModel : ExtendedApply()
+    object ReportReviewModel : ExtendedApply()
 }
 
 /** One dynamic setting: a synthesized descriptor plus how to apply it. */
@@ -239,6 +240,23 @@ object ExtendedSettings {
             ),
             currentValue = SettingValue.EnumVal(settings.feedPromptModelConfigId ?: "NONE"),
             apply = ExtendedApply.FeedPromptModel,
+        )
+
+        // --- Report-review model (AI review of post reports) ---
+        result += ExtendedSettingDescriptor(
+            descriptor = descriptor(
+                key = "reportReviewModelConfigId",
+                category = SettingCategory.MODERATION,
+                nameJa = "通報審査で使うモデル",
+                descriptionJa = "投稿通報（規約違反・AI報告）をAI審査するテキストモデル。NONEで未選択（未選択時は投稿テキスト分析の役割モデルを使う）。遮断対象コンテンツはOpenAI系/Anthropic系へ送らず、他プロバイダーへ迂回するか審査を保留する",
+                type = SettingType.ENUM,
+                danger = SettingDanger.CONFIRM,
+                currentValue = SettingValue.EnumVal(settings.reportReviewModelConfigId ?: "NONE"),
+                options = listOf(SettingOption("NONE", "未選択（投稿分析モデル）")) +
+                    chatModels.map { SettingOption(it.id, modelLabel(it, providerById)) },
+            ),
+            currentValue = SettingValue.EnumVal(settings.reportReviewModelConfigId ?: "NONE"),
+            apply = ExtendedApply.ReportReviewModel,
         )
 
         // --- Per-role model assignments (all 8 roles) ---

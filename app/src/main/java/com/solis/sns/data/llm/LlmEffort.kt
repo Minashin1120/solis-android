@@ -43,6 +43,7 @@ object LlmEffortResolver {
         -> LlmEffortPurpose.GENERATION
         ModelRole.POST_TEXT_ANALYSIS,
         ModelRole.IMAGE_VISION_ANALYSIS,
+        ApiPurpose.REPORT_REVIEW,
         -> LlmEffortPurpose.ANALYSIS
         ModelRole.ALGORITHM_SELF_IMPROVEMENT -> LlmEffortPurpose.SELF_IMPROVEMENT
         else -> LlmEffortPurpose.OTHER

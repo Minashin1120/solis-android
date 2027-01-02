@@ -2,6 +2,7 @@ package com.solis.sns.domain.safety
 
 import com.solis.sns.data.local.entity.ApiUsageLogEntity
 import com.solis.sns.data.local.entity.RouteBlockHistoryEntity
+import com.solis.sns.data.local.entity.PostReportEntity
 import com.solis.sns.data.local.entity.SafetyFlagEntity
 import com.solis.sns.data.local.entity.SafetyFlagStatus
 
@@ -93,6 +94,7 @@ object SafetyBlockHistory {
         flags: List<SafetyFlagEntity>,
         usageLogs: List<ApiUsageLogEntity>,
         routeBlocks: List<RouteBlockHistoryEntity> = emptyList(),
+        reports: List<PostReportEntity> = emptyList(),
     ): String {
         val summary = summarize(flags, usageLogs, routeBlocks)
         fun tally(values: List<String>): String =
@@ -122,6 +124,9 @@ object SafetyBlockHistory {
             appendLine("- 遮断カテゴリ別: ${tally(routeBlocks.map { it.category })}")
             appendLine("- 遮断結果別: ${tally(routeBlocks.map { it.outcome })}")
             appendLine("- 異議申し立て可能なフラグ: $appealable" + "件 / 覆ったフラグ: $overturned" + "件")
+            appendLine("- 通報記録: ${reports.size}件")
+            appendLine("- 通報状態別: ${tally(reports.map { it.status })}")
+            appendLine("- 通報カテゴリ別: ${tally(reports.map { it.category })}")
             appendLine("- 詳細の閲覧は設定の「モデレーション履歴」（閲覧のみ・端末内表示）。異議申し立ては通知画面から行う。解除などの管理操作はない。")
         }.trimEnd()
     }

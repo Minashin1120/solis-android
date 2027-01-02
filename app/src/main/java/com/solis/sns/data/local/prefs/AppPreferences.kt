@@ -88,6 +88,11 @@ data class SolisSettings(
     val settingsChatModelConfigId: String? = null,
     /** Model that interprets timeline prompt tuning; chosen in settings. */
     val feedPromptModelConfigId: String? = null,
+    /**
+     * Model that reviews post reports; chosen in settings. Null falls back
+     * to the post-text-analysis role model.
+     */
+    val reportReviewModelConfigId: String? = null,
     /** Active prompt-derived feed tuning (FeedTuningState JSON); user operation state. */
     val feedTuningJson: String = "",
     /** Generate backdated posts when a tuning matches too few existing posts. */
@@ -193,6 +198,7 @@ class AppPreferences(
             },
             settingsChatModelConfigId = prefs[KEY_SETTINGS_CHAT_MODEL_ID],
             feedPromptModelConfigId = prefs[KEY_FEED_PROMPT_MODEL_ID],
+            reportReviewModelConfigId = prefs[KEY_REPORT_REVIEW_MODEL_ID],
             feedTuningJson = prefs[KEY_FEED_TUNING_JSON] ?: "",
             feedBackfillEnabled = prefs[KEY_FEED_BACKFILL_ENABLED] ?: true,
             feedBackfillMaxPerAdjustment = (prefs[KEY_FEED_BACKFILL_MAX] ?: 5).coerceIn(0, 20),
@@ -278,6 +284,12 @@ class AppPreferences(
                 prefs.remove(KEY_FEED_PROMPT_MODEL_ID)
             } else {
                 prefs[KEY_FEED_PROMPT_MODEL_ID] = feedPromptModelId
+            }
+            val reportReviewModelId = updated.reportReviewModelConfigId
+            if (reportReviewModelId == null) {
+                prefs.remove(KEY_REPORT_REVIEW_MODEL_ID)
+            } else {
+                prefs[KEY_REPORT_REVIEW_MODEL_ID] = reportReviewModelId
             }
             prefs[KEY_FEED_TUNING_JSON] = updated.feedTuningJson
             prefs[KEY_FEED_BACKFILL_ENABLED] = updated.feedBackfillEnabled
@@ -413,6 +425,7 @@ class AppPreferences(
         private val KEY_SETTINGS_CHAT_DAILY_LIMIT = intPreferencesKey("settings_chat_daily_call_limit")
         private val KEY_SETTINGS_CHAT_MODEL_ID = stringPreferencesKey("settings_chat_model_config_id")
         private val KEY_FEED_PROMPT_MODEL_ID = stringPreferencesKey("feed_prompt_model_config_id")
+        private val KEY_REPORT_REVIEW_MODEL_ID = stringPreferencesKey("report_review_model_config_id")
         private val KEY_FEED_TUNING_JSON = stringPreferencesKey("feed_tuning_json")
         private val KEY_FEED_BACKFILL_ENABLED = booleanPreferencesKey("feed_backfill_enabled")
         private val KEY_FEED_BACKFILL_MAX = intPreferencesKey("feed_backfill_max")

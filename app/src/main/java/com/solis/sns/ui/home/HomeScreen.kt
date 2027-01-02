@@ -469,6 +469,7 @@ fun HomeScreen(
                                 onQuoteClick = { onQuoteClick(originalPost.id) },
                                 onQuotedPostClick = { originalPost.quoteOfPostId?.let(onPostClick) },
                                 onBookmarkClick = { viewModel.toggleBookmark(originalPost) },
+                                onReportClick = { viewModel.openReport(originalPost, displayAuthor) },
                                 onNotInterestedClick = if (selectedTab == 0 && displayAuthor.id != owner?.id) {
                                     { viewModel.markNotInterested(originalPost) }
                                 } else {

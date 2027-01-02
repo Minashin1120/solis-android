@@ -389,6 +389,7 @@ fun ProfileScreen(
                         onQuoteClick = { onQuoteClick(displayPost.id) },
                         onQuotedPostClick = { displayPost.quoteOfPostId?.let(onPostClick) },
                         onBookmarkClick = { viewModel.toggleBookmark(displayPost) },
+                        onReportClick = { viewModel.openReport(displayPost, displayAuthor) },
                         mentionAccounts = accounts,
                         onMentionClick = onProfileClick,
                         modifier = solisAnimateItem(),

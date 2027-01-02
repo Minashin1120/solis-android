@@ -207,6 +207,7 @@ fun ExploreScreen(
                             onQuoteClick = { onQuoteClick(post.id) },
                             onQuotedPostClick = { post.quoteOfPostId?.let(onPostClick) },
                             onBookmarkClick = { viewModel.toggleBookmark(post) },
+                            onReportClick = { viewModel.openReport(post, author) },
                             mentionAccounts = accounts,
                             onMentionClick = onProfileClick,
                             modifier = solisAnimateItem(),

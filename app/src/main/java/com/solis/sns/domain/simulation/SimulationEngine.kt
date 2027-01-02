@@ -8,6 +8,7 @@ import com.solis.sns.data.local.dao.EngagementDao
 import com.solis.sns.data.local.dao.MentionDao
 import com.solis.sns.data.local.dao.PostAnalysisDao
 import com.solis.sns.data.local.dao.PostDao
+import com.solis.sns.data.local.dao.PostReportDao
 import com.solis.sns.data.local.dao.SafetyFlagDao
 import com.solis.sns.data.local.dao.SearchHistoryDao
 import com.solis.sns.data.local.entity.AccountEntity
@@ -26,6 +27,9 @@ import com.solis.sns.domain.algorithm.NotInterestedSuppression
 import com.solis.sns.domain.algorithm.PostAnalysisService
 import com.solis.sns.domain.mention.MentionParser
 import com.solis.sns.domain.safety.OutputSafetyFilter
+import com.solis.sns.domain.safety.ReportOutcomeType
+import com.solis.sns.domain.safety.ReportPolicy
+import com.solis.sns.domain.safety.ReportService
 import com.solis.sns.domain.mention.MentionReactionPolicy
 import kotlinx.serialization.json.Json
 import java.util.UUID
@@ -40,6 +44,8 @@ data class SimulationCycleReport(
     val likesCreated: Int = 0,
     val followsCreated: Int = 0,
     val pendingAnalyzed: Int = 0,
+    /** Resident reports filed this cycle (at most one). */
+    val reportsCreated: Int = 0,
     val selfImproved: Boolean = false,
     /** True when the cycle stopped early at its time budget (partial work kept). */
     val timedOut: Boolean = false,
@@ -64,6 +70,8 @@ class SimulationEngine(
     private val engagementDao: EngagementDao,
     private val mentionDao: MentionDao,
     private val safetyFlagDao: SafetyFlagDao? = null,
+    private val postReportDao: PostReportDao? = null,
+    private val reportService: ReportService? = null,
     private val searchHistoryDao: SearchHistoryDao,
     /** Owner interest profile access for not-interested diffusion suppression. */
     private val algorithmDao: AlgorithmDao? = null,
@@ -113,6 +121,7 @@ class SimulationEngine(
         var quotesCreated = 0
         var likesCreated = 0
         var followsCreated = 0
+        var reportsCreated = 0
 
         // 1) Analyze pending posts first (including recent human posts before delayed reaction check)
         val analyzed = postAnalysisService.analyzePendingBatch(settings, limit = 4)
@@ -126,6 +135,14 @@ class SimulationEngine(
         // flag, depending on persona. Only flag metadata is shared.
         if (!pastDeadline()) {
             postsCreated += processPendingSafetyFlagReactions(settings, manualTrigger = manualTrigger)
+        }
+
+        // 1d) Post reports: retry due AI reviews that could not run when
+        // filed, then let reported residents react to their report
+        // notification (anger drawn from persona traits, metadata only).
+        if (!pastDeadline()) {
+            runCatching { reportService?.processPendingReports(settings) }
+            postsCreated += processPendingReportReactions(settings, manualTrigger = manualTrigger)
         }
 
         // 2) Optionally pick a deferred search keyword (never real-time on search)
@@ -157,7 +174,7 @@ class SimulationEngine(
         val autonomousAis = allAccounts.filter { !it.isHumanOwner && !it.isExternalAgent && !it.isBlocked }
         if (autonomousAis.isEmpty()) {
             preferences.update { it.copy(lastSimulationEpochMs = now) }
-            return SimulationCycleReport(accountsCreated = accountsCreated, pendingAnalyzed = analyzed)
+            return SimulationCycleReport(accountsCreated = accountsCreated, pendingAnalyzed = analyzed, reportsCreated = reportsCreated)
         }
 
         // Filter AIs active at current hour when time-of-day sync is enabled
@@ -327,12 +344,60 @@ class SimulationEngine(
                     true
                 }
 
+                // Residents can also report a post they browsed (the human
+                // owner's included, AI report included) when it looks
+                // reportable from on-device signals. Deliberately rare and
+                // capped at one resident report per cycle; filing runs the
+                // same AI review (budget/route-block gate included) as the
+                // owner's report button.
+                var reportedAndHidden = false
+                if (reportsCreated == 0 && reportService != null &&
+                    targetAuthor.id != ai.id && !targetPost.isHiddenBySafety &&
+                    targetPost.repostOfPostId == null
+                ) {
+                    val reportCategory = ReportPolicy.residentReportCategory(
+                        author = targetAuthor,
+                        post = targetPost,
+                        analysis = analysesByPostId[targetPost.id],
+                    )
+                    if (reportCategory != null &&
+                        random.nextDouble() < ReportPolicy.residentReportProbability(
+                            post = targetPost,
+                            analysis = analysesByPostId[targetPost.id],
+                            category = reportCategory,
+                        )
+                    ) {
+                        val outcome = runCatching {
+                            reportService.submitReport(
+                                reporter = ai,
+                                post = targetPost,
+                                category = reportCategory,
+                                settings = settings,
+                            )
+                        }.getOrNull()
+                        if (outcome != null &&
+                            outcome.type != ReportOutcomeType.REJECTED &&
+                            outcome.type != ReportOutcomeType.DUPLICATE
+                        ) {
+                            reportsCreated++
+                        }
+                        if (outcome?.type == ReportOutcomeType.VIOLATION) {
+                            // The review just hid this post; do not like,
+                            // repost, reply to, or follow from it in the
+                            // same cycle.
+                            reportedAndHidden = true
+                        }
+                    }
+                }
+
                 // Residents can press "not interested" themselves: a
                 // small chance instead of reacting, higher when the
                 // post's topics match none of their persona interests.
                 val targetTopics = targetTopicsForJudgment
                 val notInterestedChance = judgment.notInterestedProbability
-                if (targetAuthor.id != ai.id &&
+                if (reportedAndHidden) {
+                    // Skip all further reactions to the now-hidden post.
+                } else if (targetAuthor.id != ai.id &&
                     random.nextDouble() < notInterestedChance
                 ) {
                     runCatching {
@@ -447,6 +512,7 @@ class SimulationEngine(
             likesCreated = likesCreated,
             followsCreated = followsCreated,
             pendingAnalyzed = analyzed,
+            reportsCreated = reportsCreated,
             selfImproved = improved,
             timedOut = timedOut,
         )
@@ -738,6 +804,77 @@ class SimulationEngine(
                 SafetyFlagReactionOutcome.DECLINED,
                 SafetyFlagReactionOutcome.FLAGGED -> {
                     markFlagReactionProcessed(dao, flag.id, result.postId, reactor)
+                }
+                SafetyFlagReactionOutcome.FAILED -> {
+                    // Leave queued; expiry above eventually drops it.
+                }
+            }
+        }
+        return created
+    }
+
+
+    /**
+     * Considers pending report notifications for a reported resident's
+     * anger reaction. The roll is drawn from persona traits (aggression
+     * cap, rebuttal tendency) plus the global aggression setting; a
+     * declined roll or a `NO_POST` consumes the row, while a generation
+     * failure (budget/provider) stays queued until the 24-hour expiry.
+     * Human/external authors never react here. Returns posts created.
+     */
+    suspend fun processPendingReportReactions(
+        settings: SolisSettings,
+        manualTrigger: Boolean = false,
+        limit: Int = 2,
+    ): Int {
+        val dao = postReportDao ?: return 0
+        if (settings.globalSimulationPaused && !manualTrigger) return 0
+        val now = clock.nowMs()
+        val currentHour = clock.currentHourOfDay()
+        var created = 0
+        var considered = 0
+        for (report in dao.getAllUnprocessedReactions()) {
+            if (considered >= limit) break
+            val author = accountDao.getById(report.authorAccountId)
+            val reporter = accountDao.getById(report.reporterAccountId)
+            val expired = now - report.createdAt > 24 * 60 * 60 * 1000L
+            if (author == null || reporter == null || expired ||
+                author.isHumanOwner || author.isExternalAgent ||
+                author.isBlocked || author.isMuted
+            ) {
+                dao.markReactionProcessed(report.id, null, now)
+                continue
+            }
+            if (settings.timeOfDaySyncEnabled && !manualTrigger &&
+                !isAiActiveAtHour(author, currentHour)
+            ) {
+                continue // leave queued until the resident is active (or it expires)
+            }
+            considered++
+            val angerProbability = ReportPolicy.angerReactionProbability(
+                traits = ResidentTraits.fromAccount(author),
+                aggressionPercent = settings.aggressionPercent,
+                category = report.category,
+                status = report.status,
+            )
+            if (random.nextDouble() >= angerProbability) {
+                dao.markReactionProcessed(report.id, null, now)
+                continue
+            }
+            val result = contentGenerator.generateReportReaction(
+                author = author,
+                reporter = reporter,
+                report = report,
+                settings = settings,
+            )
+            when (result.outcome) {
+                SafetyFlagReactionOutcome.POSTED -> {
+                    created++
+                    dao.markReactionProcessed(report.id, result.postId, clock.nowMs())
+                }
+                SafetyFlagReactionOutcome.DECLINED,
+                SafetyFlagReactionOutcome.FLAGGED -> {
+                    dao.markReactionProcessed(report.id, result.postId, clock.nowMs())
                 }
                 SafetyFlagReactionOutcome.FAILED -> {
                     // Leave queued; expiry above eventually drops it.

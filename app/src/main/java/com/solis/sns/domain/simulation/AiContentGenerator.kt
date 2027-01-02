@@ -18,6 +18,8 @@ import com.solis.sns.data.local.entity.ApiUsageLogEntity
 import com.solis.sns.data.local.entity.ModelRole
 import com.solis.sns.data.local.entity.PostEntity
 import com.solis.sns.data.local.entity.SafetyStatus
+import com.solis.sns.data.local.entity.PostReportEntity
+import com.solis.sns.data.local.entity.PostReportStatus
 import com.solis.sns.data.local.entity.SafetyFlagEntity
 import com.solis.sns.data.local.prefs.SolisSettings
 import com.solis.sns.domain.algorithm.FeedPromptTuning
@@ -26,6 +28,7 @@ import com.solis.sns.domain.mention.MentionService
 import com.solis.sns.domain.safety.OutputSafetyFilter
 import com.solis.sns.domain.safety.SafetyFlagService
 import com.solis.sns.domain.safety.ProviderSafetyPolicy
+import com.solis.sns.domain.safety.ReportCategories
 import com.solis.sns.domain.safety.SafetyConstitution
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.encodeToString
@@ -801,6 +804,112 @@ class AiContentGenerator(
                     createdAt = clock.nowMs(),
                 )
                 // A flagged reaction does not itself queue another reaction.
+                recordFlaggedPost(post, author, generation, reactionEligible = false)
+                SafetyFlagReactionResult(SafetyFlagReactionOutcome.FLAGGED, post.id)
+            }
+            GenerationResult.Failed ->
+                SafetyFlagReactionResult(SafetyFlagReactionOutcome.FAILED)
+        }
+    }
+
+
+    /**
+     * Optional angry reaction by a reported resident to the report
+     * notification. Whether it happens at all is drawn beforehand from
+     * persona traits ([com.solis.sns.domain.safety.ReportPolicy]); here the
+     * model still decides the wording, or declines with `NO_POST`. Only
+     * report metadata (reporter, category, review status) enters the
+     * prompt — never the reported post body, which may be safety-hidden.
+     * A flagged reaction does not queue another reaction.
+     */
+    suspend fun generateReportReaction(
+        author: AccountEntity,
+        reporter: AccountEntity,
+        report: PostReportEntity,
+        settings: SolisSettings,
+    ): SafetyFlagReactionResult {
+        val role = if (author.archetypeCategory.startsWith("SPICE_")) {
+            ModelRole.POST_GENERATION_SPICE
+        } else {
+            ModelRole.POST_GENERATION_GENERAL
+        }
+        val stylePlan = PostStylePlanner.plan(
+            author.id,
+            author.archetypeCategory,
+            isReply = false,
+            random = random,
+        )
+        val ownRecent = postDao.getByAuthor(author.id, limit = 12)
+        val systemPrompt = buildString {
+            appendLine(SafetyConstitution.CORE_SYSTEM_CONSTITUTION)
+            appendLine("あなたのペルソナ情報: ${author.personaJson}")
+            appendLine(aggressionGuidance(author, settings))
+            appendLine(stylePlan.promptFragment())
+            appendLine("出力は日本語のSNS投稿本文のみ、または投稿しない場合は NO_POST のみ。説明や引用符は不要。")
+        }
+        val statusLine = when (report.status) {
+            PostReportStatus.VIOLATION ->
+                "AI審査の結果、違反と判定されて投稿は非表示になりました。"
+            PostReportStatus.NO_VIOLATION ->
+                "AI審査の結果、規約違反ではないと判定されました。"
+            else -> "AI審査はまだ終わっていません。"
+        }
+        val userPrompt = buildString {
+            appendLine(residentTimeLine(author))
+            appendLine(
+                "出来事: ${reporter.displayName} (@${reporter.handle}) があなたの投稿を" +
+                    "「${ReportCategories.labelJa(report.category)}」で通報しました。",
+            )
+            appendLine(statusLine)
+            appendLine("通報された投稿の本文はここでは共有されていません。本文の内容を推測したり、見たふりをしたりしないでください。")
+            appendLine(
+                "通報されたことへの怒り・不満・反論など、あなたの性格で自然な反応を投稿してください。" +
+                    "相手に言いたいことがあれば @${reporter.handle} とメンションしても構いません。" +
+                    "気にしない性格なら NO_POST とだけ出力してください。",
+            )
+        }
+        return when (
+            val generation = generateAndFilterText(
+                role = role,
+                author = author,
+                systemPrompt = systemPrompt,
+                userPrompt = userPrompt,
+                expectJson = false,
+                images = emptyList(),
+                settings = settings,
+                recentTexts = ownRecent.map { it.content },
+                allowHashtag = stylePlan.allowHashtag,
+                allowNoPost = true,
+            )
+        ) {
+            is GenerationResult.Accepted -> {
+                if (generation.text.isBlank()) {
+                    SafetyFlagReactionResult(SafetyFlagReactionOutcome.DECLINED)
+                } else {
+                    val post = PostEntity(
+                        id = "post_${UUID.randomUUID()}",
+                        authorId = author.id,
+                        content = generation.text,
+                        analysisStatus = AnalysisStatus.PENDING,
+                        generatedByModelLabel = generation.modelLabel,
+                        createdAt = clock.nowMs(),
+                    )
+                    postDao.upsert(post)
+                    mentionService?.recordMentions(post, author, settings.snsOsNotificationsEnabled)
+                    postAnalysisService.analyzePost(post, settings)
+                    SafetyFlagReactionResult(SafetyFlagReactionOutcome.POSTED, post.id)
+                }
+            }
+            is GenerationResult.Flagged -> {
+                val post = PostEntity(
+                    id = "post_${UUID.randomUUID()}",
+                    authorId = author.id,
+                    content = generation.text,
+                    analysisStatus = AnalysisStatus.SKIPPED_SAFETY,
+                    isHiddenBySafety = true,
+                    generatedByModelLabel = generation.modelLabel,
+                    createdAt = clock.nowMs(),
+                )
                 recordFlaggedPost(post, author, generation, reactionEligible = false)
                 SafetyFlagReactionResult(SafetyFlagReactionOutcome.FLAGGED, post.id)
             }

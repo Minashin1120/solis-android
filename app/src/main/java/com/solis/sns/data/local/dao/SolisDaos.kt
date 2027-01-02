@@ -24,6 +24,7 @@ import com.solis.sns.data.local.entity.NotificationEntity
 import com.solis.sns.data.local.entity.NotInterestedPostEntity
 import com.solis.sns.data.local.entity.PostAnalysisEntity
 import com.solis.sns.data.local.entity.PostEntity
+import com.solis.sns.data.local.entity.PostReportEntity
 import com.solis.sns.data.local.entity.RouteBlockHistoryEntity
 import com.solis.sns.data.local.entity.SafetyFlagEntity
 import com.solis.sns.data.local.entity.SearchHistoryEntity
@@ -303,12 +304,13 @@ interface EngagementDao {
     @Query("SELECT * FROM notifications ORDER BY createdAt DESC LIMIT :limit")
     fun observeNotifications(limit: Int = 200): Flow<List<NotificationEntity>>
 
-    // Safety-flag notifications are owner-visible regardless of the flagged
-    // author (human, AI resident, or MCP agent) so every flag can be appealed
-    // from the notifications tab; other rows stay recipient-scoped.
+    // Safety-flag and report notifications are owner-visible regardless of
+    // the flagged/reported author (human, AI resident, or MCP agent) so
+    // every flag can be appealed and every report outcome inspected from
+    // the notifications tab; other rows stay recipient-scoped.
     @Query(
         "SELECT * FROM notifications WHERE recipientAccountId IS NULL OR recipientAccountId = :ownerAccountId " +
-            "OR type IN ('SAFETY_FLAG', 'SAFETY_APPEAL_RESULT') " +
+            "OR type IN ('SAFETY_FLAG', 'SAFETY_APPEAL_RESULT', 'REPORT', 'REPORT_RESULT') " +
             "ORDER BY createdAt DESC LIMIT :limit",
     )
     fun observeNotificationsForOwner(ownerAccountId: String?, limit: Int = 200): Flow<List<NotificationEntity>>
@@ -330,7 +332,7 @@ interface EngagementDao {
 
     @Query(
         "UPDATE notifications SET isRead = 1 WHERE recipientAccountId IS NULL OR recipientAccountId = :ownerAccountId " +
-            "OR type IN ('SAFETY_FLAG', 'SAFETY_APPEAL_RESULT')",
+            "OR type IN ('SAFETY_FLAG', 'SAFETY_APPEAL_RESULT', 'REPORT', 'REPORT_RESULT')",
     )
     suspend fun markOwnerNotificationsRead(ownerAccountId: String?)
 
@@ -917,5 +919,65 @@ interface RouteBlockHistoryDao {
     suspend fun getAll(): List<RouteBlockHistoryEntity>
 
     @Query("DELETE FROM route_block_history")
+    suspend fun deleteAll()
+}
+
+@Dao
+interface PostReportDao {
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsert(report: PostReportEntity)
+
+    @Insert(onConflict = OnConflictStrategy.IGNORE)
+    suspend fun insertAllIgnore(reports: List<PostReportEntity>)
+
+    @Query("SELECT * FROM post_reports WHERE id = :id LIMIT 1")
+    suspend fun getById(id: String): PostReportEntity?
+
+    @Query("SELECT * FROM post_reports ORDER BY createdAt DESC")
+    fun observeAll(): Flow<List<PostReportEntity>>
+
+    @Query("SELECT * FROM post_reports ORDER BY createdAt DESC")
+    suspend fun getAll(): List<PostReportEntity>
+
+    /** Latest report by the same reporter against the same post/category (dedupe). */
+    @Query(
+        "SELECT * FROM post_reports WHERE reporterAccountId = :reporterId " +
+            "AND postId = :postId AND category = :category ORDER BY createdAt DESC LIMIT 1",
+    )
+    suspend fun getLatestByReporterPostCategory(
+        reporterId: String,
+        postId: String,
+        category: String,
+    ): PostReportEntity?
+
+    @Query("SELECT COUNT(*) FROM post_reports WHERE reporterAccountId = :reporterId AND postId = :postId")
+    suspend fun countByReporterAndPost(reporterId: String, postId: String): Int
+
+    /** Pending reports whose review retry is due, oldest first. */
+    @Query(
+        "SELECT * FROM post_reports WHERE status = 'PENDING' " +
+            "AND (nextReviewAt IS NULL OR nextReviewAt <= :nowMs) ORDER BY createdAt ASC LIMIT :limit",
+    )
+    suspend fun getPendingDue(nowMs: Long, limit: Int): List<PostReportEntity>
+
+    @Query(
+        "SELECT * FROM post_reports WHERE isReactionProcessed = 0 ORDER BY createdAt ASC",
+    )
+    suspend fun getAllUnprocessedReactions(): List<PostReportEntity>
+
+    @Query(
+        "UPDATE post_reports SET isReactionProcessed = 1, reactionPostId = :reactionPostId, " +
+            "reactedAt = :reactedAt, updatedAt = :reactedAt WHERE id = :id",
+    )
+    suspend fun markReactionProcessed(id: String, reactionPostId: String?, reactedAt: Long)
+
+    @Query(
+        "DELETE FROM post_reports WHERE reporterAccountId = :accountId " +
+            "OR authorAccountId = :accountId " +
+            "OR postId IN (SELECT id FROM posts WHERE authorId = :accountId)",
+    )
+    suspend fun deleteForAccount(accountId: String)
+
+    @Query("DELETE FROM post_reports")
     suspend fun deleteAll()
 }

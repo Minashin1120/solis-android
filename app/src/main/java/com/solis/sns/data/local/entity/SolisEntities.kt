@@ -248,7 +248,7 @@ data class BookmarkEntity(
 )
 data class NotificationEntity(
     @PrimaryKey val id: String,
-    val type: String, // LIKE, REPLY, REPOST, FOLLOW, MENTION, SAFETY_FLAG, SAFETY_APPEAL_RESULT
+    val type: String, // LIKE, REPLY, REPOST, FOLLOW, MENTION, QUOTE, SAFETY_FLAG, SAFETY_APPEAL_RESULT, REPORT, REPORT_RESULT
     val actorAccountId: String,
     /** Recipient account; null means the human owner (legacy rows). */
     val recipientAccountId: String? = null,
@@ -271,6 +271,8 @@ object SafetyFlagSource {
     const val LOCAL_FILTER = "LOCAL_FILTER"
     const val MODERATION = "MODERATION"
     const val ANALYSIS = "ANALYSIS"
+    /** Hidden after a post report was judged a violation by AI review. */
+    const val REPORT = "REPORT"
 }
 
 /**
@@ -699,4 +701,68 @@ data class RouteBlockHistoryEntity(
     val flaggedCategoriesJson: String? = null,
     val moderationProviderModelLabel: String? = null,
     val moderationCheckedByApi: Boolean? = null,
+)
+
+object PostReportStatus {
+    /** Filed, AI review has not decided yet (model unavailable / retry scheduled). */
+    const val PENDING = "PENDING"
+    /** AI review judged the post a violation; it is safety-hidden via a flag. */
+    const val VIOLATION = "VIOLATION"
+    /** AI review judged the post not a violation; it stays visible. */
+    const val NO_VIOLATION = "NO_VIOLATION"
+}
+
+/**
+ * One user/resident report against a post (DB v14). Every post can be
+ * reported: terms-violation categories mirror the existing moderation
+ * categories, and the `AI_BOT` category ("looks like a bot") is only valid
+ * against the human owner's posts. Residents may report too, including
+ * reporting the human owner. The verdict comes from an AI review model
+ * chosen in settings; a violation hides the post through the shared
+ * [SafetyFlagEntity] flow (source `REPORT`, appealable as usual).
+ *
+ * Detail fields (reporter/author identity, category, review reason) are
+ * moderation detail: blacklisted from the settings assistant (aggregate
+ * counts only) and shown in full only in the on-device moderation history.
+ * [isReactionProcessed] tracks the reported resident's optional anger
+ * reaction to the report notification, drawn from persona traits.
+ */
+@Serializable
+@Entity(
+    tableName = "post_reports",
+    indices = [
+        Index(value = ["postId"]),
+        Index(value = ["reporterAccountId"]),
+        Index(value = ["authorAccountId"]),
+        Index(value = ["status", "nextReviewAt"]),
+        Index(value = ["isReactionProcessed", "createdAt"]),
+    ],
+)
+data class PostReportEntity(
+    @PrimaryKey val id: String,
+    val postId: String,
+    val reporterAccountId: String,
+    val authorAccountId: String,
+    /** Report category code (see ReportCategories); `AI_BOT` is human-target only. */
+    val category: String,
+    val status: String = PostReportStatus.PENDING,
+    /** Category the review actually judged, when it differs from [category]. */
+    val verdictCategory: String? = null,
+    val reviewReason: String? = null,
+    val reviewConfidence: Double? = null,
+    /** Provider/model label that produced the verdict, when reviewed. */
+    val reviewModelLabel: String? = null,
+    /** Safety flag created for a violation verdict, when one was recorded. */
+    val safetyFlagId: String? = null,
+    val reviewAttempts: Int = 0,
+    /** Earliest retry time while [status] is PENDING; null means due now. */
+    val nextReviewAt: Long? = null,
+    /** Last review failure detail (model unavailable, unparseable reply, ...). */
+    val lastReviewError: String? = null,
+    val isReactionProcessed: Boolean = false,
+    val reactionPostId: String? = null,
+    val reactedAt: Long? = null,
+    val createdAt: Long,
+    val updatedAt: Long,
+    val resolvedAt: Long? = null,
 )

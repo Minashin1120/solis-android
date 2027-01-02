@@ -45,6 +45,7 @@ import com.solis.sns.domain.safety.OutputSafetyFilter
 import com.solis.sns.domain.safety.SafetyBlockHistory
 import com.solis.sns.domain.safety.SafetyAppealOutcomeType
 import com.solis.sns.domain.safety.ProviderSafetyPolicy
+import com.solis.sns.domain.safety.ReportOutcomeType
 import com.solis.sns.domain.settings.SettingDanger
 import com.solis.sns.domain.settings.SettingValue
 import com.solis.sns.domain.analytics.ApiLimitStatus
@@ -136,6 +137,10 @@ class SolisViewModel(
 
     /** Full route-block history with on-device detail (assistant-blacklisted). */
     val routeBlockHistory = db.routeBlockHistoryDao().observeAll()
+        .stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
+
+    /** Post reports with AI-review verdicts (moderation history, assistant-blacklisted). */
+    val postReports = db.postReportDao().observeAll()
         .stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
 
     private val _appealingFlagIds = MutableStateFlow<Set<String>>(emptySet())
@@ -799,6 +804,12 @@ class SolisViewModel(
                         it.copy(feedPromptModelConfigId = if (id == "NONE") null else id)
                     }
                 }
+                is ExtendedApply.ReportReviewModel -> {
+                    val id = (change.newValue as SettingValue.EnumVal).value
+                    container.preferences.update {
+                        it.copy(reportReviewModelConfigId = if (id == "NONE") null else id)
+                    }
+                }
                 is ExtendedApply.ProviderEnabled -> db.llmConfigDao().getProviderById(apply.providerId)
                     ?.let {
                         db.llmConfigDao().upsertProvider(
@@ -1025,6 +1036,7 @@ class SolisViewModel(
                     flags = db.safetyFlagDao().getAll(),
                     usageLogs = usageLogs,
                     routeBlocks = db.routeBlockHistoryDao().getAll(),
+                    reports = db.postReportDao().getAll(),
                 )
                 // Everything visible on the settings/detail screens except
                 // blacklisted secrets and ban-risk content.
@@ -1671,6 +1683,64 @@ class SolisViewModel(
         }
     }
 
+
+    // --- Post reports (report button + AI review) ---
+
+    /** Post/author the report dialog is open for, if any. */
+    data class ReportTarget(val post: PostEntity, val author: AccountEntity)
+
+    private val _reportTarget = MutableStateFlow<ReportTarget?>(null)
+    val reportTarget: StateFlow<ReportTarget?> = _reportTarget.asStateFlow()
+
+    private val _isSubmittingReport = MutableStateFlow(false)
+    val isSubmittingReport: StateFlow<Boolean> = _isSubmittingReport.asStateFlow()
+
+    fun openReport(post: PostEntity, author: AccountEntity) {
+        if (author.id == ownerAccount.value?.id) {
+            showMessage("自分の投稿は通報できません（AI報告は住民があなたを通報する形で起きます）")
+            return
+        }
+        _reportTarget.value = ReportTarget(post, author)
+    }
+
+    fun dismissReport() {
+        if (!_isSubmittingReport.value) _reportTarget.value = null
+    }
+
+    /** Files the owner's report; the AI review runs immediately when possible. */
+    fun submitReport(category: String) {
+        val target = _reportTarget.value ?: return
+        if (!_isSubmittingReport.compareAndSet(expect = false, update = true)) return
+        viewModelScope.launch(Dispatchers.IO) {
+            try {
+                val owner = db.accountDao().getHumanOwner()
+                if (owner == null) {
+                    showMessage("オーナーアカウントが見つかりません")
+                    return@launch
+                }
+                val outcome = container.reportService.submitReport(
+                    reporter = owner,
+                    post = target.post,
+                    category = category,
+                    settings = container.preferences.current(),
+                    isHumanTriggered = true,
+                )
+                showMessage(outcome.message)
+                if (outcome.type != ReportOutcomeType.REJECTED) {
+                    _reportTarget.value = null
+                }
+            } catch (e: Exception) {
+                showMessage("通報に失敗しました: ${e.message}")
+            } finally {
+                _isSubmittingReport.value = false
+            }
+        }
+    }
+
+    fun selectReportReviewModel(modelConfigId: String?) {
+        updateSettings { it.copy(reportReviewModelConfigId = modelConfigId) }
+    }
+
     /** Appeal a safety flag from the notifications tab (any author kind). */
     fun appealSafetyFlag(flagId: String) {
         if (flagId in _appealingFlagIds.value) return
@@ -1722,7 +1792,7 @@ class SolisViewModel(
                     append("投稿 ${report.postsCreated} / ")
                     append("返信 ${report.repliesCreated} / ")
                     append("リポスト ${report.repostsCreated} / 引用 ${report.quotesCreated} / ")
-                    append("分析 ${report.pendingAnalyzed}")
+                    append("分析 ${report.pendingAnalyzed} / 通報 ${report.reportsCreated}")
                     if (report.timedOut) append("（時間上限で途中終了）")
                 }
                 showMessage(summary)

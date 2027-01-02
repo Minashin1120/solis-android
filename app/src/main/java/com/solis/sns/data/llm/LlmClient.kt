@@ -88,6 +88,7 @@ data class ImageGenResponse(
 object ApiPurpose {
     const val SETTINGS_CHAT = "SETTINGS_CHAT"
     const val FEED_PROMPT_TUNING = "FEED_PROMPT_TUNING"
+    const val REPORT_REVIEW = "REPORT_REVIEW"
 }
 
 sealed class LlmCallException(

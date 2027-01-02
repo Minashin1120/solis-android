@@ -123,6 +123,7 @@ class LlmRouter(
         request: LlmRequest,
         requiredArchetype: String,
         requireVision: Boolean,
+        routeLabel: String = role,
     ): ResolvedModelTarget {
         if (!ProviderSafetyPolicy.isRouteBlockedFamily(target.provider.providerType, target.model.modelId)) {
             return target
@@ -138,7 +139,7 @@ class LlmRouter(
             role == ModelRole.POST_GENERATION_SPICE
         if (isGeneration) {
             recordRouteBlock(
-                route = role,
+                route = routeLabel,
                 targetLabel = label,
                 category = category,
                 score = mod.routeBlockScore,
@@ -162,7 +163,7 @@ class LlmRouter(
         )
         if (alternative == null) {
             recordRouteBlock(
-                route = role,
+                route = routeLabel,
                 targetLabel = label,
                 category = category,
                 score = mod.routeBlockScore,
@@ -179,7 +180,7 @@ class LlmRouter(
             )
         }
         recordRouteBlock(
-            route = role,
+            route = routeLabel,
             targetLabel = label,
             category = category,
             score = mod.routeBlockScore,
@@ -319,12 +320,79 @@ class LlmRouter(
         purpose = ApiPurpose.FEED_PROMPT_TUNING,
     )
 
+    /**
+     * Report-review call: the model chosen in settings
+     * ([SolisSettings.reportReviewModelConfigId]), or the post-text-analysis
+     * role model when none is chosen. Unlike the settings/feed-prompt
+     * selected-model calls, the reported post body enters this prompt, so
+     * the route-block gate always applies: content past light NSFW / rough
+     * abuse (sexual/harassment score >= 0.5, fail-closed when unjudgeable)
+     * is never sent to an OpenAI/Anthropic-family review model — it reroutes
+     * to another provider, or throws [LlmCallException.NoAvailableModel]
+     * and the report stays pending. A report with images requires a
+     * vision-capable review model; otherwise it stays pending instead of
+     * judging images the model cannot see.
+     */
+    suspend fun completeForReportReview(
+        request: LlmRequest,
+        settings: SolisSettings,
+        isHumanTriggered: Boolean = false,
+    ): RoutedLlmResult {
+        val selectedId = settings.reportReviewModelConfigId?.takeIf { it.isNotBlank() }
+        val target = if (selectedId != null) {
+            resolveSelectedModel(selectedId)
+        } else {
+            roleRoutingManager.resolveForRole(role = ModelRole.POST_TEXT_ANALYSIS)
+                ?: throw LlmCallException.NoAvailableModel(
+                    "通報審査に使えるモデルがありません（設定で審査モデルを選ぶか、投稿分析モデルを割り当ててください）",
+                )
+        }
+        val hasImages = request.messages.any { it.images.isNotEmpty() }
+        val gated = gateRouteBlocked(
+            role = ModelRole.POST_TEXT_ANALYSIS,
+            target = target,
+            request = request,
+            requiredArchetype = ProviderSafetyPolicy.ARCHETYPE_GENERAL,
+            requireVision = hasImages,
+            routeLabel = ApiPurpose.REPORT_REVIEW,
+        )
+        if (hasImages && !gated.model.supportsVision) {
+            throw LlmCallException.NoAvailableModel(
+                "画像付き投稿の通報審査にはVision対応の審査モデルが必要です" +
+                    "（設定でVision対応モデルを選んでください）",
+            )
+        }
+        val effectiveRequest = request
+        return executeTextCall(
+            target = gated,
+            purpose = ApiPurpose.REPORT_REVIEW,
+            request = effectiveRequest,
+            settings = settings,
+            isHumanTriggered = isHumanTriggered,
+        )
+    }
+
     private suspend fun completeForSelectedModel(
         modelConfigId: String,
         request: LlmRequest,
         settings: SolisSettings,
         purpose: String,
     ): RoutedLlmResult {
+        val target = resolveSelectedModel(modelConfigId)
+        val separated = purpose == ApiPurpose.SETTINGS_CHAT &&
+            settings.settingsChatBudgetSeparated
+        return executeTextCall(
+            target = target,
+            purpose = purpose,
+            request = request,
+            settings = settings,
+            isHumanTriggered = true,
+            purposeKey = if (separated) ApiPurpose.SETTINGS_CHAT else null,
+            purposeDailyLimit = if (separated) settings.settingsChatDailyCallLimit else null,
+        )
+    }
+
+    private suspend fun resolveSelectedModel(modelConfigId: String): ResolvedModelTarget {
         val model = llmConfigDao.getModelById(modelConfigId)
             ?: throw LlmCallException.NoAvailableModel("選択されたモデルが見つかりません")
         if (!model.isEnabled) {
@@ -341,19 +409,7 @@ class LlmRouter(
         if (provider.encryptedApiKey.isBlank()) {
             throw LlmCallException.NoAvailableModel("選択されたモデルのプロバイダーにAPIキーが設定されていません")
         }
-        val target = ResolvedModelTarget(provider, model)
-
-        val separated = purpose == ApiPurpose.SETTINGS_CHAT &&
-            settings.settingsChatBudgetSeparated
-        return executeTextCall(
-            target = target,
-            purpose = purpose,
-            request = request,
-            settings = settings,
-            isHumanTriggered = true,
-            purposeKey = if (separated) ApiPurpose.SETTINGS_CHAT else null,
-            purposeDailyLimit = if (separated) settings.settingsChatDailyCallLimit else null,
-        )
+        return ResolvedModelTarget(provider, model)
     }
 
     suspend fun generateImageForRole(

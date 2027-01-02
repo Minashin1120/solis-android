@@ -195,6 +195,7 @@ fun NotificationsScreen(
                             onQuoteClick = { onQuoteClick(displayPost.id) },
                             onQuotedPostClick = { displayPost.quoteOfPostId?.let(onPostClick) },
                             onBookmarkClick = { viewModel.toggleBookmark(displayPost) },
+                            onReportClick = { viewModel.openReport(displayPost, postAuthor) },
                             mentionAccounts = accounts,
                             onMentionClick = onProfileClick,
                             headerBanner = {
@@ -228,6 +229,16 @@ fun NotificationsScreen(
                                         text = NotificationPresentation.fallbackText(notif.type, actorName),
                                         style = MaterialTheme.typography.bodyMedium,
                                     )
+                                    val reportDetail = notif.detail
+                                    if (NotificationPresentation.isReportNotification(notif.type) &&
+                                        !reportDetail.isNullOrBlank()
+                                    ) {
+                                        Text(
+                                            text = reportDetail,
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        )
+                                    }
                                     val actorBio = actor?.bio
                                     if (notif.type == "FOLLOW" && !actorBio.isNullOrBlank()) {
                                         Text(
@@ -311,14 +322,16 @@ private fun NotificationTypeLabel(
         "LIKE" -> Icons.Filled.Favorite
         "REPOST", "QUOTE" -> Icons.Outlined.Repeat
         "FOLLOW" -> Icons.Outlined.PersonAdd
-        "SAFETY_FLAG" -> Icons.Filled.Flag
-        "SAFETY_APPEAL_RESULT" -> Icons.Filled.Gavel
+        "SAFETY_FLAG", "REPORT" -> Icons.Filled.Flag
+        "SAFETY_APPEAL_RESULT", "REPORT_RESULT" -> Icons.Filled.Gavel
         else -> Icons.Outlined.ChatBubbleOutline
     }
     val tint = when {
         type == "LIKE" -> semantic.likeActive
         type == "REPOST" || type == "QUOTE" -> semantic.repostActive
-        NotificationPresentation.isSafetyNotification(type) -> MaterialTheme.colorScheme.error
+        NotificationPresentation.isSafetyNotification(type) ||
+            NotificationPresentation.isReportNotification(type) ->
+            MaterialTheme.colorScheme.error
         else -> MaterialTheme.colorScheme.onSurfaceVariant
     }
     Row(

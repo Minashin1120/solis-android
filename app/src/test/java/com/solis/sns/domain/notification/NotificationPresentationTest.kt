@@ -40,6 +40,8 @@ class NotificationPresentationTest {
         assertEquals("フォロー", NotificationPresentation.label("FOLLOW", "はるのぶ"))
         assertEquals("安全フラグ", NotificationPresentation.label("SAFETY_FLAG", "はるのぶ"))
         assertEquals("異議申し立て結果", NotificationPresentation.label("SAFETY_APPEAL_RESULT", "はるのぶ"))
+        assertEquals("通報", NotificationPresentation.label("REPORT", "はるのぶ"))
+        assertEquals("通報審査結果", NotificationPresentation.label("REPORT_RESULT", "はるのぶ"))
         assertEquals("通知", NotificationPresentation.label("UNKNOWN", "はるのぶ"))
     }
 
@@ -102,6 +104,25 @@ class NotificationPresentationTest {
         assertEquals(
             "はるのぶ の安全フラグ異議申し立ての結果",
             NotificationPresentation.fallbackText("SAFETY_APPEAL_RESULT", "はるのぶ"),
+        )
+    }
+
+    @Test
+    fun reportNotificationsNeverShowPostBody() {
+        val visible = post("reported1", hidden = false)
+        val posts = mapOf(visible.id to visible)
+        // Report rows are metadata-only even while the post is still visible.
+        assertNull(NotificationPresentation.displayPost(notif("REPORT", "reported1"), posts))
+        assertNull(
+            NotificationPresentation.displayPost(notif("REPORT_RESULT", "reported1"), posts),
+        )
+        assertEquals(
+            "はるのぶ が投稿を通報しました",
+            NotificationPresentation.fallbackText("REPORT", "はるのぶ"),
+        )
+        assertEquals(
+            "通報のAI審査結果",
+            NotificationPresentation.fallbackText("REPORT_RESULT", "はるのぶ"),
         )
     }
 }

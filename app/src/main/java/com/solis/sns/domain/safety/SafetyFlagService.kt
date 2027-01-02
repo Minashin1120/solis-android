@@ -392,10 +392,12 @@ class SafetyFlagService(
                 // is not evidence enough to blur (AdultBlurPolicy).
                 isAdult = post.isAdult ||
                     AdultBlurPolicy.hasStrongSexualEvidence(flag.sexualScore),
-                analysisStatus = if (flag.source == SafetyFlagSource.ANALYSIS) {
-                    AnalysisStatus.DONE
-                } else {
-                    AnalysisStatus.PENDING
+                // A report flag hid an already-published post: keep its
+                // analysis state as it was instead of forcing a re-analysis.
+                analysisStatus = when (flag.source) {
+                    SafetyFlagSource.ANALYSIS -> AnalysisStatus.DONE
+                    SafetyFlagSource.REPORT -> post.analysisStatus
+                    else -> AnalysisStatus.PENDING
                 },
             )
             postDao.upsert(visible)
@@ -415,7 +417,9 @@ class SafetyFlagService(
         } else {
             val hidden = post.copy(
                 isHiddenBySafety = true,
-                analysisStatus = if (flag.source == SafetyFlagSource.ANALYSIS) {
+                analysisStatus = if (flag.source == SafetyFlagSource.ANALYSIS ||
+                    flag.source == SafetyFlagSource.REPORT
+                ) {
                     post.analysisStatus
                 } else {
                     AnalysisStatus.SKIPPED_SAFETY

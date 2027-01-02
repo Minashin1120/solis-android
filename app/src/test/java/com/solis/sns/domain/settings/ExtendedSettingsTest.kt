@@ -9,6 +9,7 @@ import com.solis.sns.data.local.entity.ModelCapability
 import com.solis.sns.data.local.entity.ModelRole
 import com.solis.sns.data.local.entity.ApiUsageLogEntity
 import com.solis.sns.data.local.entity.ModelRoleAssignmentEntity
+import com.solis.sns.data.local.entity.PostReportEntity
 import com.solis.sns.data.local.entity.RouteBlockHistoryEntity
 import com.solis.sns.data.local.entity.SafetyFlagEntity
 import com.solis.sns.domain.safety.SafetyBlockHistory
@@ -232,7 +233,7 @@ class ExtendedSettingsTest {
     fun `every SolisSettings field is covered or blacklisted`() {
         val covered = SettingsRegistry.descriptors.map { it.fieldName }.toSet() +
             // Covered by the extended settings-chat model descriptor.
-            setOf("settingsChatModelConfigId", "feedPromptModelConfigId")
+            setOf("settingsChatModelConfigId", "feedPromptModelConfigId", "reportReviewModelConfigId")
         val fields = SolisSettings::class.java.declaredFields
             .filter { !it.isSynthetic && !Modifier.isStatic(it.modifiers) }
             .map { it.name }
@@ -312,6 +313,11 @@ class ExtendedSettingsTest {
             SafetyFlagEntity::class.java,
             emptySet(),
             SettingsBlacklist.safetyFlagFields,
+        )
+        assertCovered(
+            PostReportEntity::class.java,
+            emptySet(),
+            SettingsBlacklist.postReportFields,
         )
         assertCovered(
             RouteBlockHistoryEntity::class.java,

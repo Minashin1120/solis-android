@@ -17,6 +17,7 @@ import com.solis.sns.data.local.dao.McpDao
 import com.solis.sns.data.local.dao.MentionDao
 import com.solis.sns.data.local.dao.PostAnalysisDao
 import com.solis.sns.data.local.dao.PostDao
+import com.solis.sns.data.local.dao.PostReportDao
 import com.solis.sns.data.local.dao.RouteBlockHistoryDao
 import com.solis.sns.data.local.dao.SafetyFlagDao
 import com.solis.sns.data.local.dao.SearchHistoryDao
@@ -39,6 +40,7 @@ import com.solis.sns.data.local.entity.NotificationEntity
 import com.solis.sns.data.local.entity.NotInterestedPostEntity
 import com.solis.sns.data.local.entity.PostAnalysisEntity
 import com.solis.sns.data.local.entity.PostEntity
+import com.solis.sns.data.local.entity.PostReportEntity
 import com.solis.sns.data.local.entity.RouteBlockHistoryEntity
 import com.solis.sns.data.local.entity.SafetyFlagEntity
 import com.solis.sns.data.local.entity.SearchHistoryEntity
@@ -74,6 +76,7 @@ import com.solis.sns.data.local.entity.UserTopicAffinityEntity
         NotInterestedPostEntity::class,
         SafetyFlagEntity::class,
         RouteBlockHistoryEntity::class,
+        PostReportEntity::class,
     ],
     version = SolisDatabase.SCHEMA_VERSION,
     exportSchema = true,
@@ -92,6 +95,7 @@ abstract class SolisDatabase : RoomDatabase() {
     abstract fun settingsChatDao(): SettingsChatDao
     abstract fun safetyFlagDao(): SafetyFlagDao
     abstract fun routeBlockHistoryDao(): RouteBlockHistoryDao
+    abstract fun postReportDao(): PostReportDao
 
     /**
      * Safely deletes a non-human (AI or external agent) account and cleans up its posts,
@@ -104,6 +108,7 @@ abstract class SolisDatabase : RoomDatabase() {
             // Delete mentions/flags before posts so postId subqueries can still see them.
             mentionDao().deleteForAccount(accountId)
             safetyFlagDao().deleteForAccount(accountId)
+            postReportDao().deleteForAccount(accountId)
             postDao().deleteByAuthor(accountId)
             postAnalysisDao().deleteOrphans()
             engagementDao().deleteFollowsForAccount(accountId)
@@ -138,7 +143,7 @@ abstract class SolisDatabase : RoomDatabase() {
         if (categories.isEmpty()) return
         fun has(category: DataCategory) = category in categories
         withTransaction {
-            if (has(DataCategory.SAFETY_FLAGS)) { safetyFlagDao().deleteAll(); routeBlockHistoryDao().deleteAll() }
+            if (has(DataCategory.SAFETY_FLAGS)) { safetyFlagDao().deleteAll(); routeBlockHistoryDao().deleteAll(); postReportDao().deleteAll() }
             if (has(DataCategory.POSTS_MEDIA)) postDao().deleteAll()
             if (has(DataCategory.POST_ANALYSES)) postAnalysisDao().deleteAll()
             if (has(DataCategory.ENGAGEMENT)) {
@@ -206,14 +211,14 @@ abstract class SolisDatabase : RoomDatabase() {
     }
 
     companion object {
-        const val SCHEMA_VERSION = 13
+        const val SCHEMA_VERSION = 14
         private const val DB_NAME = "solis.db"
 
         fun create(context: Context): SolisDatabase {
             // NOTE: fallbackToDestructiveMigration() is intentionally NOT used.
             // Future schema changes must provide explicit Migration(from, to) definitions.
             return Room.databaseBuilder(context.applicationContext, SolisDatabase::class.java, DB_NAME)
-                .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7, MIGRATION_7_8, MIGRATION_8_9, MIGRATION_9_10, MIGRATION_10_11, MIGRATION_11_12, MIGRATION_12_13)
+                .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7, MIGRATION_7_8, MIGRATION_8_9, MIGRATION_9_10, MIGRATION_10_11, MIGRATION_11_12, MIGRATION_12_13, MIGRATION_13_14)
                 .addCallback(singleHumanOwnerTriggerCallback())
                 .build()
         }
@@ -686,6 +691,64 @@ abstract class SolisDatabase : RoomDatabase() {
                             WHERE `posts`.`id` = `safety_flags`.`reactionPostId`
                         )
                     """.trimIndent(),
+                )
+            }
+        }
+
+
+        /**
+         * v14: post reports (`post_reports`). One row per report against a
+         * post, with the AI-review verdict, retry state, and the reported
+         * resident's anger-reaction queue state. No existing table changes.
+         */
+        val MIGRATION_13_14 = object : Migration(13, 14) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `post_reports` (
+                        `id` TEXT NOT NULL,
+                        `postId` TEXT NOT NULL,
+                        `reporterAccountId` TEXT NOT NULL,
+                        `authorAccountId` TEXT NOT NULL,
+                        `category` TEXT NOT NULL,
+                        `status` TEXT NOT NULL,
+                        `verdictCategory` TEXT,
+                        `reviewReason` TEXT,
+                        `reviewConfidence` REAL,
+                        `reviewModelLabel` TEXT,
+                        `safetyFlagId` TEXT,
+                        `reviewAttempts` INTEGER NOT NULL,
+                        `nextReviewAt` INTEGER,
+                        `lastReviewError` TEXT,
+                        `isReactionProcessed` INTEGER NOT NULL,
+                        `reactionPostId` TEXT,
+                        `reactedAt` INTEGER,
+                        `createdAt` INTEGER NOT NULL,
+                        `updatedAt` INTEGER NOT NULL,
+                        `resolvedAt` INTEGER,
+                        PRIMARY KEY(`id`)
+                    )
+                    """.trimIndent(),
+                )
+                db.execSQL(
+                    "CREATE INDEX IF NOT EXISTS `index_post_reports_postId` " +
+                        "ON `post_reports` (`postId`)",
+                )
+                db.execSQL(
+                    "CREATE INDEX IF NOT EXISTS `index_post_reports_reporterAccountId` " +
+                        "ON `post_reports` (`reporterAccountId`)",
+                )
+                db.execSQL(
+                    "CREATE INDEX IF NOT EXISTS `index_post_reports_authorAccountId` " +
+                        "ON `post_reports` (`authorAccountId`)",
+                )
+                db.execSQL(
+                    "CREATE INDEX IF NOT EXISTS `index_post_reports_status_nextReviewAt` " +
+                        "ON `post_reports` (`status`, `nextReviewAt`)",
+                )
+                db.execSQL(
+                    "CREATE INDEX IF NOT EXISTS `index_post_reports_isReactionProcessed_createdAt` " +
+                        "ON `post_reports` (`isReactionProcessed`, `createdAt`)",
                 )
             }
         }

@@ -5,6 +5,7 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
@@ -31,6 +32,8 @@ import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Checkbox
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
@@ -62,6 +65,7 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import com.solis.sns.data.DataCategory
+import com.solis.sns.data.local.entity.ModelCapability
 import com.solis.sns.data.export.ImportMode
 import com.solis.sns.data.local.prefs.SolisSettings
 import com.solis.sns.domain.settings.SettingCategory
@@ -93,6 +97,8 @@ fun SettingsScreen(
     val context = LocalContext.current
     val settings by viewModel.settings.collectAsState()
     val accounts by viewModel.accounts.collectAsState()
+    val providers by viewModel.providers.collectAsState()
+    val models by viewModel.models.collectAsState()
     val isRunningCycle by viewModel.isRunningCycle.collectAsState()
 
     var searchQuery by remember { mutableStateOf("") }
@@ -129,6 +135,24 @@ fun SettingsScreen(
 
     val aiCount = remember(accounts) { accounts.count { !it.isHumanOwner && !it.isExternalAgent } }
 
+    // Report-review model picker (moderation section). Eligible models are
+    // enabled text models on enabled, keyed, non-circuit-broken providers;
+    // "unselected" falls back to the post-text-analysis role model.
+    var reportModelMenuExpanded by remember { mutableStateOf(false) }
+    val providerById = remember(providers) { providers.associateBy { it.id } }
+    val reportReviewModels = remember(models, providers) {
+        val activeProviderIds = providers
+            .filter { it.isEnabled && it.circuitBrokenReason == null && it.encryptedApiKey.isNotBlank() }
+            .map { it.id }
+            .toSet()
+        models.filter {
+            it.providerId in activeProviderIds && it.isEnabled &&
+                it.modelCapability == ModelCapability.TEXT_VISION
+        }
+    }
+    val selectedReportReviewModel =
+        reportReviewModels.firstOrNull { it.id == settings.reportReviewModelConfigId }
+
     val filteredDescriptors = remember(searchQuery) { SettingsRegistry.filterSettings(searchQuery) }
     val filteredNavItems = remember(searchQuery) { SettingsRegistry.filterNavItems(searchQuery) }
     val dataKeywords = listOf("データ", "バックアップ", "エクスポート", "インポート", "初期化", "リセット", "backup", "export", "暗号化", "パスワード", "password")
@@ -136,6 +160,9 @@ fun SettingsScreen(
     val showDataSection = dataQuery.isBlank() || dataKeywords.any { dataQuery.contains(it) || it.contains(dataQuery) }
     val updateKeywords = listOf("更新", "アップデート", "バージョン", "github", "リリース", "apk", "update")
     val showUpdateSection = dataQuery.isBlank() || updateKeywords.any { dataQuery.contains(it) || it.contains(dataQuery) }
+    val reportReviewKeywords = listOf("通報", "報告", "審査", "ai報告", "モデレーション", "report", "moderation")
+    val showReportReviewSection = dataQuery.isBlank() ||
+        reportReviewKeywords.any { dataQuery.contains(it) || it.contains(dataQuery) }
 
     val navCallback: (String) -> (() -> Unit) = { key ->
         when (key) {
@@ -239,7 +266,7 @@ fun SettingsScreen(
                 }
             }
 
-            val anyShown = filteredDescriptors.isNotEmpty() || filteredNavItems.isNotEmpty() || showDataSection || showUpdateSection
+            val anyShown = filteredDescriptors.isNotEmpty() || filteredNavItems.isNotEmpty() || showDataSection || showUpdateSection || showReportReviewSection
             if (!anyShown) {
                 Text(
                     text = "「${searchQuery}」に一致する設定は見つかりませんでした。",
@@ -254,7 +281,11 @@ fun SettingsScreen(
                 val navItems = filteredNavItems.filter { it.category == category }
                 val showDataHere = category == SettingCategory.DATA && showDataSection
                 val showUpdateHere = category == SettingCategory.UPDATE && showUpdateSection
-                if (descriptors.isEmpty() && navItems.isEmpty() && !showDataHere && !showUpdateHere) return@forEach
+                val showReportReviewHere =
+                    category == SettingCategory.MODERATION && showReportReviewSection
+                if (descriptors.isEmpty() && navItems.isEmpty() && !showDataHere &&
+                    !showUpdateHere && !showReportReviewHere
+                ) return@forEach
 
                 val sectionContent: @Composable () -> Unit = {
                     if (category == SettingCategory.SIMULATION) {
@@ -273,6 +304,78 @@ fun SettingsScreen(
                                         "今すぐAIサイクル実行 (現在AI住人 $aiCount/${settings.maxAiResidents}人)"
                                     },
                                 )
+                            }
+                        }
+                    }
+
+
+                    if (showReportReviewHere) {
+                        Column(
+                            modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            Text(
+                                "通報審査で使うモデル",
+                                style = MaterialTheme.typography.titleSmall,
+                            )
+                            Text(
+                                "投稿通報（規約違反・AI報告）をAI審査するモデルです。" +
+                                    "未選択の場合は投稿テキスト分析の役割モデルを使います。" +
+                                    "遮断対象コンテンツはOpenAI系/Anthropic系へ送らず、" +
+                                    "他プロバイダーへ迂回するか審査を保留します。" +
+                                    "設定アシスタントからも変更できます。",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                            Box(modifier = Modifier.fillMaxWidth()) {
+                                OutlinedButton(
+                                    onClick = { reportModelMenuExpanded = true },
+                                    modifier = Modifier.fillMaxWidth(),
+                                ) {
+                                    Text(
+                                        selectedReportReviewModel?.let { m ->
+                                            val prov = providerById[m.providerId]?.displayName
+                                                ?: m.providerId
+                                            "${m.displayName} ($prov)"
+                                        } ?: if (reportReviewModels.isEmpty()) {
+                                            "利用可能なテキストモデルがありません"
+                                        } else {
+                                            "未選択（投稿分析モデルを使用）"
+                                        },
+                                    )
+                                }
+                                DropdownMenu(
+                                    expanded = reportModelMenuExpanded,
+                                    onDismissRequest = { reportModelMenuExpanded = false },
+                                ) {
+                                    DropdownMenuItem(
+                                        text = { Text("未選択（投稿分析モデルを使用）") },
+                                        onClick = {
+                                            viewModel.selectReportReviewModel(null)
+                                            reportModelMenuExpanded = false
+                                        },
+                                    )
+                                    reportReviewModels.forEach { model ->
+                                        val prov = providerById[model.providerId]?.displayName
+                                            ?: model.providerId
+                                        DropdownMenuItem(
+                                            text = {
+                                                Column {
+                                                    Text(model.displayName)
+                                                    Text(
+                                                        "$prov / ${model.modelId}",
+                                                        style = MaterialTheme.typography.labelSmall,
+                                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                    )
+                                                }
+                                            },
+                                            onClick = {
+                                                viewModel.selectReportReviewModel(model.id)
+                                                reportModelMenuExpanded = false
+                                            },
+                                        )
+                                    }
+                                }
                             }
                         }
                     }

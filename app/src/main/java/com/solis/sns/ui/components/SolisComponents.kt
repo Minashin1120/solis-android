@@ -39,6 +39,7 @@ import androidx.compose.material.icons.filled.Favorite
 import androidx.compose.material.icons.outlined.BookmarkBorder
 import androidx.compose.material.icons.outlined.ChatBubbleOutline
 import androidx.compose.material.icons.outlined.FavoriteBorder
+import androidx.compose.material.icons.outlined.Flag
 import androidx.compose.material.icons.outlined.Info
 import androidx.compose.material.icons.outlined.Repeat
 import androidx.compose.material.icons.outlined.ThumbDown
@@ -366,6 +367,8 @@ fun PostCard(
     onBookmarkClick: () -> Unit,
     /** When non-null, shows the not-interested (thumb-down) action. For You feed only. */
     onNotInterestedClick: (() -> Unit)? = null,
+    /** When non-null, shows the report (flag) action opening the report dialog. */
+    onReportClick: (() -> Unit)? = null,
     mentionAccounts: List<AccountEntity> = emptyList(),
     onMentionClick: (String) -> Unit = {},
     /** Optional header row rendered inside the card (e.g., notification type label). */
@@ -606,6 +609,16 @@ fun PostCard(
                                 tint = if (isBookmarked) semantic.bookmarkActive else MaterialTheme.colorScheme.onSurfaceVariant,
                                 modifier = Modifier.size(18.dp),
                             )
+                        }
+                        if (onReportClick != null) {
+                            IconButton(onClick = onReportClick, modifier = Modifier.size(38.dp)) {
+                                Icon(
+                                    imageVector = Icons.Outlined.Flag,
+                                    contentDescription = "通報",
+                                    tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.72f),
+                                    modifier = Modifier.size(17.dp),
+                                )
+                            }
                         }
                         if (onNotInterestedClick != null) {
                             IconButton(onClick = onNotInterestedClick, modifier = Modifier.size(38.dp)) {

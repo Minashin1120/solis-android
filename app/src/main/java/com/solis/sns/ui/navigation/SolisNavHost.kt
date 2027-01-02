@@ -52,6 +52,7 @@ import androidx.navigation.compose.rememberNavController
 import androidx.navigation.navArgument
 import com.solis.sns.ui.SolisMotion
 import com.solis.sns.ui.SolisViewModel
+import com.solis.sns.ui.components.ReportDialog
 import com.solis.sns.ui.compose.ComposePostScreen
 import com.solis.sns.ui.detail.PostDetailScreen
 import com.solis.sns.ui.explore.ExploreScreen
@@ -120,6 +121,18 @@ fun SolisNavHost(
 
     // Update announcement/download/install dialog, shown above any screen.
     AppUpdateDialog(viewModel)
+
+    // Report dialog, opened from any post card's report button.
+    val reportTarget by viewModel.reportTarget.collectAsState()
+    val isSubmittingReport by viewModel.isSubmittingReport.collectAsState()
+    reportTarget?.let { target ->
+        ReportDialog(
+            author = target.author,
+            isSubmitting = isSubmittingReport,
+            onDismiss = { viewModel.dismissReport() },
+            onSubmit = { category -> viewModel.submitReport(category) },
+        )
+    }
 
     val showBottomBar = currentRoute in setOf(Routes.HOME, Routes.EXPLORE, Routes.NOTIFICATIONS, Routes.MY_PROFILE)
 
