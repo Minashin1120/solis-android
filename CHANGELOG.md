@@ -2,6 +2,12 @@
 
 リリースノートはMarkdown形式で、絵文字は使わない。各リリースは次のテンプレートで記録する。
 
+## v1.0.38
+match provider presets in settings search
+
+### 詳細
+- fix: match provider presets in settings search
+
 ## v1.0.37
 tell settings assistant about registerable provider presets
 
