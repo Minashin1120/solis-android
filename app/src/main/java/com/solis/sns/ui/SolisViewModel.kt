@@ -233,6 +233,17 @@ class SolisViewModel(
         settingsChatDailyCallLimit = settings.settingsChatDailyCallLimit,
     )
 
+    /**
+     * Self-heal stale budget pauses (paused below 100% of a limit). Called
+     * when the API cost analytics screen opens; a 30-minute periodic worker
+     * covers the background case.
+     */
+    fun healStaleBudgetPauses() {
+        viewModelScope.launch {
+            runCatching { container.quotaManager.healStaleBudgetPauses() }
+        }
+    }
+
     // Settings assistant and feed-tuning chat share the chat table;
     // roles separate the two conversations.
     val settingsChatMessages = db.settingsChatDao().observeAll()

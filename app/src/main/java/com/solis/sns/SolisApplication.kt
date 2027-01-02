@@ -1,6 +1,7 @@
 package com.solis.sns
 
 import android.app.Application
+import com.solis.sns.domain.simulation.BudgetPauseHealWorker
 import com.solis.sns.domain.simulation.SimulationWorker
 import com.solis.sns.mcp.McpForegroundService
 import kotlinx.coroutines.CoroutineScope
@@ -28,6 +29,7 @@ open class SolisApplication : Application() {
         c.notificationHelper.ensureChannels()
         appScope.launch {
             c.selfImprovementEngine.ensureInitialWeights()
+            BudgetPauseHealWorker.schedule(applicationContext)
             val settings = c.preferences.current()
             if (settings.onboardingCompleted) {
                 SimulationWorker.schedule(applicationContext, settings)

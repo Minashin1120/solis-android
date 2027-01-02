@@ -106,7 +106,10 @@ class ApiLimitStatusTest {
     }
 
     @Test
-    fun `assistant summary includes limit status even without usage logs`() {
+    fun `stale pause below limit is not reported as budget paused`() {
+        // Older builds paused when an estimate would cross the limit, e.g.
+        // at 84% or 99% used. With no settled usage at the limit, the pause
+        // is stale and must not be reported (self-heal clears it in the DB).
         val status = ApiLimitStatusBuilder.build(
             logs = emptyList(),
             providers = listOf(provider(pausedUntil = 1_800_000_000_000L)),
@@ -123,7 +126,8 @@ class ApiLimitStatusTest {
         )
         assertTrue(text.contains("制限状態"))
         assertTrue(text.contains("今日 0/120回"))
-        assertTrue(text.contains("予算停止中"))
+        assertTrue(text.contains("停止なし"))
+        assertNull(status.providers.single().pausedUntilEpochMs)
     }
 
     @Test

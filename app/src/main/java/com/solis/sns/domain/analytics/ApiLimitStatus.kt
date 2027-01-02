@@ -140,15 +140,25 @@ object ApiLimitStatusBuilder {
                 val windowLogs = logs.filter {
                     it.providerId == provider.id && it.createdAt >= provider.budgetWindowStartEpochMs
                 }
+                val usedTokens = windowLogs.sumOf { it.promptTokens + it.completionTokens }
+                val usedCostUsd = windowLogs.sumOf { it.costUsd }
+                val tokenLimit = provider.tokenLimit?.takeIf { it > 0L }
+                val costLimitUsd = provider.costLimitUsd?.takeIf { it > 0.0 }
+                // A pause recorded below 100% (older builds paused when an
+                // estimate would cross the limit) is stale: do not report the
+                // provider as budget-paused until settled usage reaches a limit.
+                val reachedLimit = (tokenLimit != null && usedTokens >= tokenLimit) ||
+                    (costLimitUsd != null && usedCostUsd >= costLimitUsd)
                 ProviderLimitStatus(
                     providerId = provider.id,
                     providerName = provider.displayName,
                     isEnabled = provider.isEnabled,
-                    usedTokens = windowLogs.sumOf { it.promptTokens + it.completionTokens },
-                    tokenLimit = provider.tokenLimit?.takeIf { it > 0L },
-                    usedCostUsd = windowLogs.sumOf { it.costUsd },
-                    costLimitUsd = provider.costLimitUsd?.takeIf { it > 0.0 },
-                    pausedUntilEpochMs = provider.budgetPausedUntilEpochMs?.takeIf { it > nowEpochMs },
+                    usedTokens = usedTokens,
+                    tokenLimit = tokenLimit,
+                    usedCostUsd = usedCostUsd,
+                    costLimitUsd = costLimitUsd,
+                    pausedUntilEpochMs = provider.budgetPausedUntilEpochMs
+                        ?.takeIf { it > nowEpochMs && reachedLimit },
                     circuitBrokenReason = provider.circuitBrokenReason,
                 )
             },

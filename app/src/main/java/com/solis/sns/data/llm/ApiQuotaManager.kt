@@ -29,8 +29,9 @@ sealed class ReservationResult {
 /**
  * Concurrency-safe, reservation-based budget and daily quota guard.
  * Guarantees that concurrent background/foreground LLM or Image calls never exceed a
- * provider's configured tokenLimit or costLimitUsd, and automatically pauses the provider
- * for `budgetPauseDurationMinutes` upon limit exhaustion.
+ * provider's configured tokenLimit or costLimitUsd. A call whose estimate would cross
+ * a limit is rejected without pausing the provider; the provider pauses for
+ * `budgetPauseDurationMinutes` only once settled usage actually reaches a limit.
  */
 class ApiQuotaManager(
     private val llmConfigDao: LlmConfigDao,
@@ -106,39 +107,64 @@ class ApiQuotaManager(
             return ReservationResult.Rejected("プロバイダー ${freshProvider.displayName} は停止中です")
         }
 
-        // Check if currently in budget cooldown pause; auto-reset if cooldown expired
+        var usedTokens = apiUsageDao.sumTokensForProviderSince(
+            freshProvider.id,
+            freshProvider.budgetWindowStartEpochMs,
+        )
+        var usedCost = apiUsageDao.sumCostForProviderSince(
+            freshProvider.id,
+            freshProvider.budgetWindowStartEpochMs,
+        )
+
+        // A budget pause is only valid once settled usage has actually reached
+        // a limit. Older builds also paused when a single call's estimate would
+        // cross the limit (e.g. stopping at 84% or 99% used); clear such a
+        // stale pause instead of keeping the provider locked below 100%.
         val pausedUntil = freshProvider.budgetPausedUntilEpochMs
         if (pausedUntil != null) {
             if (now < pausedUntil) {
-                return ReservationResult.Rejected(
-                    reason = "予算上限により自動停止中です",
-                    providerPausedUntilMs = pausedUntil,
-                )
+                if (hasReachedLimit(freshProvider, usedTokens, usedCost)) {
+                    return ReservationResult.Rejected(
+                        reason = "予算上限により自動停止中です",
+                        providerPausedUntilMs = pausedUntil,
+                    )
+                }
+                llmConfigDao.setProviderBudgetPause(freshProvider.id, null)
+                freshProvider = freshProvider.copy(budgetPausedUntilEpochMs = null)
             } else {
                 llmConfigDao.resetProviderBudgetWindow(freshProvider.id, now)
                 freshProvider = freshProvider.copy(
                     budgetPausedUntilEpochMs = null,
                     budgetWindowStartEpochMs = now,
                 )
+                usedTokens = 0L
+                usedCost = 0.0
             }
         }
 
-        val windowStart = freshProvider.budgetWindowStartEpochMs
-        val usedTokens = apiUsageDao.sumTokensForProviderSince(freshProvider.id, windowStart)
-        val usedCost = apiUsageDao.sumCostForProviderSince(freshProvider.id, windowStart)
+        // Settled usage at/over a limit (e.g. the limit was lowered after the
+        // usage was recorded) pauses the provider from here.
+        if (hasReachedLimit(freshProvider, usedTokens, usedCost)) {
+            val pauseUntil = now + freshProvider.budgetPauseDurationMinutes.coerceAtLeast(1) * 60_000L
+            llmConfigDao.setProviderBudgetPause(freshProvider.id, pauseUntil)
+            return ReservationResult.Rejected(
+                reason = "予算上限に達したため ${freshProvider.budgetPauseDurationMinutes} 分間停止します",
+                providerPausedUntilMs = pauseUntil,
+            )
+        }
 
         val inFlightForProvider = activeReservations.values.filter { it.providerId == freshProvider.id }
         val reservedTokens = inFlightForProvider.sumOf { it.estimatedTokens }
         val reservedCost = inFlightForProvider.sumOf { it.estimatedCostUsd }
 
+        // An estimate that would cross a limit rejects only this call. The
+        // provider is not paused while settled usage is still below 100%, so
+        // a smaller call can still go through.
         val tokenLimit = freshProvider.tokenLimit
         if (tokenLimit != null && tokenLimit > 0L) {
             if (usedTokens + reservedTokens + estimate.estimatedTotalTokens > tokenLimit) {
-                val pauseUntil = now + freshProvider.budgetPauseDurationMinutes.coerceAtLeast(1) * 60_000L
-                llmConfigDao.setProviderBudgetPause(freshProvider.id, pauseUntil)
                 return ReservationResult.Rejected(
-                    reason = "トークン上限 ($tokenLimit) に達したため ${freshProvider.budgetPauseDurationMinutes} 分間停止します",
-                    providerPausedUntilMs = pauseUntil,
+                    reason = "トークン上限 ($tokenLimit) の残り枠に今回の推定使用量が収まりません",
                 )
             }
         }
@@ -146,11 +172,8 @@ class ApiQuotaManager(
         val costLimit = freshProvider.costLimitUsd
         if (costLimit != null && costLimit > 0.0) {
             if (usedCost + reservedCost + estimate.estimatedCostUsd > costLimit) {
-                val pauseUntil = now + freshProvider.budgetPauseDurationMinutes.coerceAtLeast(1) * 60_000L
-                llmConfigDao.setProviderBudgetPause(freshProvider.id, pauseUntil)
                 return ReservationResult.Rejected(
-                    reason = "予算上限 ($${"%.4f".format(costLimit)}) に達したため ${freshProvider.budgetPauseDurationMinutes} 分間停止します",
-                    providerPausedUntilMs = pauseUntil,
+                    reason = "予算上限 ($${"%.4f".format(costLimit)}) の残り枠に今回の推定費用が収まりません",
                 )
             }
         }
@@ -231,9 +254,7 @@ class ApiQuotaManager(
         val windowStart = provider.budgetWindowStartEpochMs
         val usedTokens = apiUsageDao.sumTokensForProviderSince(provider.id, windowStart)
         val usedCost = apiUsageDao.sumCostForProviderSince(provider.id, windowStart)
-        val hitTokenLimit = provider.tokenLimit?.let { it > 0L && usedTokens >= it } == true
-        val hitCostLimit = provider.costLimitUsd?.let { it > 0.0 && usedCost >= it } == true
-        if (hitTokenLimit || hitCostLimit) {
+        if (hasReachedLimit(provider, usedTokens, usedCost)) {
             val pauseUntil = now + provider.budgetPauseDurationMinutes.coerceAtLeast(1) * 60_000L
             llmConfigDao.setProviderBudgetPause(provider.id, pauseUntil)
         }
@@ -249,7 +270,8 @@ class ApiQuotaManager(
         val windowStart = provider.budgetWindowStartEpochMs
         val usedTokens = apiUsageDao.sumTokensForProviderSince(provider.id, windowStart)
         val usedCost = apiUsageDao.sumCostForProviderSince(provider.id, windowStart)
-        val pausedUntil = provider.budgetPausedUntilEpochMs?.takeIf { it > now }
+        val pausedUntil = provider.budgetPausedUntilEpochMs
+            ?.takeIf { it > now && hasReachedLimit(provider, usedTokens, usedCost) }
         ProviderUsageSummary(
             usedTokens = usedTokens,
             usedCostUsd = usedCost,
@@ -257,9 +279,53 @@ class ApiQuotaManager(
         )
     }
 
+    /**
+     * Self-heal stale budget pauses: a provider paused while its settled
+     * usage is still below every configured limit (older builds paused when
+     * an estimate would cross the limit) is unlocked immediately. Expired
+     * pauses reset the budget window, matching [reserveBudget]. Returns how
+     * many providers were unlocked or resumed. Called every 30 minutes by
+     * BudgetPauseHealWorker and when the API cost screen opens.
+     */
+    suspend fun healStaleBudgetPauses(): Int = mutex.withLock {
+        val now = clock.nowMs()
+        var healed = 0
+        for (provider in llmConfigDao.getAllProviders()) {
+            val pausedUntil = provider.budgetPausedUntilEpochMs ?: continue
+            if (now >= pausedUntil) {
+                llmConfigDao.resetProviderBudgetWindow(provider.id, now)
+                healed++
+                continue
+            }
+            val usedTokens = apiUsageDao.sumTokensForProviderSince(
+                provider.id,
+                provider.budgetWindowStartEpochMs,
+            )
+            val usedCost = apiUsageDao.sumCostForProviderSince(
+                provider.id,
+                provider.budgetWindowStartEpochMs,
+            )
+            if (!hasReachedLimit(provider, usedTokens, usedCost)) {
+                llmConfigDao.setProviderBudgetPause(provider.id, null)
+                healed++
+            }
+        }
+        healed
+    }
+
     suspend fun activeReservationCount(): Int = mutex.withLock {
         evictExpiredReservationsLocked(clock.nowMs())
         activeReservations.size
+    }
+
+    private fun hasReachedLimit(
+        provider: LlmProviderEntity,
+        usedTokens: Long,
+        usedCostUsd: Double,
+    ): Boolean {
+        val hitTokenLimit = provider.tokenLimit?.let { it > 0L && usedTokens >= it } == true
+        val hitCostLimit = provider.costLimitUsd?.let { it > 0.0 && usedCostUsd >= it } == true
+        return hitTokenLimit || hitCostLimit
     }
 
     private fun evictExpiredReservationsLocked(nowMs: Long) {

@@ -24,6 +24,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
@@ -58,6 +59,8 @@ fun ApiCostAnalyticsScreen(
     viewModel: SolisViewModel,
     onBack: () -> Unit,
 ) {
+    // Opening this screen self-heals any provider locked below 100%.
+    LaunchedEffect(Unit) { viewModel.healStaleBudgetPauses() }
     val logs by viewModel.apiUsageLogs.collectAsState()
     val providers by viewModel.providers.collectAsState()
     val settings by viewModel.settings.collectAsState()
