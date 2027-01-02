@@ -221,6 +221,14 @@ class ExtendedSettingsTest {
         assertTrue(text.contains("roleModels.${ModelRole.IMAGE_GENERATION}"))
         assertTrue(text.contains("Agent One"))
         assertTrue(text.contains("test rationale"))
+        // Registerable presets are listed with their registration status so
+        // the assistant can tell "not registered yet" (e.g. Ideogram) apart
+        // from "does not exist".
+        assertTrue(text.contains("登録可能なプロバイダープリセット"))
+        assertTrue(text.contains("- OpenAI (OPENAI) 状態=登録済み"))
+        assertTrue(text.contains("- Ideogram (IDEOGRAM) 状態=未登録（登録可能）"))
+        assertTrue(text.contains("ideogram-4-6"))
+        assertTrue(text.contains("存在しないと答えず"))
         // Blacklisted secrets never appear.
         assertFalse(text.contains("encrypted-secret-value"))
         assertFalse(text.contains("SECRET_HASH_VALUE"))

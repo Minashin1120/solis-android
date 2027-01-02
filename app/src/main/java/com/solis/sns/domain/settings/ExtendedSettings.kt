@@ -1,5 +1,6 @@
 package com.solis.sns.domain.settings
 
+import com.solis.sns.data.llm.ProviderPresets
 import com.solis.sns.data.llm.ProviderType
 import com.solis.sns.data.local.entity.AlgorithmWeightVersionEntity
 import com.solis.sns.data.local.entity.LlmModelConfigEntity
@@ -862,6 +863,30 @@ object ExtendedSettings {
                         "出力単価=${model.outputPricePerMillionUsd}USD/1M " +
                         "画像単価=${model.pricePerImageUsd}USD/枚",
                 )
+            }
+        }
+        appendLine()
+        appendLine("## 登録可能なプロバイダープリセット（未登録でも存在する）")
+        appendLine(
+            "以下はアプリに実装済みで、設定画面のプロバイダー追加からAPIキーを登録すれば使える" +
+                "プリセットの一覧。「未登録」はまだ登録されていないという意味で、存在しない・" +
+                "未対応という意味ではない。未登録のプロバイダーやモデルについて聞かれたら、" +
+                "存在しないと答えず、未登録であることと登録すれば使えることを案内する。" +
+                "APIキーの入力はこのチャットからは代行できないため、設定画面での登録へ案内する。",
+        )
+        val registeredTypes = snapshot.providers.map { it.providerType }.toSet()
+        for (preset in ProviderPresets.presets) {
+            val status = if (preset.providerType in registeredTypes) "登録済み" else "未登録（登録可能）"
+            appendLine(
+                "- ${preset.displayName} (${preset.providerType}) 状態=$status " +
+                    "既定URL=${preset.defaultBaseUrl}",
+            )
+            if (preset.models.isEmpty()) {
+                appendLine("  - モデルは登録時に手動で追加する")
+            } else {
+                preset.models.forEach { spec ->
+                    appendLine("  - ${spec.displayName} (${spec.modelId}) 用途=${spec.capability}")
+                }
             }
         }
         appendLine()
