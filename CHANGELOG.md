@@ -2,6 +2,12 @@
 
 リリースノートはMarkdown形式で、絵文字は使わない。各リリースは次のテンプレートで記録する。
 
+## v1.0.28
+image-only adult blur with opt-out, AI cycle time budget, notification thread context
+
+### 詳細
+- fix: image-only adult blur with opt-out, AI cycle time budget, notification thread context
+
 ## v1.0.27
 stabilize For You feed, inline not-interested undo, stronger adult blur policy, clear protection pauses on log reset
 
