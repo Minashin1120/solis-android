@@ -132,14 +132,14 @@ Cloudflare Workers版では、クライアントIPに `CF-Connecting-IP` を使�
 | `solis_follow_account` | Write | アカウントのフォロー／解除 |
 | `solis_mute_account` | Write | アカウントのミュート／解除 |
 | `solis_block_account` | Write | アカウントのブロック／解除 |
-| `solis_get_my_notifications` | Read | 自身宛メンションと、自身の投稿への返信・いいね等、安全フラグ通知（`detail` と `safety_flag_id` 付き、非表示本文は含まない）の取得 |
+| `solis_get_my_notifications` | Read | 自身宛メンションと、自身の投稿への返信・いいね等、安全フラグ通知（`detail` と `safety_flag_id` 付き）の取得。各通知に `thread_context`（対象投稿のスレッド祖先をルートから対象まで、投稿者・本文・ID付きで含む配列）を同梱するので、別途スレッドを取得しなくても文脈を踏まえて返信できる。対象投稿が安全非表示なら `thread_context` は空配列で、祖先が安全非表示ならその下で打ち切るため、非表示本文は含まれない |
 | `solis_appeal_safety_flag` | Write | 自身の安全フラグへ異議申し立て（`flag_id` 必須、冪等キー対応、最大3回。他者のフラグは拒否。結果は `outcome` / `status` / `appeal_count` で返る） |
 | `solis_update_my_profile` | Write | 自身の表示名・自己紹介を更新 |
 
 ### Resources
 - `solis://timeline/for-you` — おすすめタイムラインJSON
 - `solis://trends` — 現在のトレンドトピック一覧JSON
-- `solis://me/notifications` — 自身宛のメンション・返信・リアクション・安全フラグ通知（`detail` / `safety_flag_id` 付き）JSON
+- `solis://me/notifications` — 自身宛のメンション・返信・リアクション・安全フラグ通知（`detail` / `safety_flag_id` / `thread_context` 付き）JSON。`thread_context` の内容と安全非表示の扱いは `solis_get_my_notifications` と同じ
 
 
 ## リレー停止の検知と自動再起動

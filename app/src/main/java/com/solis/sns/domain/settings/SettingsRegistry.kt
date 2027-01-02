@@ -253,6 +253,14 @@ object SettingsRegistry {
             get = { it.nsfwPercent },
             set = { s, v -> s.copy(nsfwPercent = v.coerceIn(0, 100)) },
         ))
+        add(bool(
+            key = "adultImageBlurEnabled",
+            category = SettingCategory.CONTENT,
+            nameJa = "成人向け画像のぼかし",
+            descriptionJa = "成人向け投稿の画像をぼかして表示します。本文テキストは常に見えます。OFFでぼかしなし",
+            get = { it.adultImageBlurEnabled },
+            set = { s, v -> s.copy(adultImageBlurEnabled = v) },
+        ))
         add(int(
             key = "abusiveResidentPercent",
             category = SettingCategory.CONTENT,

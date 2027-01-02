@@ -162,6 +162,12 @@ fun EcosystemCustomizationScreen(
             Slider(value = s.rebuttalPercent.toFloat(), onValueChange = { v -> viewModel.updateSettings { it.copy(rebuttalPercent = v.toInt().coerceIn(0, 100)) } }, valueRange = 0f..100f)
             Text("NSFW: ${s.nsfwPercent}%（0で新規の成人話題生成だけ停止）", style = MaterialTheme.typography.bodySmall)
             Slider(value = s.nsfwPercent.toFloat(), onValueChange = { v -> viewModel.updateSettings { it.copy(nsfwPercent = v.toInt().coerceIn(0, 100)) } }, valueRange = 0f..100f)
+            ToggleRow(
+                title = "成人向け画像のぼかし",
+                subtitle = "成人向け投稿の画像だけをぼかします（本文は常に見えます）。OFFでぼかしなし",
+                checked = s.adultImageBlurEnabled,
+                onCheckedChange = { on -> viewModel.updateSettings { it.copy(adultImageBlurEnabled = on) } },
+            )
             Text("罵倒寄りまで行く新規住民の割合: ${s.abusiveResidentPercent}%", style = MaterialTheme.typography.bodySmall)
             Slider(value = s.abusiveResidentPercent.toFloat(), onValueChange = { v -> viewModel.updateSettings { it.copy(abusiveResidentPercent = v.toInt().coerceIn(0, 100)) } }, valueRange = 0f..100f)
             Text("攻撃性の最大水準: ${s.maxAggressionLevel}（3=かなり荒い罵倒まで）", style = MaterialTheme.typography.bodySmall)

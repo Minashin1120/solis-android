@@ -435,6 +435,136 @@ class McpServerTest {
         }
     }
 
+    @Test
+    fun `notifications include thread context root to target and stop below safety-hidden posts`() = runBlocking {
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+        try {
+            val clock = FakeClock(3_000_000L)
+            val prefs = makePrefs(scope)
+            val accountDao = FakeAccountDao()
+            val postDao = FakePostDao()
+            val postAnalysisDao = FakePostAnalysisDao()
+            val engagementDao = FakeEngagementDao()
+            val mcpDao = FakeMcpDao()
+            val mediaStorage = MediaStorage(File(tempFolder.root, "media_thread_context"))
+            val owner = AccountEntity("owner_t", "owner_t", "Owner", "bio", isHumanOwner = true, createdAt = 1L)
+            val agent = AccountEntity(
+                "agent_t",
+                "agent_t",
+                "Agent",
+                "bio",
+                isExternalAgent = true,
+                createdAt = 2L,
+            )
+            accountDao.upsert(owner)
+            accountDao.upsert(agent)
+            // root (owner) -> agent reply -> owner mention reply (target)
+            postDao.upsert(PostEntity("root_t", owner.id, "ルートの話題です", createdAt = 100L))
+            postDao.upsert(
+                PostEntity(
+                    "agent_reply_t",
+                    agent.id,
+                    "エージェントの返信です",
+                    replyToPostId = "root_t",
+                    createdAt = 200L,
+                ),
+            )
+            postDao.upsert(
+                PostEntity(
+                    "mention_t",
+                    owner.id,
+                    "@agent_t どう思う？",
+                    replyToPostId = "agent_reply_t",
+                    createdAt = 300L,
+                ),
+            )
+            // safety-hidden ancestor -> visible target: chain must stop below it
+            postDao.upsert(
+                PostEntity(
+                    "hidden_root_t",
+                    owner.id,
+                    "非表示のはずの本文",
+                    createdAt = 400L,
+                    isHiddenBySafety = true,
+                ),
+            )
+            postDao.upsert(
+                PostEntity(
+                    "visible_child_t",
+                    owner.id,
+                    "見える返信です",
+                    replyToPostId = "hidden_root_t",
+                    createdAt = 500L,
+                ),
+            )
+            engagementDao.upsertNotification(
+                NotificationEntity(
+                    id = "notif_mention_t",
+                    type = "MENTION",
+                    actorAccountId = owner.id,
+                    recipientAccountId = agent.id,
+                    targetPostId = "mention_t",
+                    createdAt = 300L,
+                ),
+            )
+            engagementDao.upsertNotification(
+                NotificationEntity(
+                    id = "notif_visible_child_t",
+                    type = "REPLY",
+                    actorAccountId = owner.id,
+                    recipientAccountId = agent.id,
+                    targetPostId = "visible_child_t",
+                    createdAt = 500L,
+                ),
+            )
+
+            val rpc = McpJsonRpcHandler(
+                accountDao = accountDao,
+                postDao = postDao,
+                postAnalysisDao = postAnalysisDao,
+                engagementDao = engagementDao,
+                mcpDao = mcpDao,
+                mediaStorage = mediaStorage,
+                router = null,
+                postAnalysisService = null,
+                feedRankingEngine = FeedRankingEngine(),
+                rateLimiter = McpRateLimiter(clock),
+                preferences = prefs,
+                notificationHelper = null,
+                clock = clock,
+            )
+            val principal = McpPrincipal(
+                id = "tok_t",
+                agentName = "Agent",
+                boundAccountId = agent.id,
+                scopes = setOf("read", "write"),
+                rateLimitPerMin = 60,
+                writeRateLimitPerMin = 10,
+                dailyPostLimit = 30,
+            )
+            val body = rpc.handleRequest(
+                """{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"solis_get_my_notifications","arguments":{"limit":10}}}""",
+                principal,
+                agent,
+                "relay",
+            )
+            assertTrue(body.contains("thread_context"))
+            // Ancestors arrive root-first, target last, with author handles.
+            val rootIndex = body.indexOf("ルートの話題です")
+            val agentIndex = body.indexOf("エージェントの返信です")
+            val mentionIndex = body.indexOf("どう思う？")
+            assertTrue(rootIndex >= 0 && rootIndex < agentIndex && agentIndex < mentionIndex)
+            assertTrue(body.contains("owner_t"))
+            assertTrue(body.contains("agent_t"))
+            // The safety-hidden ancestor body never leaks; its visible
+            // child still carries its own context entry.
+            assertFalse(body.contains("非表示のはずの本文"))
+            assertTrue(body.contains("見える返信です"))
+        } finally {
+            scope.cancel()
+        }
+    }
+
     private fun makePrefs(scope: CoroutineScope): AppPreferences {
         val file = File(tempFolder.root, "prefs_${System.nanoTime()}.preferences_pb")
         val ds = PreferenceDataStoreFactory.create(scope = scope) { file }

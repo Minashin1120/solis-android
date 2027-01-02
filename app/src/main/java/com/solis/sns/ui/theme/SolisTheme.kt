@@ -255,10 +255,14 @@ private val RefreshUiTokens = SolisUiTokens(
 val LocalSolisUiTokens = staticCompositionLocalOf { ClassicUiTokens }
 val LocalSolisSemanticColors = staticCompositionLocalOf { ClassicLightSemanticColors }
 
+/** Whether adult-post images are blurred (body text is never blurred). */
+val LocalAdultImageBlurEnabled = staticCompositionLocalOf { true }
+
 @Composable
 fun SolisTheme(
     themeMode: ThemeMode = ThemeMode.SYSTEM,
     uiRefreshMode: Boolean = false,
+    adultImageBlurEnabled: Boolean = true,
     content: @Composable () -> Unit,
 ) {
     val dark = when (themeMode) {
@@ -283,6 +287,7 @@ fun SolisTheme(
     CompositionLocalProvider(
         LocalSolisUiTokens provides tokens,
         LocalSolisSemanticColors provides semanticColors,
+        LocalAdultImageBlurEnabled provides adultImageBlurEnabled,
     ) {
         MaterialTheme(
             colorScheme = colorScheme,

@@ -192,7 +192,7 @@ class McpJsonRpcHandler(
             add(toolSchema("solis_follow_account", "Follow or unfollow an account", mapOf("account_id" to "string", "follow" to "boolean", "idempotency_key" to "string"), listOf("account_id")))
             add(toolSchema("solis_mute_account", "Mute or unmute an account", mapOf("account_id" to "string", "mute" to "boolean", "idempotency_key" to "string"), listOf("account_id")))
             add(toolSchema("solis_block_account", "Block or unblock an account", mapOf("account_id" to "string", "block" to "boolean", "idempotency_key" to "string"), listOf("account_id")))
-            add(toolSchema("solis_get_my_notifications", "Read notifications for this agent (mentions, reactions, and safety-flag notices with detail and safety_flag_id)", mapOf("limit" to "integer")))
+            add(toolSchema("solis_get_my_notifications", "Read notifications for this agent (mentions, reactions, and safety-flag notices with detail and safety_flag_id); each notification includes thread_context: the visible ancestor chain from the thread root to the target post (author, content, id), stopping below any safety-hidden post", mapOf("limit" to "integer")))
             add(toolSchema("solis_appeal_safety_flag", "Appeal one of this agent's own safety flags (max 3 appeals; re-review may overturn or uphold)", mapOf("flag_id" to "string", "idempotency_key" to "string"), listOf("flag_id")))
             add(toolSchema("solis_update_my_profile", "Update this agent's display name or bio", mapOf("display_name" to "string", "bio" to "string", "idempotency_key" to "string")))
         }
@@ -528,8 +528,9 @@ class McpJsonRpcHandler(
                 val limit = (args["limit"]?.jsonPrimitive?.intOrNull ?: 20).coerceIn(1, 50)
                 val accounts = accountDao.getAll().associateBy { it.id }
                 val mine = engagementDao.getNotificationsForAccount(agent.id, limit)
+                val postCache = mutableMapOf<String, PostEntity?>()
                 val data = buildJsonArray {
-                    mine.forEach { notif -> add(notificationToJson(notif, accounts)) }
+                    mine.forEach { notif -> add(notificationToJson(notif, accounts, postCache)) }
                 }
                 toolTextResult(id, data.toString())
             }
@@ -635,8 +636,9 @@ class McpJsonRpcHandler(
             "solis://me/notifications" -> {
                 val accounts = accountDao.getAll().associateBy { it.id }
                 val mine = engagementDao.getNotificationsForAccount(agent.id, limit = 30)
+                val postCache = mutableMapOf<String, PostEntity?>()
                 buildJsonArray {
-                    mine.forEach { notif -> add(notificationToJson(notif, accounts)) }
+                    mine.forEach { notif -> add(notificationToJson(notif, accounts, postCache)) }
                 }.toString()
             }
             "solis://agent/me" -> buildJsonObject {
@@ -758,20 +760,73 @@ class McpJsonRpcHandler(
         )
     }
 
-    /** Notification JSON: metadata only, never a hidden post body. */
-    private fun notificationToJson(
+    /**
+     * Notification JSON with thread context so agents can reply in context
+     * without a separate thread fetch: [thread_context] is the visible
+     * ancestor chain from the thread root to the target post. A
+     * safety-hidden target yields an empty chain, and the chain stops
+     * below a safety-hidden ancestor, so a hidden post body is never
+     * included.
+     */
+    private suspend fun notificationToJson(
         notif: NotificationEntity,
         accounts: Map<String, AccountEntity>,
-    ): JsonObject = buildJsonObject {
-        put("id", notif.id)
-        put("type", notif.type)
-        put("actor_account_id", notif.actorAccountId)
-        put("actor_handle", accounts[notif.actorAccountId]?.handle ?: "unknown")
-        put("target_post_id", notif.targetPostId)
-        put("detail", notif.detail)
-        put("safety_flag_id", notif.safetyFlagId)
-        put("is_read", notif.isRead)
-        put("created_at", notif.createdAt)
+        postCache: MutableMap<String, PostEntity?>,
+    ): JsonObject {
+        val threadContext = notif.targetPostId
+            ?.let { threadContextPosts(it, postCache) }
+            .orEmpty()
+        return buildJsonObject {
+            put("id", notif.id)
+            put("type", notif.type)
+            put("actor_account_id", notif.actorAccountId)
+            put("actor_handle", accounts[notif.actorAccountId]?.handle ?: "unknown")
+            put("target_post_id", notif.targetPostId)
+            put("detail", notif.detail)
+            put("safety_flag_id", notif.safetyFlagId)
+            put("is_read", notif.isRead)
+            put("created_at", notif.createdAt)
+            put(
+                "thread_context",
+                buildJsonArray {
+                    threadContext.forEach { post ->
+                        add(postToJson(post, accounts[post.authorId]))
+                    }
+                },
+            )
+        }
+    }
+
+    /**
+     * Visible ancestor chain for [targetPostId], root first and target
+     * last, following [PostEntity.replyToPostId] upwards. Missing
+     * parents, safety-hidden posts, and reply cycles terminate the walk;
+     * [postCache] is shared across one notifications response so repeated
+     * ancestors are fetched once.
+     */
+    private suspend fun threadContextPosts(
+        targetPostId: String,
+        postCache: MutableMap<String, PostEntity?>,
+    ): List<PostEntity> {
+        suspend fun cachedPost(id: String): PostEntity? {
+            if (id !in postCache) postCache[id] = postDao.getById(id)
+            return postCache[id]
+        }
+        val target = cachedPost(targetPostId)?.takeUnless { it.isHiddenBySafety }
+            ?: return emptyList()
+        val chain = mutableListOf(target)
+        val visited = mutableSetOf(target.id)
+        var current = target
+        while (true) {
+            val parentId = current.replyToPostId ?: break
+            if (parentId in visited) break
+            val parent = cachedPost(parentId) ?: break
+            if (parent.isHiddenBySafety) break
+            chain.add(parent)
+            visited.add(parent.id)
+            current = parent
+        }
+        return chain.asReversed()
     }
 
     private fun saveBase64Images(array: JsonArray?): List<String> {

@@ -104,6 +104,7 @@ import com.solis.sns.data.local.entity.PostEntity
 import com.solis.sns.data.local.entity.RoleFallbackPolicy
 import com.solis.sns.data.local.entity.RoleSelectionMode
 import com.solis.sns.domain.mention.MentionParser
+import com.solis.sns.ui.theme.LocalAdultImageBlurEnabled
 import com.solis.sns.ui.theme.LocalSolisSemanticColors
 import com.solis.sns.ui.theme.LocalSolisUiTokens
 import kotlinx.serialization.json.Json
@@ -527,43 +528,17 @@ fun PostCard(
                 }
 
                 Spacer(Modifier.height(4.dp))
-                // Adult posts are blurred until tapped to reveal.
-                var adultRevealed by remember(post.id) { mutableStateOf(false) }
-                val adultBlurred = post.isAdult && !adultRevealed
-                Box(
-                    modifier = if (adultBlurred) {
-                        Modifier.clickable { adultRevealed = true }
-                    } else {
-                        Modifier
-                    },
-                ) {
-                    Column(
-                        modifier = if (adultBlurred) Modifier.blur(12.dp) else Modifier,
-                    ) {
-                        MentionLinkedText(
-                            content = post.content,
-                            authorId = post.authorId,
-                            accounts = mentionAccounts,
-                            onMentionClick = onMentionClick,
-                        )
-                        if (mediaPaths.isNotEmpty()) {
-                            Spacer(Modifier.height(8.dp))
-                            PostMediaGrid(mediaPaths = mediaPaths)
-                        }
-                    }
-                    if (adultBlurred) {
-                        Text(
-                            text = "成人向け投稿（タップで表示）",
-                            style = MaterialTheme.typography.labelMedium,
-                            modifier = Modifier
-                                .align(Alignment.Center)
-                                .background(
-                                    MaterialTheme.colorScheme.surface.copy(alpha = 0.85f),
-                                    RoundedCornerShape(8.dp),
-                                )
-                                .padding(horizontal = 10.dp, vertical = 6.dp),
-                        )
-                    }
+                // Body text is always visible; only attached images are
+                // blurred for adult posts (see PostMediaGrid).
+                MentionLinkedText(
+                    content = post.content,
+                    authorId = post.authorId,
+                    accounts = mentionAccounts,
+                    onMentionClick = onMentionClick,
+                )
+                if (mediaPaths.isNotEmpty()) {
+                    Spacer(Modifier.height(8.dp))
+                    PostMediaGrid(mediaPaths = mediaPaths, adultBlurred = post.isAdult)
                 }
 
                 if (post.quoteOfPostId != null) {
@@ -820,7 +795,7 @@ fun QuotedPostCard(
             }
             if (quotedMedia.isNotEmpty()) {
                 Spacer(Modifier.height(6.dp))
-                PostMediaGrid(mediaPaths = quotedMedia)
+                PostMediaGrid(mediaPaths = quotedMedia, adultBlurred = quotedPost.isAdult)
             }
         }
     }
@@ -867,25 +842,32 @@ fun MentionLinkedText(
 }
 
 @Composable
-private fun PostMediaGrid(mediaPaths: List<String>) {
+private fun PostMediaGrid(mediaPaths: List<String>, adultBlurred: Boolean = false) {
     val shown = mediaPaths.take(4)
     val uiTokens = LocalSolisUiTokens.current
     val semantic = LocalSolisSemanticColors.current
     val outerShape = RoundedCornerShape(uiTokens.mediaCornerRadius)
     val tileShape = RoundedCornerShape((uiTokens.mediaCornerRadius - 2.dp).coerceAtLeast(8.dp))
     var viewerIndex by remember { mutableIntStateOf(-1) }
+    // Adult blur covers images only and can be turned off in settings.
+    // Tapping a blurred image opens it enlarged directly (no separate
+    // reveal step); the body text above is never blurred.
+    val blurImages = adultBlurred && LocalAdultImageBlurEnabled.current
+    val adultBlurModifier = if (blurImages) Modifier.blur(12.dp) else Modifier
+    val imageDescription = if (blurImages) "成人向け画像（タップで拡大表示）" else "添付画像（タップで拡大）"
+    Box {
     when (shown.size) {
         1 -> {
             AsyncImage(
                 model = File(shown[0]),
-                contentDescription = "添付画像（タップで拡大）",
+                contentDescription = imageDescription,
                 contentScale = ContentScale.Crop,
                 modifier = Modifier
                     .fillMaxWidth()
                     .aspectRatio(1.5f)
                     .clip(outerShape)
                     .border(0.5.dp, semantic.cardBorder, outerShape)
-                    .clickable { viewerIndex = 0 },
+                    .clickable { viewerIndex = 0 }.then(adultBlurModifier),
             )
         }
         3 -> {
@@ -898,14 +880,14 @@ private fun PostMediaGrid(mediaPaths: List<String>) {
             ) {
                 AsyncImage(
                     model = File(shown[0]),
-                    contentDescription = "添付画像（タップで拡大）",
+                    contentDescription = imageDescription,
                     contentScale = ContentScale.Crop,
                     modifier = Modifier
                         .weight(1f)
                         .fillMaxHeight()
                         .clip(tileShape)
                         .border(0.5.dp, semantic.cardBorder, tileShape)
-                        .clickable { viewerIndex = 0 },
+                        .clickable { viewerIndex = 0 }.then(adultBlurModifier),
                 )
                 Column(
                     verticalArrangement = Arrangement.spacedBy(4.dp),
@@ -915,25 +897,25 @@ private fun PostMediaGrid(mediaPaths: List<String>) {
                 ) {
                     AsyncImage(
                         model = File(shown[1]),
-                        contentDescription = "添付画像（タップで拡大）",
+                        contentDescription = imageDescription,
                         contentScale = ContentScale.Crop,
                         modifier = Modifier
                             .fillMaxWidth()
                             .weight(1f)
                             .clip(tileShape)
                             .border(0.5.dp, semantic.cardBorder, tileShape)
-                            .clickable { viewerIndex = 1 },
+                            .clickable { viewerIndex = 1 }.then(adultBlurModifier),
                     )
                     AsyncImage(
                         model = File(shown[2]),
-                        contentDescription = "添付画像（タップで拡大）",
+                        contentDescription = imageDescription,
                         contentScale = ContentScale.Crop,
                         modifier = Modifier
                             .fillMaxWidth()
                             .weight(1f)
                             .clip(tileShape)
                             .border(0.5.dp, semantic.cardBorder, tileShape)
-                            .clickable { viewerIndex = 2 },
+                            .clickable { viewerIndex = 2 }.then(adultBlurModifier),
                     )
                 }
             }
@@ -948,20 +930,34 @@ private fun PostMediaGrid(mediaPaths: List<String>) {
                         rowItems.forEachIndexed { colIndex, path ->
                             AsyncImage(
                                 model = File(path),
-                                contentDescription = "添付画像（タップで拡大）",
+                                contentDescription = imageDescription,
                                 contentScale = ContentScale.Crop,
                                 modifier = Modifier
                                     .weight(1f)
                                     .aspectRatio(if (shown.size == 2) 1.1f else 1.3f)
                                     .clip(tileShape)
                                     .border(0.5.dp, semantic.cardBorder, tileShape)
-                                    .clickable { viewerIndex = rowIndex * 2 + colIndex },
+                                    .clickable { viewerIndex = rowIndex * 2 + colIndex }.then(adultBlurModifier),
                             )
                         }
                     }
                 }
             }
         }
+    }
+    if (blurImages) {
+        Text(
+            text = "成人向け画像（タップで拡大表示）",
+            style = MaterialTheme.typography.labelMedium,
+            modifier = Modifier
+                .align(Alignment.Center)
+                .background(
+                    MaterialTheme.colorScheme.surface.copy(alpha = 0.85f),
+                    RoundedCornerShape(8.dp),
+                )
+                .padding(horizontal = 10.dp, vertical = 6.dp),
+        )
+    }
     }
     if (viewerIndex in shown.indices) {
         ImageViewerDialog(

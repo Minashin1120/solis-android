@@ -42,6 +42,18 @@ class SettingsRegistryTest {
     }
 
     @Test
+    fun `adult image blur toggle defaults on and is chat-changeable`() {
+        val descriptor = SettingsRegistry.byKey("adultImageBlurEnabled")
+        assertNotNull(descriptor)
+        assertEquals(SettingDanger.NORMAL, descriptor?.danger)
+        val defaults = SolisSettings()
+        assertTrue(defaults.adultImageBlurEnabled)
+        val off = descriptor!!.apply(defaults, SettingValue.Bool(false))
+        assertFalse(off.adultImageBlurEnabled)
+        assertEquals(SettingValue.Bool(false), descriptor.read(off))
+    }
+
+    @Test
     fun `danger levels mark budget increases and mcp activation as non-normal`() {
         assertEquals(SettingDanger.CONFIRM, SettingsRegistry.byKey("dailyApiCallLimit")?.danger)
         assertEquals(SettingDanger.CONFIRM, SettingsRegistry.byKey("settingsChatDailyCallLimit")?.danger)

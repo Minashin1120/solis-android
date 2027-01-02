@@ -47,6 +47,8 @@ data class SolisSettings(
     val rebuttalPercent: Int = 30,
     /** Adult-topic strength 0..100; 0 stops new adult generation only. */
     val nsfwPercent: Int = 0,
+    /** Blur images on adult posts (body text is never blurred); off shows them as-is. */
+    val adultImageBlurEnabled: Boolean = true,
     /** Share of new residents whose aggression cap can reach abusive level. */
     val abusiveResidentPercent: Int = 10,
     /** Max aggression level 0..3 (3 = quite rough abuse). */
@@ -144,6 +146,7 @@ class AppPreferences(
             aggressionPercent = (prefs[KEY_AGGRESSION_PERCENT] ?: 30).coerceIn(0, 100),
             rebuttalPercent = (prefs[KEY_REBUTTAL_PERCENT] ?: 30).coerceIn(0, 100),
             nsfwPercent = (prefs[KEY_NSFW_PERCENT] ?: 0).coerceIn(0, 100),
+            adultImageBlurEnabled = prefs[KEY_ADULT_IMAGE_BLUR] ?: true,
             abusiveResidentPercent = (prefs[KEY_ABUSIVE_RESIDENT_PERCENT] ?: 10).coerceIn(0, 100),
             maxAggressionLevel = (prefs[KEY_MAX_AGGRESSION_LEVEL] ?: 3).coerceIn(0, 3),
             enabledSpiceArchetypes = prefs[KEY_SPICE_ARCHETYPES]
@@ -231,6 +234,7 @@ class AppPreferences(
             prefs[KEY_AGGRESSION_PERCENT] = updated.aggressionPercent.coerceIn(0, 100)
             prefs[KEY_REBUTTAL_PERCENT] = updated.rebuttalPercent.coerceIn(0, 100)
             prefs[KEY_NSFW_PERCENT] = updated.nsfwPercent.coerceIn(0, 100)
+            prefs[KEY_ADULT_IMAGE_BLUR] = updated.adultImageBlurEnabled
             prefs[KEY_ABUSIVE_RESIDENT_PERCENT] = updated.abusiveResidentPercent.coerceIn(0, 100)
             prefs[KEY_MAX_AGGRESSION_LEVEL] = updated.maxAggressionLevel.coerceIn(0, 3)
             prefs[KEY_SPICE_ARCHETYPES] = updated.enabledSpiceArchetypes.joinToString(",")
@@ -375,6 +379,7 @@ class AppPreferences(
         private val KEY_AGGRESSION_PERCENT = intPreferencesKey("aggression_percent")
         private val KEY_REBUTTAL_PERCENT = intPreferencesKey("rebuttal_percent")
         private val KEY_NSFW_PERCENT = intPreferencesKey("nsfw_percent")
+        private val KEY_ADULT_IMAGE_BLUR = booleanPreferencesKey("adult_image_blur_enabled")
         private val KEY_ABUSIVE_RESIDENT_PERCENT = intPreferencesKey("abusive_resident_percent")
         private val KEY_MAX_AGGRESSION_LEVEL = intPreferencesKey("max_aggression_level")
         private val KEY_SPICE_ARCHETYPES = stringPreferencesKey("enabled_spice_archetypes")

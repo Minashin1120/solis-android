@@ -1723,6 +1723,7 @@ class SolisViewModel(
                     append("返信 ${report.repliesCreated} / ")
                     append("リポスト ${report.repostsCreated} / 引用 ${report.quotesCreated} / ")
                     append("分析 ${report.pendingAnalyzed}")
+                    if (report.timedOut) append("（時間上限で途中終了）")
                 }
                 showMessage(summary)
             } catch (e: Exception) {

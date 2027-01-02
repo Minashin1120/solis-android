@@ -72,7 +72,7 @@ class MainActivity : ComponentActivity() {
                 }
             }
 
-            SolisTheme(themeMode = settings.themeMode, uiRefreshMode = settings.uiRefreshMode) {
+            SolisTheme(themeMode = settings.themeMode, uiRefreshMode = settings.uiRefreshMode, adultImageBlurEnabled = settings.adultImageBlurEnabled) {
                 if (!settings.onboardingCompleted || owner == null) {
                     OnboardingScreen(viewModel = viewModel)
                 } else {

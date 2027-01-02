@@ -41,6 +41,8 @@ data class SimulationCycleReport(
     val followsCreated: Int = 0,
     val pendingAnalyzed: Int = 0,
     val selfImproved: Boolean = false,
+    /** True when the cycle stopped early at its time budget (partial work kept). */
+    val timedOut: Boolean = false,
 )
 
 /**
@@ -86,7 +88,16 @@ class SimulationEngine(
     suspend fun runCycle(
         manualTrigger: Boolean = false,
         overrideSettings: SolisSettings? = null,
+        // Overall wall-clock budget. Each LLM call has its own HTTP
+        // timeout, but a cycle is many sequential calls (analysis,
+        // mentions, per-actor generation with regeneration attempts),
+        // so without a cycle deadline a slow provider makes a manual
+        // cycle appear to run forever. Work already done is kept and
+        // the report is marked timedOut.
+        timeBudgetMs: Long = if (manualTrigger) MANUAL_CYCLE_BUDGET_MS else BACKGROUND_CYCLE_BUDGET_MS,
     ): SimulationCycleReport {
+        val deadlineMs = clock.nowMs() + timeBudgetMs
+        fun pastDeadline() = clock.nowMs() >= deadlineMs
         val settings = overrideSettings ?: preferences.current()
         if (settings.globalSimulationPaused && !manualTrigger) {
             return SimulationCycleReport()
@@ -107,11 +118,15 @@ class SimulationEngine(
         val analyzed = postAnalysisService.analyzePendingBatch(settings, limit = 4)
 
         // 1b) Priority: react to pending @mentions of AI residents
-        repliesCreated += processPendingMentions(settings, manualTrigger = manualTrigger)
+        if (!pastDeadline()) {
+            repliesCreated += processPendingMentions(settings, manualTrigger = manualTrigger)
+        }
 
         // 1c) Safety-flag events: a resident may (or may not) post about a
         // flag, depending on persona. Only flag metadata is shared.
-        postsCreated += processPendingSafetyFlagReactions(settings, manualTrigger = manualTrigger)
+        if (!pastDeadline()) {
+            postsCreated += processPendingSafetyFlagReactions(settings, manualTrigger = manualTrigger)
+        }
 
         // 2) Optionally pick a deferred search keyword (never real-time on search)
         val pickedSearchEntry = pickDeferredSearchEntry(settings)
@@ -191,7 +206,12 @@ class SimulationEngine(
         )
         val actingAis = activeAis.shuffled(random).take(actorsCount)
 
+        var timedOut = pastDeadline()
         for (aiRaw in actingAis) {
+            if (pastDeadline()) {
+                timedOut = true
+                break
+            }
             // One-time uniform trait assignment for pre-existing residents.
             val ai = if (ResidentTraits.fromAccount(aiRaw) == null) {
                 val withTraits = aiRaw.copy(
@@ -405,7 +425,12 @@ class SimulationEngine(
         }
 
         // 5) Check periodic LLM algorithm self-improvement (silent; visible in Debug Mode only)
-        val improved = selfImprovementEngine.maybeOptimize(settings) != null
+        val improved = if (pastDeadline()) {
+            timedOut = true
+            false
+        } else {
+            selfImprovementEngine.maybeOptimize(settings) != null
+        }
         preferences.update {
             it.copy(
                 lastSimulationEpochMs = now,
@@ -423,7 +448,16 @@ class SimulationEngine(
             followsCreated = followsCreated,
             pendingAnalyzed = analyzed,
             selfImproved = improved,
+            timedOut = timedOut,
         )
+    }
+
+    companion object {
+        /** Manual "run now" cycle budget: long enough for several generations, never endless. */
+        const val MANUAL_CYCLE_BUDGET_MS = 180_000L
+
+        /** Background (WorkManager) cycle budget. */
+        const val BACKGROUND_CYCLE_BUDGET_MS = 600_000L
     }
 
 
