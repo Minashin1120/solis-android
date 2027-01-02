@@ -2,6 +2,12 @@
 
 リリースノートはMarkdown形式で、絵文字は使わない。各リリースは次のテンプレートで記録する。
 
+## v1.0.39
+implement audit tallies in FakeMcpDao
+
+### 詳細
+- fix: implement audit tallies in FakeMcpDao
+
 ## v1.0.38
 match provider presets in settings search
 
