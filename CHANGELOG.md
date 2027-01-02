@@ -2,6 +2,13 @@
 
 リリースノートはMarkdown形式で、絵文字は使わない。各リリースは次のテンプレートで記録する。
 
+## v1.0.32
+null-safe report service call in simulation
+
+### 詳細
+- fix: null-safe report service call in simulation
+- feat: post reports with AI review and resident reporting
+
 ## v1.0.31
 use varied text in analysis length-limit test
 
