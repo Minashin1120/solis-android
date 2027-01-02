@@ -55,6 +55,7 @@ class ExtendedSettingsTest {
     )
 
     private fun snapshot(): SettingsSnapshot = SettingsSnapshot(
+        ownerSeenPostCount = 7,
         providers = listOf(
             provider("openai"),
             provider("deepseek", type = "DEEPSEEK"),
@@ -221,6 +222,8 @@ class ExtendedSettingsTest {
         assertTrue(text.contains("roleModels.${ModelRole.IMAGE_GENERATION}"))
         assertTrue(text.contains("Agent One"))
         assertTrue(text.contains("test rationale"))
+        // Algorithm insight counts (owner For You seen records) are referenceable.
+        assertTrue(text.contains("おすすめ既読記録: 7件"))
         // Registerable presets are listed with their registration status so
         // the assistant can tell "not registered yet" (e.g. Ideogram) apart
         // from "does not exist".

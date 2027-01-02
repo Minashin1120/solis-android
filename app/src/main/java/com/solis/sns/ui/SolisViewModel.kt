@@ -721,6 +721,8 @@ class SolisViewModel(
             weightVersions = db.algorithmDao().getAllWeightVersions(),
             topicAffinities = db.algorithmDao().getAllTopicAffinities(),
             notInterestedCount = db.algorithmDao().getAllNotInterestedPosts().size,
+            ownerSeenPostCount = allAccounts.firstOrNull { it.isHumanOwner }
+                ?.let { db.algorithmDao().getSeenPostIds(it.id).size } ?: 0,
             mcpTokens = db.mcpDao().getAllTokens(),
             mcpKeys = db.mcpDao().getAllAgentKeys(),
             mcpAudits = db.mcpDao().getRecentAuditLogs(15),

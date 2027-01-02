@@ -89,6 +89,8 @@ data class SettingsSnapshot(
     val weightVersions: List<AlgorithmWeightVersionEntity> = emptyList(),
     val topicAffinities: List<UserTopicAffinityEntity> = emptyList(),
     val notInterestedCount: Int = 0,
+    /** Owner For You seen-post records shown on the algorithm insight screen. */
+    val ownerSeenPostCount: Int = 0,
     val mcpTokens: List<McpAgentTokenEntity> = emptyList(),
     val mcpKeys: List<McpAgentKeyEntity> = emptyList(),
     val mcpAudits: List<McpAuditLogEntity> = emptyList(),
@@ -908,6 +910,7 @@ object ExtendedSettings {
         val activeVersion = snapshot.weightVersions.firstOrNull { it.isActive }
         appendLine("- 現在の重みバージョン: ${activeVersion?.version ?: 1}")
         appendLine("- 興味なし記録: ${snapshot.notInterestedCount}件")
+        appendLine("- おすすめ既読記録: ${snapshot.ownerSeenPostCount}件（既読投稿はおすすめに再表示されません）")
         val topTopics = snapshot.topicAffinities
             .sortedByDescending { it.positiveScore + it.negativeScore }
             .take(15)
