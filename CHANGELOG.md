@@ -2,6 +2,12 @@
 
 リリースノートはMarkdown形式で、絵文字は使わない。各リリースは次のテンプレートで記録する。
 
+## v1.0.27
+stabilize For You feed, inline not-interested undo, stronger adult blur policy, clear protection pauses on log reset
+
+### 詳細
+- fix: stabilize For You feed, inline not-interested undo, stronger adult blur policy, clear protection pauses on log reset
+
 ## v1.0.26
 preserve MCP keys on reset and deterministic agent ids
 
