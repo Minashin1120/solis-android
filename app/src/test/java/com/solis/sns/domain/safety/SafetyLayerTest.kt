@@ -117,7 +117,7 @@ class SafetyLayerTest {
 
     @Test
     fun `analysis thread context is not subject to the single-post length limit`() {
-        val context = "[スレッド] " + "あ".repeat(600) + "\n[対象投稿] 問題ない投稿"
+        val context = "[スレッド] " + "今日は良い天気で、散歩日和だと思う。".repeat(40) + "\n[対象投稿] 問題ない投稿"
         assertFalse(OutputSafetyFilter.inspectPostText(context).allowed)
         assertTrue(
             OutputSafetyFilter.inspectPostText(context, maxChars = Int.MAX_VALUE).allowed,
