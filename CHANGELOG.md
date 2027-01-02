@@ -2,6 +2,12 @@
 
 リリースノートはMarkdown形式で、絵文字は使わない。各リリースは次のテンプレートで記録する。
 
+## v1.0.43
+exempt free OpenAI Moderation from budget pauses
+
+### 詳細
+- fix: exempt free OpenAI Moderation from budget pauses
+
 ## v1.0.42
 unify budget pause checks, add provider failover, and self-heal on startup/routing
 
