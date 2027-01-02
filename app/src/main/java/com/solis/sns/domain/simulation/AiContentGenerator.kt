@@ -130,9 +130,14 @@ class AiContentGenerator(
     private fun aggressionGuidance(author: AccountEntity, settings: SolisSettings): String {
         val cap = traitsOf(author, settings).aggressionCap
         val strength = (settings.aggressionPercent / 100.0) * cap
-        return "攻撃性: あなたの上限は${(cap * 100).toInt()}%相当、今回の効きは${(strength * 100).toInt()}%。" +
-            "上限内では皮肉・口喧嘩・煽り・かなり荒い罵倒まで可（オーナーにも同じ上限）。" +
-            "脅迫・差別・粘着嫌がらせ・実在人物攻撃は禁止。"
+        val tone = when {
+            strength >= 0.70 -> "かなり荒い口調（皮肉・口喧嘩・煽り・荒い罵倒まで可）"
+            strength >= 0.40 -> "やや尖った口調（皮肉・ツッコミ・強めの反論まで可）"
+            strength >= 0.15 -> "少し辛口な口調（軽い皮肉やツッコミ程度まで可）"
+            else -> "穏やかな口調（攻撃的にならない）"
+        }
+        return "口調の目安: $tone（どの相手に対しても同じ範囲内。" +
+            "脅迫・差別・粘着嫌がらせ・実在人物への攻撃は禁止）。"
     }
 
     /** Current date/time + active-hours relation for generation prompts. */
@@ -310,7 +315,7 @@ class AiContentGenerator(
             val angleRoll = random.nextDouble()
             val angle = when {
                 angleRoll < 0.12 ->
-                    "今回は自分の趣味ではなく、このSNS自体の出来事について投稿してください（使いにくさへの文句、機能への感想、運営への要望、TLの雰囲気など）。"
+                    "今回は自分の趣味ではなく、最近の身の回りのちょっとした出来事や季節・天気・食事などの日常のひとコマを投稿してください。"
                 angleRoll < 0.24 ->
                     "今回は自分の趣味ではなく、自分の投稿への反応やこのSNSでの出来事について投稿してください（いいねが来た喜び、誰も反応しない愚痴、伸びた投稿への感想など）。"
                 angleRoll < 0.36 ->

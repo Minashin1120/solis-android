@@ -32,9 +32,10 @@ import com.solis.sns.domain.safety.ReportCategories
 /**
  * Report dialog for one post: terms-violation categories (mirroring the
  * existing moderation categories) plus the AI report ("looks like a
- * bot"), offered for every author kind. Filing notifies the author
- * and runs an AI review with the model chosen in settings; a violation
- * hides the post through the shared safety-flag flow (appealable).
+ * bot"), offered for every author kind. Filing runs an AI review with
+ * the model chosen in settings; the author is notified only on a
+ * violation verdict, which hides the post through the shared
+ * safety-flag flow (appealable).
  */
 @Composable
 fun ReportDialog(

@@ -63,6 +63,8 @@ class LlmRouter(
     private val onRouteBlocked: (route: String, targetLabel: String, category: String) -> Unit = { _, _, _ -> },
     /** For moderation-API 401/403 and connection-test refusal history rows. */
     private val apiUsageDao: ApiUsageDao? = null,
+    /** User-configured fallback moderation model ID (used when primary moderation fails). */
+    private val moderationFallbackModelIdProvider: suspend () -> String? = { null },
 ) {
     private val json = Json { ignoreUnknownKeys = true }
 
@@ -340,16 +342,30 @@ class LlmRouter(
         settings: SolisSettings,
         isHumanTriggered: Boolean = false,
     ): RoutedLlmResult {
+        val hasImages = request.messages.any { it.images.isNotEmpty() }
         val selectedId = settings.reportReviewModelConfigId?.takeIf { it.isNotBlank() }
         val target = if (selectedId != null) {
-            resolveSelectedModel(selectedId)
+            resolveSelectedModel(selectedId).also { resolved ->
+                if (hasImages && !resolved.model.supportsVision) {
+                    throw LlmCallException.NoAvailableModel(
+                        "画像付き投稿の通報審査にはVision対応の審査モデルが必要です" +
+                            "（設定でVision対応モデルを選んでください）",
+                    )
+                }
+            }
         } else {
-            roleRoutingManager.resolveForRole(role = ModelRole.POST_TEXT_ANALYSIS)
-                ?: throw LlmCallException.NoAvailableModel(
-                    "通報審査に使えるモデルがありません（設定で審査モデルを選ぶか、投稿分析モデルを割り当ててください）",
-                )
+            roleRoutingManager.resolveForRole(
+                role = ModelRole.POST_TEXT_ANALYSIS,
+                requireVision = hasImages,
+            ) ?: throw LlmCallException.NoAvailableModel(
+                if (hasImages) {
+                    "画像付き投稿の通報審査に使えるVision対応モデルがありません" +
+                        "（設定でVision対応の審査モデルを選ぶか、投稿分析にVision対応モデルを割り当ててください）"
+                } else {
+                    "通報審査に使えるモデルがありません（設定で審査モデルを選ぶか、投稿分析モデルを割り当ててください）"
+                },
+            )
         }
-        val hasImages = request.messages.any { it.images.isNotEmpty() }
         val gated = gateRouteBlocked(
             role = ModelRole.POST_TEXT_ANALYSIS,
             target = target,
@@ -560,8 +576,36 @@ class LlmRouter(
         text: String,
         images: List<LlmImageInput> = emptyList(),
     ): ModerationResult {
-        val target = roleRoutingManager.resolveForRole(role = ModelRole.SAFETY_MODERATION)
-            ?: return ModerationResult(allowed = true, checkedByApi = false, reason = "モデレーションAPI未設定")
+        val primary = roleRoutingManager.resolveForRole(role = ModelRole.SAFETY_MODERATION)
+        var primaryResult: ModerationResult? = null
+        if (primary != null) {
+            val result = runModerationAttempt(primary, text, images)
+            if (result.checkedByApi) return result
+            primaryResult = result
+        }
+
+        val fallback = resolveModerationFallback(
+            excludeModelId = primary?.model?.id,
+            excludeProviderId = primary?.provider?.id,
+        )
+        if (fallback != null) {
+            val fallbackResult = runModerationAttempt(fallback, text, images)
+            if (fallbackResult.checkedByApi) return fallbackResult
+            return primaryResult ?: fallbackResult
+        }
+
+        return primaryResult ?: ModerationResult(
+            allowed = true,
+            checkedByApi = false,
+            reason = "モデレーションAPI未設定",
+        )
+    }
+
+    private suspend fun runModerationAttempt(
+        target: ResolvedModelTarget,
+        text: String,
+        images: List<LlmImageInput>,
+    ): ModerationResult {
         val apiKey = runCatching { cipher.decrypt(target.provider.encryptedApiKey) }.getOrNull()
         val result = moderationService.moderate(
             provider = target.provider,
@@ -571,16 +615,16 @@ class LlmRouter(
             images = images,
         )
         if (result.httpStatus == 401 || result.httpStatus == 403) {
-            // The moderation API itself refused (auth/policy). Record it in
-            // the moderation history with the checked content snapshot; the
-            // check still falls back to the local filter as before.
+            val refusalReason = result.failureReason ?: result.reason ?: "HTTP ${result.httpStatus}"
+            // 1-Strike Circuit Breaker: immediately pause the moderation
+            // provider on 401/403 so we never keep hitting a revoked/blocked key.
             recordApiRefusalLog(
                 provider = target.provider,
                 model = target.model,
                 purpose = ModelRole.SAFETY_MODERATION,
                 httpStatus = result.httpStatus,
                 failureKind = "MODERATION_API_ERROR",
-                refusalReason = result.failureReason ?: result.reason,
+                refusalReason = refusalReason,
                 contentSnapshot = text,
                 contentImageCount = images.size,
                 contentMetadata = "モデレーション判定モデル=${result.providerModelLabel ?: "不明"}" +
@@ -591,8 +635,41 @@ class LlmRouter(
                         ""
                     },
             )
+            tripCircuitBreakerOnce(target.provider, refusalReason)
         }
         return result
+    }
+
+    private suspend fun resolveModerationFallback(
+        excludeModelId: String?,
+        excludeProviderId: String?,
+    ): ResolvedModelTarget? {
+        val configuredId = runCatching { moderationFallbackModelIdProvider() }
+            .getOrNull()
+            ?.takeIf { it.isNotBlank() }
+        if (configuredId != null && configuredId != excludeModelId) {
+            val model = llmConfigDao.getModelById(configuredId)
+            val provider = model?.let { llmConfigDao.getProviderById(it.providerId) }
+            val now = clock.nowMs()
+            if (model != null &&
+                model.isEnabled &&
+                model.modelCapability == ModelCapability.MODERATION &&
+                provider != null &&
+                provider.id != excludeProviderId &&
+                provider.isEnabled &&
+                provider.circuitBrokenReason == null &&
+                (provider.budgetPausedUntilEpochMs == null || provider.budgetPausedUntilEpochMs <= now) &&
+                provider.encryptedApiKey.isNotBlank()
+            ) {
+                return ResolvedModelTarget(provider, model)
+            }
+        }
+        val autoFallback = roleRoutingManager.resolveForRole(role = ModelRole.SAFETY_MODERATION)
+            ?: return null
+        if (autoFallback.model.id == excludeModelId || autoFallback.provider.id == excludeProviderId) {
+            return null
+        }
+        return autoFallback
     }
 
     suspend fun testConnection(

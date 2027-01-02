@@ -56,8 +56,8 @@ object ProfilePostFilter {
     ): Boolean {
         if (post.replyToPostId != null) return false
         if (post.repostOfPostId != null) {
-            val original = postsById[post.repostOfPostId]
-            return original?.isHiddenBySafety != true
+            val original = postsById[post.repostOfPostId] ?: return false
+            return !original.isHiddenBySafety
         }
         return true
     }

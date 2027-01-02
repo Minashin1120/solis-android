@@ -186,8 +186,16 @@ class FeedRankingEngine(
             if (post.repostOfPostId != null && post.repostOfPostId in seenPostIds) {
                 return@filter false
             }
-            if (post.repostOfPostId?.let { postsById[it]?.isHiddenBySafety } == true) {
-                return@filter false
+            if (post.repostOfPostId != null) {
+                val original = postsById[post.repostOfPostId] ?: return@filter false
+                if (original.isHiddenBySafety) return@filter false
+                val origAuthor = accountsById[original.authorId]
+                if (origAuthor != null && (origAuthor.isMuted || origAuthor.isBlocked)) {
+                    return@filter false
+                }
+                if (analysesByPostId[original.id]?.safetyStatus == SafetyStatus.BLOCKED) {
+                    return@filter false
+                }
             }
             if (post.replyToPostId != null) return@filter false
             val author = accountsById[post.authorId] ?: return@filter false
@@ -268,11 +276,20 @@ class FeedRankingEngine(
         return posts
             .filter { post ->
                 if (post.isHiddenBySafety) return@filter false
-                if (post.repostOfPostId?.let { postsById[it]?.isHiddenBySafety } == true) {
-                    return@filter false
+                if (post.repostOfPostId != null) {
+                    val original = postsById[post.repostOfPostId] ?: return@filter false
+                    if (original.isHiddenBySafety) return@filter false
+                    val origAuthor = accountsById[original.authorId]
+                    if (origAuthor != null && (origAuthor.isMuted || origAuthor.isBlocked)) {
+                        return@filter false
+                    }
+                    if (analysesByPostId[original.id]?.safetyStatus == SafetyStatus.BLOCKED) {
+                        return@filter false
+                    }
                 }
                 if (post.replyToPostId != null) return@filter false
                 if (post.authorId !in allowedAuthors) return@filter false
+                if (analysesByPostId[post.id]?.safetyStatus == SafetyStatus.BLOCKED) return@filter false
                 val author = accountsById[post.authorId] ?: return@filter false
                 if (author.isMuted || author.isBlocked) return@filter false
                 if (!quotedOriginalVisible(post, postsById, analysesByPostId, accountsById)) {

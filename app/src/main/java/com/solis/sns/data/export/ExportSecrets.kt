@@ -34,6 +34,8 @@ data class ExportSecrets(
     val deviceInstanceId: String? = null,
     /** Phone-side relay secret; only ever inside the encrypted container. */
     val mcpRelaySecret: String = "",
+    /** Active feed prompt tuning state; exported when ALGORITHM_LEARNING is selected. */
+    val feedTuningJson: String? = null,
     val settings: ExportSettings? = null,
 )
 
@@ -269,6 +271,7 @@ data class ExportSettings(
     val aiBrowseFollowingPercent: Int = 15,
     val aiBrowseSearchPercent: Int = 10,
     val humanPostZeroReactionBaseRate: Double = 0.65,
+    val aiReactionCandidateCount: Int = 5,
     val viralMaxRepliesPerPost: Int = 25,
     val viralMaxRepostsPerPost: Int = 30,
     val maxThreadDepth: Int = 4,
@@ -290,13 +293,14 @@ data class ExportSettings(
     val mcpServerEnabled: Boolean = false,
     val mcpBindMode: String = McpBindMode.LOCALHOST_ONLY.name,
     val mcpPort: Int = 8765,
-    /** Relay URL only; the phone relay secret is device-local and never exported. */
+    /** Relay URL; the phone relay secret rides separately inside ExportSecrets when SECRETS is selected. */
     val mcpRelayUrl: String = "",
     val settingsChatBudgetSeparated: Boolean = false,
     val settingsChatDailyCallLimit: Int = SolisSettings.DEFAULT_SETTINGS_CHAT_DAILY_CALL_LIMIT,
     val settingsChatModelConfigId: String? = null,
     val feedPromptModelConfigId: String? = null,
     val reportReviewModelConfigId: String? = null,
+    val moderationFallbackModelConfigId: String? = null,
     val feedTuningJson: String = "",
     val feedBackfillEnabled: Boolean = true,
     val feedBackfillMaxPerAdjustment: Int = 5,
@@ -334,6 +338,7 @@ data class ExportSettings(
         aiBrowseFollowingPercent = aiBrowseFollowingPercent,
         aiBrowseSearchPercent = aiBrowseSearchPercent,
         humanPostZeroReactionBaseRate = humanPostZeroReactionBaseRate,
+        aiReactionCandidateCount = aiReactionCandidateCount.coerceIn(1, 20),
         viralMaxRepliesPerPost = viralMaxRepliesPerPost,
         viralMaxRepostsPerPost = viralMaxRepostsPerPost,
         maxThreadDepth = maxThreadDepth,
@@ -365,6 +370,7 @@ data class ExportSettings(
         settingsChatModelConfigId = settingsChatModelConfigId,
         feedPromptModelConfigId = feedPromptModelConfigId,
         reportReviewModelConfigId = reportReviewModelConfigId,
+        moderationFallbackModelConfigId = moderationFallbackModelConfigId,
         feedTuningJson = feedTuningJson,
         feedBackfillEnabled = feedBackfillEnabled,
         feedBackfillMaxPerAdjustment = feedBackfillMaxPerAdjustment.coerceIn(0, 20),
@@ -404,6 +410,7 @@ data class ExportSettings(
             aiBrowseFollowingPercent = settings.aiBrowseFollowingPercent,
             aiBrowseSearchPercent = settings.aiBrowseSearchPercent,
             humanPostZeroReactionBaseRate = settings.humanPostZeroReactionBaseRate,
+            aiReactionCandidateCount = settings.aiReactionCandidateCount,
             viralMaxRepliesPerPost = settings.viralMaxRepliesPerPost,
             viralMaxRepostsPerPost = settings.viralMaxRepostsPerPost,
             maxThreadDepth = settings.maxThreadDepth,
@@ -431,6 +438,7 @@ data class ExportSettings(
             settingsChatModelConfigId = settings.settingsChatModelConfigId,
             feedPromptModelConfigId = settings.feedPromptModelConfigId,
             reportReviewModelConfigId = settings.reportReviewModelConfigId,
+            moderationFallbackModelConfigId = settings.moderationFallbackModelConfigId,
             feedTuningJson = settings.feedTuningJson,
             feedBackfillEnabled = settings.feedBackfillEnabled,
             feedBackfillMaxPerAdjustment = settings.feedBackfillMaxPerAdjustment,

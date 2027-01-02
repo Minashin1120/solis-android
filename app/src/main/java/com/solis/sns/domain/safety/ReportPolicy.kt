@@ -248,10 +248,14 @@ object ReportPolicy {
         return p.coerceIn(0.0, 0.08)
     }
 
-    /** Retry delay for a pending review after [attempts] failed attempts. */
+    /** Maximum retry attempts for a pending AI report review before closing. */
+    const val MAX_REVIEW_ATTEMPTS = 6
+
+    /** Retry delay for a pending review after [attempts] failed attempts (1-indexed). */
     fun reviewRetryDelayMs(attempts: Int): Long {
         val base = 30L * 60 * 1000
-        val shifted = base shl attempts.coerceIn(0, 4)
+        val shift = (attempts - 1).coerceIn(0, 4)
+        val shifted = base shl shift
         return shifted.coerceAtMost(6L * 60 * 60 * 1000)
     }
 }

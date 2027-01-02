@@ -77,6 +77,7 @@ class SolisAppContainer(
     val roleRoutingManager = ModelRoleRoutingManager(
         llmConfigDao = database.llmConfigDao(),
         clock = clock,
+        onStaleBudgetPauseCheck = { quotaManager.healStaleBudgetPauses() },
     )
 
     val llmRouter = LlmRouter(
@@ -104,6 +105,9 @@ class SolisAppContainer(
                 title = "Solis 遮断: $route",
                 body = "$targetLabel へ送らず遮断しました ($category)。履歴は設定のモデレーション履歴で確認できます",
             )
+        },
+        moderationFallbackModelIdProvider = {
+            preferences.current().moderationFallbackModelConfigId
         },
     )
 
@@ -140,7 +144,17 @@ class SolisAppContainer(
         mediaStorage = mediaStorage,
         notificationHelper = notificationHelper,
         clock = clock,
-    )
+    ).also { service ->
+        safetyFlagService.reportAppealReviewer = { flag, post, author, images ->
+            service.reviewAppealForReportFlag(
+                flag = flag,
+                post = post,
+                author = author,
+                images = images,
+                settings = preferences.current(),
+            )
+        }
+    }
 
     val postAnalysisService = PostAnalysisService(
         postDao = database.postDao(),
@@ -150,6 +164,8 @@ class SolisAppContainer(
         mediaStorage = mediaStorage,
         clock = clock,
         safetyFlagService = safetyFlagService,
+        engagementDao = database.engagementDao(),
+        notificationHelper = notificationHelper,
     )
 
     val interactionTracker = InteractionTracker(

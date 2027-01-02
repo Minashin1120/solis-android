@@ -54,4 +54,17 @@ class SeenPostsTest {
             )
         }
     }
+
+    @Test
+    fun `clearPendingVisibility resets active timers without forgetting reported ids`() {
+        val tracker = SeenVisibilityTracker()
+        tracker.onSample(0L, setOf("p1"))
+        assertEquals(listOf("p1"), tracker.onSample(1_000L, setOf("p1")))
+        tracker.onSample(1_200L, setOf("p2"))
+        // Simulate tab switch or app pause.
+        tracker.clearPendingVisibility()
+        // Returning 2s later must not immediately mark p2 seen, nor re-report p1.
+        assertEquals(emptyList<String>(), tracker.onSample(3_200L, setOf("p1", "p2")))
+        assertEquals(listOf("p2"), tracker.onSample(4_200L, setOf("p1", "p2")))
+    }
 }

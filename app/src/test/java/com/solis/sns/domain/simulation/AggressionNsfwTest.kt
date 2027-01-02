@@ -71,6 +71,10 @@ class AggressionNsfwTest {
         assertTrue(ProviderSafetyPolicy.isRouteBlockedFamily(ProviderType.OPENROUTER, "openai/gpt-5"))
         assertTrue(ProviderSafetyPolicy.isRouteBlockedFamily(ProviderType.OPENROUTER, "anthropic/claude-x"))
         assertTrue(ProviderSafetyPolicy.isRouteBlockedFamily(ProviderType.OPENAI_COMPATIBLE, "my-gpt-clone"))
+        assertTrue(ProviderSafetyPolicy.isRouteBlockedFamily(ProviderType.OPENAI_COMPATIBLE, "o1-mini"))
+        assertTrue(ProviderSafetyPolicy.isRouteBlockedFamily(ProviderType.OPENAI_COMPATIBLE, "o3-mini"))
+        assertTrue(ProviderSafetyPolicy.isRouteBlockedFamily(ProviderType.OPENAI_COMPATIBLE, "o4-mini"))
+        assertTrue(ProviderSafetyPolicy.isRouteBlockedFamily(ProviderType.OPENAI_COMPATIBLE, "chatgpt-4o-latest"))
         assertFalse(ProviderSafetyPolicy.isRouteBlockedFamily(ProviderType.XAI_GROK, "grok-4"))
         assertFalse(ProviderSafetyPolicy.isRouteBlockedFamily(ProviderType.OPENROUTER, "x-ai/grok-4"))
     }

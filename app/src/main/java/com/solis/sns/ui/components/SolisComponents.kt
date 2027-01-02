@@ -866,7 +866,9 @@ private fun PostMediaGrid(mediaPaths: List<String>, adultBlurred: Boolean = fals
     // Tapping a blurred image opens it enlarged directly (no separate
     // reveal step); the body text above is never blurred.
     val blurImages = adultBlurred && LocalAdultImageBlurEnabled.current
-    val adultBlurModifier = if (blurImages) Modifier.blur(12.dp) else Modifier
+    val useRenderBlur = blurImages &&
+        android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.S
+    val adultBlurModifier = if (useRenderBlur) Modifier.blur(12.dp) else Modifier
     val imageDescription = if (blurImages) "成人向け画像（タップで拡大表示）" else "添付画像（タップで拡大）"
     Box {
     when (shown.size) {
@@ -959,6 +961,17 @@ private fun PostMediaGrid(mediaPaths: List<String>, adultBlurred: Boolean = fals
         }
     }
     if (blurImages) {
+        if (!useRenderBlur) {
+            // Modifier.blur() is a no-op below Android 12 (API 31); cover the
+            // media bounds with an opaque scrim so adult images stay hidden.
+            Box(
+                modifier = Modifier
+                    .matchParentSize()
+                    .clip(outerShape)
+                    .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.96f))
+                    .clickable { viewerIndex = 0 },
+            )
+        }
         Text(
             text = "成人向け画像（タップで拡大表示）",
             style = MaterialTheme.typography.labelMedium,

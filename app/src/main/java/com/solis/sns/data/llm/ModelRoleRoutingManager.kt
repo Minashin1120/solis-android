@@ -30,6 +30,7 @@ class ModelRoleRoutingManager(
     private val llmConfigDao: LlmConfigDao,
     private val clock: Clock,
     private val random: Random = Random.Default,
+    private val onStaleBudgetPauseCheck: (suspend () -> Int)? = null,
 ) {
     private val json = Json { ignoreUnknownKeys = true }
     private val roundRobinCounters = ConcurrentHashMap<String, AtomicInteger>()
@@ -166,7 +167,17 @@ class ModelRoleRoutingManager(
         excludeRouteBlockedFamilies: Boolean = false,
     ): ResolvedModelTarget? {
         val now = clock.nowMs()
-        val activeProviders = llmConfigDao.getAllProviders()
+        var allProviders = llmConfigDao.getAllProviders()
+        val hasBudgetPaused = allProviders.any { p ->
+            p.isEnabled && p.budgetPausedUntilEpochMs != null && p.budgetPausedUntilEpochMs > now
+        }
+        if (hasBudgetPaused && onStaleBudgetPauseCheck != null) {
+            val healed = runCatching { onStaleBudgetPauseCheck.invoke() }.getOrDefault(0)
+            if (healed > 0) {
+                allProviders = llmConfigDao.getAllProviders()
+            }
+        }
+        val activeProviders = allProviders
             .filter { p -> p.isEnabled && (p.budgetPausedUntilEpochMs == null || p.budgetPausedUntilEpochMs <= now) }
             .associateBy { it.id }
 

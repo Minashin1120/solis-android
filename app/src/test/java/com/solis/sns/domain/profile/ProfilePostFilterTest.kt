@@ -89,15 +89,17 @@ class ProfilePostFilterTest {
     }
 
     @Test
-    fun `repost of safety-hidden original is not shown on posts tab`() {
+    fun `repost of safety-hidden or deleted original is not shown on posts tab`() {
         val posts = listOf(
             post("hidden_original", "other", hidden = true),
             post("repost_hidden", "me", repostOf = "hidden_original"),
             post("repost_missing_original", "me", repostOf = "gone"),
+            post("visible_original", "other", hidden = false),
+            post("repost_visible", "me", repostOf = "visible_original"),
         )
 
         assertEquals(
-            listOf("repost_missing_original"),
+            listOf("repost_visible"),
             ProfilePostFilter.postsForTab(posts, "me", ProfilePostTab.POSTS).map { it.id },
         )
     }

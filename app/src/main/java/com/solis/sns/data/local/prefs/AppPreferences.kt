@@ -93,6 +93,12 @@ data class SolisSettings(
      * to the post-text-analysis role model.
      */
     val reportReviewModelConfigId: String? = null,
+    /**
+     * Fallback moderation model used when the primary SAFETY_MODERATION model
+     * fails (e.g. HTTP 401/403 1-strike pause or transport error). Null falls
+     * back automatically to another enabled moderation model when available.
+     */
+    val moderationFallbackModelConfigId: String? = null,
     /** Active prompt-derived feed tuning (FeedTuningState JSON); user operation state. */
     val feedTuningJson: String = "",
     /** Generate backdated posts when a tuning matches too few existing posts. */
@@ -199,6 +205,7 @@ class AppPreferences(
             settingsChatModelConfigId = prefs[KEY_SETTINGS_CHAT_MODEL_ID],
             feedPromptModelConfigId = prefs[KEY_FEED_PROMPT_MODEL_ID],
             reportReviewModelConfigId = prefs[KEY_REPORT_REVIEW_MODEL_ID],
+            moderationFallbackModelConfigId = prefs[KEY_MODERATION_FALLBACK_MODEL_ID],
             feedTuningJson = prefs[KEY_FEED_TUNING_JSON] ?: "",
             feedBackfillEnabled = prefs[KEY_FEED_BACKFILL_ENABLED] ?: true,
             feedBackfillMaxPerAdjustment = (prefs[KEY_FEED_BACKFILL_MAX] ?: 5).coerceIn(0, 20),
@@ -291,6 +298,12 @@ class AppPreferences(
             } else {
                 prefs[KEY_REPORT_REVIEW_MODEL_ID] = reportReviewModelId
             }
+            val moderationFallbackModelId = updated.moderationFallbackModelConfigId
+            if (moderationFallbackModelId == null) {
+                prefs.remove(KEY_MODERATION_FALLBACK_MODEL_ID)
+            } else {
+                prefs[KEY_MODERATION_FALLBACK_MODEL_ID] = moderationFallbackModelId
+            }
             prefs[KEY_FEED_TUNING_JSON] = updated.feedTuningJson
             prefs[KEY_FEED_BACKFILL_ENABLED] = updated.feedBackfillEnabled
             prefs[KEY_FEED_BACKFILL_MAX] = updated.feedBackfillMaxPerAdjustment
@@ -330,9 +343,9 @@ class AppPreferences(
 
     /**
      * Phone-side relay secret. Stored only in the encrypted on-device preference
-     * (AndroidKeyStore cipher), never in SolisSettings and never exported
-     * (neither plain nor password-encrypted backups). It is bound to the relay
-     * URL origin and cleared when the host changes or settings are imported.
+     * (AndroidKeyStore cipher), never in SolisSettings; it is included only in
+     * password-encrypted backups when [com.solis.sns.data.DataCategory.SECRETS]
+     * is selected, and cleared when the relay URL origin changes.
      */
     suspend fun getMcpRelaySecret(): String {
         val encrypted = dataStore.data.first()[KEY_MCP_RELAY_SECRET_ENC] ?: return ""
@@ -372,6 +385,22 @@ class AppPreferences(
 
     suspend fun resetAllPreferences() {
         dataStore.edit { it.clear() }
+    }
+
+    /**
+     * Resets app settings while preserving device-local secrets stored in the
+     * same DataStore ([KEY_DEVICE_INSTANCE_ID_ENC], [KEY_MCP_RELAY_SECRET_ENC]).
+     * Used when resetting [com.solis.sns.data.DataCategory.APP_SETTINGS]
+     * without [com.solis.sns.data.DataCategory.SECRETS].
+     */
+    suspend fun resetAppSettingsOnly() {
+        dataStore.edit { prefs ->
+            val keptInstanceId = prefs[KEY_DEVICE_INSTANCE_ID_ENC]
+            val keptRelaySecret = prefs[KEY_MCP_RELAY_SECRET_ENC]
+            prefs.clear()
+            if (keptInstanceId != null) prefs[KEY_DEVICE_INSTANCE_ID_ENC] = keptInstanceId
+            if (keptRelaySecret != null) prefs[KEY_MCP_RELAY_SECRET_ENC] = keptRelaySecret
+        }
     }
 
     companion object {
@@ -426,6 +455,7 @@ class AppPreferences(
         private val KEY_SETTINGS_CHAT_MODEL_ID = stringPreferencesKey("settings_chat_model_config_id")
         private val KEY_FEED_PROMPT_MODEL_ID = stringPreferencesKey("feed_prompt_model_config_id")
         private val KEY_REPORT_REVIEW_MODEL_ID = stringPreferencesKey("report_review_model_config_id")
+        private val KEY_MODERATION_FALLBACK_MODEL_ID = stringPreferencesKey("moderation_fallback_model_config_id")
         private val KEY_FEED_TUNING_JSON = stringPreferencesKey("feed_tuning_json")
         private val KEY_FEED_BACKFILL_ENABLED = booleanPreferencesKey("feed_backfill_enabled")
         private val KEY_FEED_BACKFILL_MAX = intPreferencesKey("feed_backfill_max")

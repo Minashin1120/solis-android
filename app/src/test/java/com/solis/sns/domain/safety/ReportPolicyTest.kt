@@ -242,7 +242,9 @@ class ReportPolicyTest {
 
     @Test
     fun `review retry delay backs off and caps`() {
-        assertEquals(60L * 60 * 1000, ReportPolicy.reviewRetryDelayMs(1))
+        assertEquals(6, ReportPolicy.MAX_REVIEW_ATTEMPTS)
+        assertEquals(30L * 60 * 1000, ReportPolicy.reviewRetryDelayMs(1))
+        assertEquals(60L * 60 * 1000, ReportPolicy.reviewRetryDelayMs(2))
         assertTrue(ReportPolicy.reviewRetryDelayMs(3) > ReportPolicy.reviewRetryDelayMs(1))
         assertEquals(6L * 60 * 60 * 1000, ReportPolicy.reviewRetryDelayMs(10))
     }

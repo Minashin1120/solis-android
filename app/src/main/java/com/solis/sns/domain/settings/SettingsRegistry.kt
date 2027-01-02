@@ -667,7 +667,7 @@ object SettingsRegistry {
             key = "appUpdateAutoCheckEnabled",
             category = SettingCategory.UPDATE,
             nameJa = "アプリ更新を自動確認",
-            descriptionJa = "アプリの起動時にGitHub Releasesの最新版を確認し、バックグラウンドから戻ったときも前回成功から1時間以上経っていれば再確認します。失敗した場合は間隔を空けて自動で再試行します。新しいバージョンが見つかるとダイアログで知らせます（同じバージョンは一度だけ）。ダウンロードとインストールは自動では行いません",
+            descriptionJa = "アプリの起動時にGitHub Releasesの最新版を確認し、バックグラウンドから戻ったときも前回成功から5分以上経っていれば再確認します。失敗した場合は間隔を空けて自動で再試行します。新しいバージョンが見つかるとダイアログで知らせます（同じバージョンは一度だけ）。ダウンロードとインストールは自動では行いません",
             get = { it.appUpdateAutoCheckEnabled },
             set = { s, v -> s.copy(appUpdateAutoCheckEnabled = v) },
         ))

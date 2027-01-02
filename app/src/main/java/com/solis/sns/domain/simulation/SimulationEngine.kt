@@ -144,6 +144,8 @@ class SimulationEngine(
         // notification (anger drawn from persona traits, metadata only).
         if (!pastDeadline()) {
             runCatching { reportService?.processPendingReports(settings) }
+        }
+        if (!pastDeadline()) {
             postsCreated += processPendingReportReactions(settings, manualTrigger = manualTrigger)
         }
 
@@ -159,7 +161,7 @@ class SimulationEngine(
                 ActivityPacePolicy.spec(settings.activityPace).residentGrowthChance
             else -> 0.0
         }
-        if (currentAiCount < settings.maxAiResidents && random.nextDouble() < growthChance) {
+        if (!pastDeadline() && currentAiCount < settings.maxAiResidents && random.nextDouble() < growthChance) {
             val created = accountGenerator.generateAccountIfUnderCap(
                 settings = settings,
                 seedTopicFromSearch = pickedSearchEntry?.query,
@@ -176,7 +178,12 @@ class SimulationEngine(
         val autonomousAis = allAccounts.filter { !it.isHumanOwner && !it.isExternalAgent && !it.isBlocked }
         if (autonomousAis.isEmpty()) {
             preferences.update { it.copy(lastSimulationEpochMs = now) }
-            return SimulationCycleReport(accountsCreated = accountsCreated, pendingAnalyzed = analyzed, reportsCreated = reportsCreated)
+            return SimulationCycleReport(
+                accountsCreated = accountsCreated,
+                pendingAnalyzed = analyzed,
+                reportsCreated = reportsCreated,
+                timedOut = pastDeadline(),
+            )
         }
 
         // Filter AIs active at current hour when time-of-day sync is enabled
@@ -281,10 +288,12 @@ class SimulationEngine(
                     personaEvolution?.notInterestedIds(ai) ?: emptySet(),
                 seenPostIds = residentSeenPostIds,
             )
-            if (browseMode == AiBrowseMode.FOR_YOU && browsedFeed.isNotEmpty()) {
-                // The whole sample enters the resident's generation
-                // context, so the whole sample counts as seen — not just
-                // the reaction target picked from its head.
+
+            // Action A: Original post (always if timeline empty, otherwise pace probability)
+            val willRunActionA = recentPosts.isEmpty() || random.nextDouble() < paceSpec.originalPostProbability
+            if (willRunActionA && browseMode == AiBrowseMode.FOR_YOU && browsedFeed.isNotEmpty()) {
+                // Only mark the whole browse sample seen when it is actually
+                // passed to the model as surroundingPosts in Action A.
                 runCatching {
                     algorithmDao?.insertSeenPosts(
                         browsedFeed.map { scored ->
@@ -298,9 +307,7 @@ class SimulationEngine(
                     )
                 }
             }
-
-            // Action A: Original post (always if timeline empty, otherwise pace probability)
-            if (recentPosts.isEmpty() || random.nextDouble() < paceSpec.originalPostProbability) {
+            if (willRunActionA) {
                 val searchTopic = if (accountsCreated == 0) pickedSearchEntry?.query else null
                 val newPost = contentGenerator.generateOriginalPost(
                     author = ai,
@@ -343,6 +350,20 @@ class SimulationEngine(
                 }
             }
             if (topCandidate != null) {
+                if (!willRunActionA && browseMode == AiBrowseMode.FOR_YOU) {
+                    runCatching {
+                        algorithmDao?.insertSeenPosts(
+                            listOf(
+                                SeenPostEntity(
+                                    viewerId = ai.id,
+                                    postId = topCandidate.post.id,
+                                    authorId = topCandidate.post.authorId,
+                                    seenAt = now,
+                                ),
+                            ),
+                        )
+                    }
+                }
                 val targetPost = topCandidate.post
                 val targetAuthor = topCandidate.author
                 val ageMs = now - targetPost.createdAt

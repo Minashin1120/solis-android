@@ -72,6 +72,7 @@ sealed class ExtendedApply {
     object SettingsChatModel : ExtendedApply()
     object FeedPromptModel : ExtendedApply()
     object ReportReviewModel : ExtendedApply()
+    object ModerationFallbackModel : ExtendedApply()
 }
 
 /** One dynamic setting: a synthesized descriptor plus how to apply it. */
@@ -336,6 +337,24 @@ object ExtendedSettings {
             ),
             currentValue = SettingValue.EnumVal(settings.reportReviewModelConfigId ?: "NONE"),
             apply = ExtendedApply.ReportReviewModel,
+        )
+
+        // --- Moderation fallback model ---
+        val moderationModels = eligibleModels(ModelRole.SAFETY_MODERATION, snapshot.providers, snapshot.models)
+        result += ExtendedSettingDescriptor(
+            descriptor = descriptor(
+                key = "moderationFallbackModelConfigId",
+                category = SettingCategory.MODERATION,
+                nameJa = "モデレーションのフォールバックモデル",
+                descriptionJa = "主のモデレーションAPIがHTTP 401/403（1-Strike停止）や通信失敗で使えないときにフォールバックするモデレーションモデル。NONEで未選択（他の有効なモデレーションモデルがあれば自動フォールバック）",
+                type = SettingType.ENUM,
+                danger = SettingDanger.CONFIRM,
+                currentValue = SettingValue.EnumVal(settings.moderationFallbackModelConfigId ?: "NONE"),
+                options = listOf(SettingOption("NONE", "未選択（自動フォールバック）")) +
+                    moderationModels.map { SettingOption(it.id, modelLabel(it, providerById)) },
+            ),
+            currentValue = SettingValue.EnumVal(settings.moderationFallbackModelConfigId ?: "NONE"),
+            apply = ExtendedApply.ModerationFallbackModel,
         )
 
         // --- Per-role model assignments (all 8 roles) ---
@@ -927,6 +946,19 @@ object ExtendedSettings {
                 settings.reportReviewModelConfigId,
                 "。未選択時は投稿テキスト分析の役割モデルへフォールバック",
             )
+            val fallbackModId = settings.moderationFallbackModelConfigId
+            if (fallbackModId.isNullOrBlank()) {
+                add(
+                    "- モデレーションのフォールバックモデル (moderationFallbackModelConfigId): " +
+                        "未選択（未設定。主モデレーション失敗時は他の有効なモデレーションモデルがあれば自動フォールバック）",
+                )
+            } else {
+                ineligibilityReason(
+                    ModelRole.SAFETY_MODERATION, fallbackModId, snapshot,
+                )?.let { reason ->
+                    add("- モデレーションのフォールバックモデル (moderationFallbackModelConfigId): 選択ID=$fallbackModId は$reason")
+                }
+            }
             val assignmentByRoleForUnset = snapshot.assignments.associateBy { it.role }
             for (role in ModelRole.ALL) {
                 val assignment = assignmentByRoleForUnset[role]

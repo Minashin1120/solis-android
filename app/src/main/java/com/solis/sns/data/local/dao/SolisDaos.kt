@@ -495,6 +495,9 @@ interface AlgorithmDao {
     @Query("SELECT postId FROM seen_posts WHERE viewerId = :viewerId")
     fun observeSeenPostIds(viewerId: String): Flow<List<String>>
 
+    @Query("SELECT EXISTS(SELECT 1 FROM seen_posts WHERE viewerId = :viewerId)")
+    fun observeHasSeenPosts(viewerId: String): Flow<Boolean>
+
     @Query("SELECT * FROM seen_posts ORDER BY seenAt ASC")
     suspend fun getAllSeenPosts(): List<SeenPostEntity>
 

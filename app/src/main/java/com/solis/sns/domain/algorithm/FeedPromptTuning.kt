@@ -315,7 +315,7 @@ object FeedPromptTuning {
         val reply = runCatching {
             json.decodeFromString<FeedTuningReply>(text.substring(start, end + 1))
         }.getOrNull() ?: return null
-        if (reply.rules.isNotEmpty() || reply.clearAll) return null
+        if (reply.rules.isNotEmpty() || reply.clearAll || reply.removeRuleIndexes.isNotEmpty()) return null
         return reply.answerJa.trim().takeIf { it.isNotEmpty() }?.take(2000)
     }
 
@@ -363,7 +363,6 @@ object FeedPromptTuning {
                 updatedAtMs = nowMs,
             )
         }
-        if (newRules.isEmpty() && reply.removeRuleIndexes.isEmpty()) return null
         return FeedTuningState(
             summaryJa = reply.summaryJa.take(120),
             sourcePrompt = sourcePrompt.take(1000),

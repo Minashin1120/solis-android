@@ -50,6 +50,12 @@ enum class SafetyAppealOutcomeType {
     NOT_FOUND,
 }
 
+data class SafetyAppealReviewResult(
+    /** true = overturn, false = uphold, null = unavailable (consumes no appeal). */
+    val decision: Boolean?,
+    val detail: String,
+)
+
 data class SafetyAppealResult(
     val type: SafetyAppealOutcomeType,
     val flag: SafetyFlagEntity? = null,
@@ -123,6 +129,17 @@ class SafetyFlagService(
     private val clock: Clock,
     private val json: Json = Json { ignoreUnknownKeys = true },
 ) {
+    /**
+     * Re-review hook for [SafetyFlagSource.REPORT] flags, wired by the app
+     * container to [ReportService.reviewAppealForReportFlag] so report flags
+     * are re-judged with the report-review model and author context rather
+     * than the coarse severe-only moderation endpoint.
+     */
+    @Volatile
+    var reportAppealReviewer: (
+        suspend (SafetyFlagEntity, PostEntity, AccountEntity, List<LlmImageInput>) -> SafetyAppealReviewResult
+    )? = null
+
     // Serializes flag recording and appeals so concurrent analysis of the
     // same post cannot create duplicate flags/notifications, and an appeal
     // overturn cannot race a re-flag for the same reason.
@@ -326,6 +343,17 @@ class SafetyFlagService(
         val decision: Boolean? = if (!local.allowed) {
             // Never send a locally-blocked body to an external API for appeal.
             false
+        } else if (flag.source == SafetyFlagSource.REPORT) {
+            val reviewer = reportAppealReviewer
+            val flagAuthor = accountDao.getById(flag.authorAccountId)
+            if (reviewer == null || flagAuthor == null) {
+                appealDetail = "通報再審査モデルが利用できません"
+                null
+            } else {
+                val reviewed = reviewer(flag, post, flagAuthor, appealImages)
+                appealDetail = reviewed.detail
+                reviewed.decision
+            }
         } else if (router == null) {
             null
         } else {
@@ -357,11 +385,16 @@ class SafetyFlagService(
                 updatedAt = attemptAt,
             )
             safetyFlagDao.upsert(attemptedFlag)
+            val unavailableMessage = if (flag.source == SafetyFlagSource.REPORT) {
+                "通報の再審査用モデルが利用できないため、今は再審査できません（申し立て回数は消費されていません）"
+            } else {
+                "再審査用モデレーションが未設定のため、今は再審査できません（申し立て回数は消費されていません）"
+            }
             return@withLock SafetyAppealResult(
                 SafetyAppealOutcomeType.UNAVAILABLE,
                 flag = attemptedFlag,
                 post = post,
-                message = "再審査用モデレーションが未設定のため、今は再審査できません（申し立て回数は消費されていません）",
+                message = unavailableMessage,
             )
         }
 

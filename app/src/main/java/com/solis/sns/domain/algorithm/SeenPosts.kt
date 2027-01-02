@@ -56,6 +56,11 @@ class SeenVisibilityTracker(
         return newlySeen
     }
 
+    /** Clears in-progress visibility clocks (e.g. on tab switch or app pause) while keeping reported IDs. */
+    fun clearPendingVisibility() {
+        visibleSinceMs.clear()
+    }
+
     fun reset() {
         visibleSinceMs.clear()
         reportedIds.clear()

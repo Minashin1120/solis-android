@@ -169,6 +169,42 @@ class AppUpdateManagerTest {
         assertEquals(AppUpdateUiState.Available(release), manager.state.value)
     }
 
+    @Test
+    fun `manual check is blocked while another check is in progress`() = runTest {
+        val clock = FakeClock(1_000L)
+        var calls = 0
+        val gate = kotlinx.coroutines.CompletableDeferred<AppRelease>()
+        val manager = AppUpdateManager(
+            currentVersionName = "1.0.1",
+            clock = clock,
+            fetchLatestRelease = {
+                calls++
+                gate.await()
+            },
+            fetchReleaseHistory = { emptyList() },
+            downloadAndVerify = { _, _, _ -> File("unused.apk") },
+            updateDirectoryProvider = { File(".") },
+            isAutoCheckEnabled = { true },
+            getLastNotifiedVersion = { "" },
+            setLastNotifiedVersion = { },
+            scope = backgroundScope,
+        )
+
+        manager.maybeAutoCheck(isLaunch = true)
+        runCurrent()
+        assertEquals(AppUpdateUiState.Checking, manager.state.value)
+        assertEquals(1, calls)
+
+        // Manual check while already checking must be blocked.
+        manager.checkForUpdate(manual = true)
+        runCurrent()
+        assertEquals(1, calls)
+
+        gate.complete(sampleRelease("1.0.2"))
+        runCurrent()
+        assertEquals(AppUpdateUiState.Available(sampleRelease("1.0.2")), manager.state.value)
+    }
+
     private fun sampleRelease(version: String): AppRelease {
         val parsed = AppVersion.parse(version)!!
         return AppRelease(

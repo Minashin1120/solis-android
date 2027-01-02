@@ -152,6 +152,19 @@ fun SettingsScreen(
     }
     val selectedReportReviewModel =
         reportReviewModels.firstOrNull { it.id == settings.reportReviewModelConfigId }
+    var moderationFallbackMenuExpanded by remember { mutableStateOf(false) }
+    val moderationFallbackModels = remember(models, providers) {
+        val activeProviderIds = providers
+            .filter { it.isEnabled && it.circuitBrokenReason == null && it.encryptedApiKey.isNotBlank() }
+            .map { it.id }
+            .toSet()
+        models.filter {
+            it.providerId in activeProviderIds && it.isEnabled &&
+                it.modelCapability == ModelCapability.MODERATION
+        }
+    }
+    val selectedModerationFallbackModel =
+        moderationFallbackModels.firstOrNull { it.id == settings.moderationFallbackModelConfigId }
 
     val filteredDescriptors = remember(searchQuery) { SettingsRegistry.filterSettings(searchQuery) }
     val filteredNavItems = remember(searchQuery) { SettingsRegistry.filterNavItems(searchQuery) }
@@ -372,6 +385,68 @@ fun SettingsScreen(
                                             onClick = {
                                                 viewModel.selectReportReviewModel(model.id)
                                                 reportModelMenuExpanded = false
+                                            },
+                                        )
+                                    }
+                                }
+                            }
+                            HorizontalDivider(modifier = Modifier.padding(vertical = 4.dp))
+                            Text(
+                                "モデレーションのフォールバックモデル",
+                                style = MaterialTheme.typography.titleSmall,
+                            )
+                            Text(
+                                "主のモデレーションAPIがHTTP 401/403（1-Strike停止）や通信失敗で使えないときに" +
+                                    "切り替えるモデレーションモデルです。未選択の場合は他に有効な" +
+                                    "モデレーションモデルがあれば自動でフォールバックします。",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                            Box(modifier = Modifier.fillMaxWidth()) {
+                                OutlinedButton(
+                                    onClick = { moderationFallbackMenuExpanded = true },
+                                    modifier = Modifier.fillMaxWidth(),
+                                ) {
+                                    Text(
+                                        selectedModerationFallbackModel?.let { m ->
+                                            val prov = providerById[m.providerId]?.displayName
+                                                ?: m.providerId
+                                            "${m.displayName} ($prov)"
+                                        } ?: if (moderationFallbackModels.isEmpty()) {
+                                            "利用可能なモデレーションモデルがありません"
+                                        } else {
+                                            "未選択（自動フォールバック）"
+                                        },
+                                    )
+                                }
+                                DropdownMenu(
+                                    expanded = moderationFallbackMenuExpanded,
+                                    onDismissRequest = { moderationFallbackMenuExpanded = false },
+                                ) {
+                                    DropdownMenuItem(
+                                        text = { Text("未選択（自動フォールバック）") },
+                                        onClick = {
+                                            viewModel.selectModerationFallbackModel(null)
+                                            moderationFallbackMenuExpanded = false
+                                        },
+                                    )
+                                    moderationFallbackModels.forEach { model ->
+                                        val prov = providerById[model.providerId]?.displayName
+                                            ?: model.providerId
+                                        DropdownMenuItem(
+                                            text = {
+                                                Column {
+                                                    Text(model.displayName)
+                                                    Text(
+                                                        "$prov / ${model.modelId}",
+                                                        style = MaterialTheme.typography.labelSmall,
+                                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                    )
+                                                }
+                                            },
+                                            onClick = {
+                                                viewModel.selectModerationFallbackModel(model.id)
+                                                moderationFallbackMenuExpanded = false
                                             },
                                         )
                                     }

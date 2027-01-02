@@ -119,6 +119,19 @@ class FeedPromptTuningTest {
     }
 
     @Test
+    fun `parseAnswer returns null when removeRuleIndexes is non-empty even with answerJa`() {
+        val replyJson = """{"summaryJa":"ルールを削除","answerJa":"0番のルールを外します","removeRuleIndexes":[0],"rules":[]}"""
+        assertNull(FeedPromptTuning.parseAnswer(replyJson))
+        val existing = FeedTuningState(
+            rules = listOf(FeedTuningRule(keywords = listOf("猫"), mode = FeedTuningMode.BOOST)),
+            updatedAtMs = now,
+        )
+        val parsed = FeedPromptTuning.parseReply(replyJson, "猫のルールを消して", now, existing)
+        assertNotNull(parsed)
+        assertTrue(parsed!!.rules.isEmpty())
+    }
+
+    @Test
     fun `exclude and suppress bend ranking`() {
         val ranked = listOf(
             scored("1", "愚痴ばかり", 3.0),

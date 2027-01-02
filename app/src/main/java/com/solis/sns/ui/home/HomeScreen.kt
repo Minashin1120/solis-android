@@ -105,7 +105,8 @@ fun HomeScreen(
     val topicAffinities by viewModel.topicAffinities.collectAsState()
     val authorAffinities by viewModel.authorAffinities.collectAsState()
     val notInterestedPosts by viewModel.notInterestedPosts.collectAsState()
-    val ownerSeenPostIds by viewModel.ownerSeenPostIds.collectAsState()
+    val hasOwnerSeenPosts by viewModel.hasOwnerSeenPosts.collectAsState()
+    val feedSessionGeneration by viewModel.feedSessionGeneration.collectAsState()
     val hiddenNotInterestedIds by viewModel.hiddenNotInterestedPostIds.collectAsState()
     val feedCache by viewModel.homeFeedCache.collectAsState()
     val coroutineScope = rememberCoroutineScope()
@@ -241,6 +242,22 @@ fun HomeScreen(
     // candidates at the next pull-to-refresh. Following/Global never
     // record seen, so browsing them cannot burn recommendations.
     val seenTracker = remember { SeenVisibilityTracker() }
+    LaunchedEffect(feedSessionGeneration) {
+        seenTracker.reset()
+    }
+    val lifecycleOwner = androidx.lifecycle.compose.LocalLifecycleOwner.current
+    DisposableEffect(selectedTab, lifecycleOwner) {
+        val observer = androidx.lifecycle.LifecycleEventObserver { _, event ->
+            if (event == androidx.lifecycle.Lifecycle.Event.ON_PAUSE) {
+                seenTracker.clearPendingVisibility()
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose {
+            lifecycleOwner.lifecycle.removeObserver(observer)
+            seenTracker.clearPendingVisibility()
+        }
+    }
     // The sampling loop outlives recompositions; read the latest maps
     // through updated-state holders instead of stale captures.
     val currentPostsById by rememberUpdatedState(postsById)
@@ -419,7 +436,7 @@ fun HomeScreen(
                         Text(
                             text = when {
                                 selectedTab == 1 -> "フォロー中の投稿がありません"
-                                selectedTab == 0 && ownerSeenPostIds.isNotEmpty() ->
+                                selectedTab == 0 && hasOwnerSeenPosts ->
                                     "おすすめの未読投稿がありません"
                                 else -> "まだ投稿がありません"
                             },

@@ -40,6 +40,7 @@ class NotificationPresentationTest {
         assertEquals("フォロー", NotificationPresentation.label("FOLLOW", "はるのぶ"))
         assertEquals("安全フラグ", NotificationPresentation.label("SAFETY_FLAG", "はるのぶ"))
         assertEquals("異議申し立て結果", NotificationPresentation.label("SAFETY_APPEAL_RESULT", "はるのぶ"))
+        assertEquals("安全保護（分析スキップ）", NotificationPresentation.label("SAFETY_ANALYSIS_SKIPPED", "はるのぶ"))
         assertEquals("通報", NotificationPresentation.label("REPORT", "はるのぶ"))
         assertEquals("通報審査結果", NotificationPresentation.label("REPORT_RESULT", "はるのぶ"))
         assertEquals("通知", NotificationPresentation.label("UNKNOWN", "はるのぶ"))

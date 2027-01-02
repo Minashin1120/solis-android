@@ -234,6 +234,11 @@ class DataExportManager(
             },
             deviceInstanceId = if (includeSecrets) prefs.getOrCreateDeviceInstanceId() else null,
             mcpRelaySecret = if (includeSecrets) prefs.getMcpRelaySecret() else "",
+            feedTuningJson = if (DataCategory.ALGORITHM_LEARNING in categories) {
+                prefs.current().feedTuningJson
+            } else {
+                null
+            },
             settings = if (DataCategory.APP_SETTINGS in categories) {
                 ExportSettings.fromSettings(prefs.current())
             } else {
@@ -479,10 +484,14 @@ class DataExportManager(
                         if (payload.accounts.any { it.isHumanOwner }) {
                             db.accountDao().deleteHumanOwner()
                         }
+                        val keptAccountsById = db.accountDao().getAll().associateBy { it.id }
+                        val usedHandlesLower = keptAccountsById.values
+                            .map { it.handle.lowercase() }
+                            .toMutableSet()
                         // Enforce single human owner even if archive was manually edited
-                        var sawHuman = false
+                        var sawHuman = keptAccountsById.values.any { it.isHumanOwner }
                         val sanitizedAccounts = payload.accounts.map { acc ->
-                            if (acc.isHumanOwner) {
+                            val ownerNormalized = if (acc.isHumanOwner) {
                                 if (!sawHuman) {
                                     sawHuman = true
                                     acc
@@ -491,6 +500,17 @@ class DataExportManager(
                                 }
                             } else {
                                 acc
+                            }
+                            // Avoid SQLite REPLACE deleting a kept owner/external-agent row on @handle collision
+                            val keptSameId = keptAccountsById[ownerNormalized.id]
+                            val handleLower = ownerNormalized.handle.lowercase()
+                            if (keptSameId == null && handleLower in usedHandlesLower) {
+                                val uniqueHandle = deduplicateHandle(ownerNormalized.handle, usedHandlesLower)
+                                usedHandlesLower += uniqueHandle.lowercase()
+                                ownerNormalized.copy(handle = uniqueHandle)
+                            } else {
+                                usedHandlesLower += handleLower
+                                ownerNormalized
                             }
                         }
                         sanitizedAccounts.forEach {
@@ -683,19 +703,31 @@ class DataExportManager(
 
         if (secrets != null) {
             val prefs = requireNotNull(preferences)
+            val restoredTuning = secrets.feedTuningJson ?: secrets.settings?.feedTuningJson
             if (has(DataCategory.APP_SETTINGS)) {
                 secrets.settings?.let { exported ->
-                    prefs.update { exported.toSettings() }
+                    prefs.update { current ->
+                        exported.toSettings().copy(
+                            feedTuningJson = if (has(DataCategory.ALGORITHM_LEARNING)) {
+                                restoredTuning ?: exported.feedTuningJson
+                            } else {
+                                current.feedTuningJson
+                            },
+                        )
+                    }
                 }
+            } else if (has(DataCategory.ALGORITHM_LEARNING) && restoredTuning != null) {
+                prefs.update { it.copy(feedTuningJson = restoredTuning) }
             }
             if (has(DataCategory.SECRETS)) {
                 // Relay secret rides only inside the encrypted container.
                 // Restore after settings so a relay-host change during the
-                // settings update cannot clear it; older backups without the
-                // field clear any existing secret instead of carrying it over.
+                // settings update cannot clear it; on REPLACE_ALL older
+                // backups without the field clear any existing secret, while
+                // MERGE preserves an existing secret when the backup has none.
                 if (secrets.mcpRelaySecret.isNotBlank()) {
                     prefs.setMcpRelaySecret(secrets.mcpRelaySecret)
-                } else {
+                } else if (mode == ImportMode.REPLACE_ALL) {
                     prefs.clearMcpRelaySecret()
                 }
                 secrets.deviceInstanceId?.takeIf { it.isNotBlank() }?.let { instanceId ->
@@ -727,46 +759,84 @@ class DataExportManager(
         included: Set<DataCategory>,
     ) {
         val secretCipher = requireNotNull(cipher)
+        val existingProvidersById = db.llmConfigDao().getAllProviders().associateBy { it.id }
+        val existingModelsById = db.llmConfigDao().getAllModels().associateBy { it.id }
+        val existingRolesByRole = db.llmConfigDao().getAllRoleAssignments().associateBy { it.role }
+        val existingTokensById = db.mcpDao().getAllTokens().associateBy { it.id }
+        val existingAgentKeysById = db.mcpDao().getAllAgentKeys().associateBy { it.id }
+        val includeLlm = DataCategory.LLM_CONFIG in included
+        val includeSecrets = DataCategory.SECRETS in included
+
         if (mode == ImportMode.REPLACE_ALL) {
-            if (DataCategory.LLM_CONFIG in included) {
+            if (includeLlm) {
                 db.llmConfigDao().deleteAllRoleAssignments()
                 db.llmConfigDao().deleteAllModels()
                 db.llmConfigDao().deleteAllProviders()
             }
-            if (DataCategory.SECRETS in included) {
+            if (includeSecrets) {
                 db.mcpDao().deleteAllTokens()
                 db.mcpDao().deleteAllAgentKeys()
             }
         }
-        if (DataCategory.LLM_CONFIG in included || DataCategory.SECRETS in included) {
+
+        if (includeLlm) {
             secrets.providers.forEach { provider ->
-                db.llmConfigDao().upsertProvider(
-                    provider.toEntity(
-                        encryptedApiKey = if (provider.apiKey.isBlank()) {
-                            ""
+                val existing = existingProvidersById[provider.id]
+                if (mode == ImportMode.MERGE && existing != null) {
+                    // MERGE keeps existing provider config; only fill a missing API key when SECRETS is included.
+                    if (includeSecrets && existing.encryptedApiKey.isBlank() && provider.apiKey.isNotBlank()) {
+                        db.llmConfigDao().upsertProvider(
+                            existing.copy(encryptedApiKey = secretCipher.encrypt(provider.apiKey)),
+                        )
+                    }
+                } else {
+                    val encryptedKey = when {
+                        includeSecrets && provider.apiKey.isNotBlank() -> secretCipher.encrypt(provider.apiKey)
+                        includeSecrets -> ""
+                        else -> existing?.encryptedApiKey.orEmpty()
+                    }
+                    db.llmConfigDao().upsertProvider(provider.toEntity(encryptedApiKey = encryptedKey))
+                }
+            }
+            secrets.models.forEach { model ->
+                if (mode == ImportMode.REPLACE_ALL || model.id !in existingModelsById) {
+                    db.llmConfigDao().upsertModel(model.toEntity())
+                }
+            }
+            payload.roleAssignments.forEach { assignment ->
+                if (mode == ImportMode.REPLACE_ALL || assignment.role !in existingRolesByRole) {
+                    db.llmConfigDao().upsertRoleAssignment(assignment)
+                }
+            }
+        } else if (includeSecrets) {
+            // SECRETS without LLM_CONFIG: update API keys on matching providers
+            // without overwriting existing provider settings (baseUrl, budgets, enabled state).
+            secrets.providers.forEach { provider ->
+                val existing = existingProvidersById[provider.id]
+                if (existing != null) {
+                    if (mode == ImportMode.REPLACE_ALL || existing.encryptedApiKey.isBlank()) {
+                        val encryptedKey = if (provider.apiKey.isBlank()) {
+                            if (mode == ImportMode.REPLACE_ALL) "" else existing.encryptedApiKey
                         } else {
                             secretCipher.encrypt(provider.apiKey)
-                        },
-                    ),
-                )
+                        }
+                        db.llmConfigDao().upsertProvider(existing.copy(encryptedApiKey = encryptedKey))
+                    }
+                }
             }
         }
-        if (DataCategory.LLM_CONFIG in included) {
-            secrets.models.forEach { db.llmConfigDao().upsertModel(it.toEntity()) }
-            payload.roleAssignments.forEach { db.llmConfigDao().upsertRoleAssignment(it) }
-        }
 
-        if (DataCategory.SECRETS in included) {
+        if (includeSecrets) {
             val knownAccountIds = db.accountDao().getAll().map { it.id }.toSet()
             secrets.mcpTokens.forEach { token ->
                 val bound = authorIdRemap[token.boundAccountId] ?: token.boundAccountId
-                if (bound in knownAccountIds) {
+                if (bound in knownAccountIds && (mode == ImportMode.REPLACE_ALL || token.id !in existingTokensById)) {
                     db.mcpDao().upsertToken(token.toEntity(boundAccountId = bound))
                 }
             }
             secrets.mcpAgentKeys.forEach { key ->
                 val bound = authorIdRemap[key.boundAccountId] ?: key.boundAccountId
-                if (bound in knownAccountIds) {
+                if (bound in knownAccountIds && (mode == ImportMode.REPLACE_ALL || key.id !in existingAgentKeysById)) {
                     db.mcpDao().upsertAgentKey(key.toEntity(boundAccountId = bound))
                 }
             }

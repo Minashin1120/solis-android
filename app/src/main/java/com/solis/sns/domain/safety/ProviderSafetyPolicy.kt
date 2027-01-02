@@ -118,17 +118,20 @@ object ProviderSafetyPolicy {
         }
     }
 
+    private val OPENAI_REASONING_ID_REGEX = Regex("(^|[/:-])(o[134])($|[-_.:])")
+
     /**
      * Families that must never receive content past light NSFW or rough
      * abuse: OpenAI and Anthropic, including OpenRouter upstream and
-     * custom endpoints whose model name is GPT/Claude family.
+     * custom endpoints whose model name is GPT/o1/o3/o4/ChatGPT/Claude family.
      */
     fun isRouteBlockedFamily(providerType: String, modelId: String): Boolean {
         val family = resolveUpstreamFamily(providerType, modelId)
         if (family == ProviderType.OPENAI || family == ProviderType.ANTHROPIC) return true
         val id = modelId.lowercase()
-        return id.contains("gpt-") || id.startsWith("gpt") || id.contains("claude") ||
-            id.contains("openai/") || id.contains("anthropic/")
+        return id.contains("gpt-") || id.startsWith("gpt") || id.contains("chatgpt") ||
+            id.contains("claude") || id.contains("openai/") || id.contains("anthropic/") ||
+            OPENAI_REASONING_ID_REGEX.containsMatchIn(id)
     }
 
     fun allowedSpiceArchetypesFor(

@@ -17,8 +17,11 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 
@@ -74,6 +77,9 @@ class AppUpdateManager(
         MutableStateFlow<ReleaseHistoryUiState>(ReleaseHistoryUiState.Idle)
     val releaseHistoryState: StateFlow<ReleaseHistoryUiState> = _releaseHistoryState.asStateFlow()
 
+    private val _messages = MutableSharedFlow<String>(extraBufferCapacity = 8)
+    val messages: SharedFlow<String> = _messages.asSharedFlow()
+
     // True while an update dialog flow (announce -> download -> install) is
     // in progress, so completion reopens the dialog even if it was closed
     // while downloading.
@@ -113,7 +119,15 @@ class AppUpdateManager(
     private fun startCheck(manual: Boolean, isLaunch: Boolean) {
         val previous: AppUpdateUiState
         synchronized(jobLock) {
-            if (activeJob?.isActive == true) return
+            // Block overlapping checks (including manual checks while an
+            // existing check is already running) so in-flight work is never
+            // clobbered or duplicated.
+            if (activeJob?.isActive == true || _state.value is AppUpdateUiState.Checking) {
+                if (manual) {
+                    _messages.tryEmit("更新を確認中です")
+                }
+                return
+            }
             previous = _state.value
             if (previous is AppUpdateUiState.Downloading ||
                 previous is AppUpdateUiState.Installing
@@ -301,100 +315,114 @@ class AppUpdateManager(
         }
     }
 
-    fun installDownloadedUpdate(context: Context, onMessage: (String) -> Unit) {
-        val (release, apkFile) = when (val current = _state.value) {
-            is AppUpdateUiState.ReadyToInstall -> current.release to current.apkFile
-            is AppUpdateUiState.Failed -> {
-                val failedRelease = current.release ?: return
-                val failedFile = current.downloadedApkFile ?: return
-                failedRelease to failedFile
-            }
-            else -> return
+    fun installDownloadedUpdate(
+        context: Context,
+        onMessage: ((String) -> Unit)? = null,
+    ) {
+        val emitMessage: (String) -> Unit = { msg ->
+            _messages.tryEmit(msg)
+            onMessage?.invoke(msg)
         }
-        _state.value = AppUpdateUiState.Installing(release, apkFile, 0f)
-        scope.launch {
-            val result = installApk(
-                context.applicationContext,
-                apkFile,
-                { fraction ->
-                    val current = _state.value
-                    if (current is AppUpdateUiState.Installing &&
-                        current.release == release
-                    ) {
-                        _state.value = current.copy(progressFraction = fraction)
-                    }
-                },
-                onOutcome@ { outcome ->
-                    // The session result can arrive before install()
-                    // returns; only the Installing state is ours to move.
-                    if (_state.value !is AppUpdateUiState.Installing) {
-                        return@onOutcome
-                    }
-                    when (outcome) {
-                        AppUpdateInstallOutcome.Success -> {
-                            // Android normally restarts the process into the
-                            // new version; this covers it not doing so.
-                            dialogSession = false
-                            _dialogVisible.value = false
-                            _state.value = AppUpdateUiState.Idle
-                            onMessage("更新が完了しました")
+        val (release, apkFile) = synchronized(jobLock) {
+            if (activeJob?.isActive == true) return
+            val target = when (val current = _state.value) {
+                is AppUpdateUiState.ReadyToInstall -> current.release to current.apkFile
+                is AppUpdateUiState.Failed -> {
+                    val failedRelease = current.release ?: return
+                    val failedFile = current.downloadedApkFile ?: return
+                    failedRelease to failedFile
+                }
+                else -> return
+            }
+            _state.value = AppUpdateUiState.Installing(target.first, target.second, 0f)
+            target
+        }
+        val appContext = context.applicationContext
+        synchronized(jobLock) {
+            activeJob = scope.launch {
+                val result = installApk(
+                    appContext,
+                    apkFile,
+                    { fraction ->
+                        val current = _state.value
+                        if (current is AppUpdateUiState.Installing &&
+                            current.release == release
+                        ) {
+                            _state.value = current.copy(progressFraction = fraction)
                         }
-                        AppUpdateInstallOutcome.Aborted -> {
-                            _state.value = AppUpdateUiState.Failed(
-                                message = "インストールがキャンセルされました",
-                                release = release,
-                                downloadedApkFile = apkFile,
-                            )
-                            if (dialogSession) {
-                                _dialogVisible.value = true
+                    },
+                    onOutcome@ { outcome ->
+                        // The session result can arrive before install()
+                        // returns; only the Installing state is ours to move.
+                        if (_state.value !is AppUpdateUiState.Installing) {
+                            return@onOutcome
+                        }
+                        when (outcome) {
+                            AppUpdateInstallOutcome.Success -> {
+                                // Android normally restarts the process into the
+                                // new version; this covers it not doing so.
+                                dialogSession = false
+                                _dialogVisible.value = false
+                                _state.value = AppUpdateUiState.Idle
+                                emitMessage("更新が完了しました")
+                            }
+                            AppUpdateInstallOutcome.Aborted -> {
+                                _state.value = AppUpdateUiState.Failed(
+                                    message = "インストールがキャンセルされました",
+                                    release = release,
+                                    downloadedApkFile = apkFile,
+                                )
+                                if (dialogSession) {
+                                    _dialogVisible.value = true
+                                }
+                            }
+                            is AppUpdateInstallOutcome.Failed -> {
+                                _state.value = AppUpdateUiState.Failed(
+                                    message = outcome.message,
+                                    release = release,
+                                    downloadedApkFile = apkFile,
+                                )
+                                if (dialogSession) {
+                                    _dialogVisible.value = true
+                                }
                             }
                         }
-                        is AppUpdateInstallOutcome.Failed -> {
-                            _state.value = AppUpdateUiState.Failed(
-                                message = outcome.message,
-                                release = release,
-                                downloadedApkFile = apkFile,
-                            )
-                            if (dialogSession) {
-                                _dialogVisible.value = true
-                            }
+                    },
+                )
+                // A terminal outcome may already have moved the state on.
+                if (_state.value !is AppUpdateUiState.Installing) return@launch
+                when (result) {
+                    AppUpdateInstallResult.Launched -> {
+                        // Legacy installer screen (Android 11 and below): its
+                        // result is not reported back, so stay ready to retry.
+                        dialogSession = false
+                        _dialogVisible.value = false
+                        _state.value = AppUpdateUiState.ReadyToInstall(release, apkFile)
+                        emitMessage("インストーラーを開きました。画面の指示に従って更新してください")
+                    }
+                    is AppUpdateInstallResult.SessionStarted -> {
+                        // Progress/outcome arrive through the callbacks; if
+                        // Android needs its confirmation screen it is launched
+                        // by the installer's status receiver.
+                        if (dialogSession) {
+                            _dialogVisible.value = true
                         }
                     }
-                },
-            )
-            // A terminal outcome may already have moved the state on.
-            if (_state.value !is AppUpdateUiState.Installing) return@launch
-            when (result) {
-                AppUpdateInstallResult.Launched -> {
-                    // Legacy installer screen (Android 11 and below): its
-                    // result is not reported back, so stay ready to retry.
-                    dialogSession = false
-                    _dialogVisible.value = false
-                    _state.value = AppUpdateUiState.ReadyToInstall(release, apkFile)
-                    onMessage("インストーラーを開きました。画面の指示に従って更新してください")
-                }
-                is AppUpdateInstallResult.SessionStarted -> {
-                    // Progress/outcome arrive through the callbacks; if
-                    // Android needs its confirmation screen it is launched
-                    // by the installer's status receiver.
-                    if (dialogSession) {
-                        _dialogVisible.value = true
+                    AppUpdateInstallResult.PermissionRequired -> {
+                        _state.value = AppUpdateUiState.Failed(
+                            message = "このアプリからAPKをインストールする許可が必要です。" +
+                                "下のボタンからAndroidの設定で「不明なアプリのインストール」を許可してください",
+                            release = release,
+                            downloadedApkFile = apkFile,
+                        )
                     }
-                }
-                AppUpdateInstallResult.PermissionRequired -> {
-                    _state.value = AppUpdateUiState.Failed(
-                        message = "このアプリからAPKをインストールする許可が必要です。" +
-                            "下のボタンからAndroidの設定で「不明なアプリのインストール」を許可してください",
-                        release = release,
-                        downloadedApkFile = apkFile,
-                    )
-                }
-                is AppUpdateInstallResult.Failed -> {
-                    _state.value = AppUpdateUiState.Failed(
-                        message = result.message,
-                        release = release,
-                        downloadedApkFile = apkFile,
-                    )
+                    is AppUpdateInstallResult.Failed -> {
+                        _state.value = AppUpdateUiState.Failed(
+                            message = result.message,
+                            release = release,
+                            downloadedApkFile = apkFile,
+                        )
+                    }
                 }
             }
         }

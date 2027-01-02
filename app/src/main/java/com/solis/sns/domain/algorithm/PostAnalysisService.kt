@@ -1,6 +1,7 @@
 package com.solis.sns.domain.algorithm
 
 import com.solis.sns.core.media.MediaStorage
+import com.solis.sns.core.notification.SolisNotificationHelper
 import com.solis.sns.core.time.Clock
 import com.solis.sns.core.time.TimeContext
 import com.solis.sns.data.llm.LlmImageInput
@@ -8,10 +9,12 @@ import com.solis.sns.data.llm.LlmMessage
 import com.solis.sns.data.llm.LlmRequest
 import com.solis.sns.data.llm.LlmRouter
 import com.solis.sns.data.local.dao.AccountDao
+import com.solis.sns.data.local.dao.EngagementDao
 import com.solis.sns.data.local.dao.PostAnalysisDao
 import com.solis.sns.data.local.dao.PostDao
 import com.solis.sns.data.local.entity.AnalysisStatus
 import com.solis.sns.data.local.entity.ModelRole
+import com.solis.sns.data.local.entity.NotificationEntity
 import com.solis.sns.data.local.entity.PostAnalysisEntity
 import com.solis.sns.data.local.entity.PostEntity
 import com.solis.sns.data.local.entity.SafetyStatus
@@ -132,6 +135,8 @@ class PostAnalysisService(
     private val mediaStorage: MediaStorage,
     private val clock: Clock,
     private val safetyFlagService: SafetyFlagService? = null,
+    private val engagementDao: EngagementDao? = null,
+    private val notificationHelper: SolisNotificationHelper? = null,
     private val json: Json = Json { ignoreUnknownKeys = true; isLenient = true },
 ) {
     // One in-flight analysis per post: publish-time analysis and the
@@ -159,19 +164,27 @@ class PostAnalysisService(
         isHumanTriggered: Boolean = false,
     ): PostAnalysisEntity? {
         if (post.isHiddenBySafety) return null
-        // Already analyzed (e.g. appeal overturn kept it DONE): a duplicate
-        // trigger must not re-analyze and re-flag the same content.
+        // Always re-read the latest DB row inside the per-post mutex: a
+        // concurrent safety flag, report violation, or deletion must stop
+        // analysis before any external API call sees the body.
         val fresh = postDao.getById(post.id)
-        if (fresh != null && fresh.analysisStatus == AnalysisStatus.DONE) {
-            return postAnalysisDao.getByPostId(post.id)
+        if (fresh == null ||
+            fresh.isHiddenBySafety ||
+            fresh.analysisStatus == AnalysisStatus.SKIPPED_SAFETY
+        ) {
+            notifySkippedHiddenAnalysis(post.id, deleted = fresh == null, settings = settings)
+            return null
         }
-        val author = accountDao.getById(post.authorId)
+        if (fresh.analysisStatus == AnalysisStatus.DONE) {
+            return postAnalysisDao.getByPostId(fresh.id)
+        }
+        val author = accountDao.getById(fresh.authorId)
         // Thread context: ancestor chain, quoted post, and the same
         // author's immediately preceding posts (split-post evasion).
         // Safety and analysis judge the target post in this context,
         // not in isolation.
         val ancestors = mutableListOf<PostEntity>()
-        var cursorId = post.replyToPostId
+        var cursorId = fresh.replyToPostId
         while (cursorId != null && ancestors.size < 5) {
             val parent = postDao.getById(cursorId) ?: break
             ancestors += parent
@@ -179,14 +192,14 @@ class PostAnalysisService(
         }
         val visibleAncestors = AnalysisContextPolicy.visibleAncestors(ancestors)
         val quoted = AnalysisContextPolicy.visibleQuoted(
-            post.quoteOfPostId?.let { postDao.getById(it) },
+            fresh.quoteOfPostId?.let { postDao.getById(it) },
         )
         val splitSiblings = AnalysisContextPolicy.visibleSiblings(
-            postDao.getByAuthor(post.authorId, 6),
+            postDao.getByAuthor(fresh.authorId, 6),
         )
             .filter {
-                it.id != post.id &&
-                    post.createdAt - it.createdAt in 0..30 * 60_000L
+                it.id != fresh.id &&
+                    fresh.createdAt - it.createdAt in 0..30 * 60_000L
             }
             .sortedBy { it.createdAt }
             .takeLast(3)
@@ -196,11 +209,11 @@ class PostAnalysisService(
             splitSiblings.forEach { appendLine("[直前の同著者投稿] ${it.content}") }
         }
         val checkedText = if (threadContext.isBlank()) {
-            post.content
+            fresh.content
         } else {
-            threadContext + "[対象投稿] " + post.content
+            threadContext + "[対象投稿] " + fresh.content
         }
-        val imageUris = extractImageUris(post)
+        val imageUris = extractImageUris(fresh)
         val visionLimit = settings.maxVisionImagesPerPost.coerceIn(1, 4)
         val imageInputs = imageUris.take(visionLimit).mapNotNull { path ->
             mediaStorage.prepareForVisionBase64(path, maxDimension = 1024)?.let { (mime, b64) ->
@@ -380,6 +393,39 @@ JSON出力例:
             }
         }
         return entity
+    }
+
+    private suspend fun notifySkippedHiddenAnalysis(
+        postId: String,
+        deleted: Boolean,
+        settings: SolisSettings,
+    ) {
+        val dao = engagementDao ?: return
+        val owner = accountDao.getHumanOwner() ?: return
+        val detail = if (deleted) {
+            "削除済みの投稿の重複分析を安全のためスキップしました（本文は外部APIへ送信していません）"
+        } else {
+            "すでに安全非表示になった投稿の重複分析をスキップしました（本文は外部APIへ送信していません）"
+        }
+        runCatching {
+            dao.upsertNotification(
+                NotificationEntity(
+                    id = "notif_analysis_skipped_hidden_$postId",
+                    type = "SAFETY_ANALYSIS_SKIPPED",
+                    actorAccountId = owner.id,
+                    recipientAccountId = owner.id,
+                    targetPostId = null,
+                    isRead = false,
+                    createdAt = clock.nowMs(),
+                    detail = detail,
+                ),
+            )
+        }
+        notificationHelper?.notifySnsEvent(
+            title = "Solis",
+            body = detail,
+            enabled = settings.snsOsNotificationsEnabled,
+        )
     }
 
     suspend fun analyzePendingBatch(settings: SolisSettings, limit: Int = 5): Int {

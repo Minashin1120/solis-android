@@ -185,7 +185,22 @@ class SolisViewModel(
                 db.algorithmDao().observeSeenPostIds(owner.id)
             }
         }.map { it.toSet() }
-            .stateIn(viewModelScope, SharingStarted.Eagerly, emptySet())
+            .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptySet())
+
+    /** Lightweight boolean for HomeScreen empty-state copy without allocating the full seen set on every scroll. */
+    @OptIn(ExperimentalCoroutinesApi::class)
+    val hasOwnerSeenPosts: StateFlow<Boolean> =
+        ownerAccount.flatMapLatest { owner ->
+            if (owner == null) {
+                kotlinx.coroutines.flow.flowOf(false)
+            } else {
+                db.algorithmDao().observeHasSeenPosts(owner.id)
+            }
+        }.stateIn(viewModelScope, SharingStarted.Eagerly, false)
+
+    /** Incremented on reset/import so UI trackers (e.g. SeenVisibilityTracker) reset too. */
+    private val _feedSessionGeneration = MutableStateFlow(0)
+    val feedSessionGeneration: StateFlow<Int> = _feedSessionGeneration.asStateFlow()
 
     /**
      * Posts replaced with a not-interested placeholder card in the For You
@@ -198,13 +213,18 @@ class SolisViewModel(
         _hiddenNotInterestedPostIds.asStateFlow()
 
     private val notInterestedSnapshots = mutableMapOf<String, InteractionSnapshot>()
+    private val pendingUndoNotInterestedPostIds = mutableSetOf<String>()
 
     // Per-session guards so scrolling past / reopening the same post does
     // not farm repeated dwell or detail-open signals.
-    private val detailOpenRecordedPostIds = mutableSetOf<String>()
-    private val seenRecordedPostIds = mutableSetOf<String>()
-    private val longDwellRecordedPostIds = mutableSetOf<String>()
-    private val shortDwellRecordedPostIds = mutableSetOf<String>()
+    private val detailOpenRecordedPostIds: MutableSet<String> =
+        java.util.Collections.synchronizedSet(mutableSetOf())
+    private val seenRecordedPostIds: MutableSet<String> =
+        java.util.Collections.synchronizedSet(mutableSetOf())
+    private val longDwellRecordedPostIds: MutableSet<String> =
+        java.util.Collections.synchronizedSet(mutableSetOf())
+    private val shortDwellRecordedPostIds: MutableSet<String> =
+        java.util.Collections.synchronizedSet(mutableSetOf())
 
     val apiUsageLogs = db.apiUsageDao().observeAll()
         .stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
@@ -307,6 +327,11 @@ class SolisViewModel(
             _deviceInstanceId.value = container.mcpAuthManager.getOrCreateInstanceId()
             _mcpRelaySecretConfigured.value = container.preferences.hasMcpRelaySecret()
             refreshMcpNetworkStatus()
+        }
+        viewModelScope.launch {
+            container.appUpdateManager.messages.collect { msg ->
+                showMessage(msg)
+            }
         }
     }
 
@@ -834,6 +859,12 @@ class SolisViewModel(
                         it.copy(reportReviewModelConfigId = if (id == "NONE") null else id)
                     }
                 }
+                is ExtendedApply.ModerationFallbackModel -> {
+                    val id = (change.newValue as SettingValue.EnumVal).value
+                    container.preferences.update {
+                        it.copy(moderationFallbackModelConfigId = if (id == "NONE") null else id)
+                    }
+                }
                 is ExtendedApply.ProviderEnabled -> db.llmConfigDao().getProviderById(apply.providerId)
                     ?.let {
                         db.llmConfigDao().upsertProvider(
@@ -858,6 +889,7 @@ class SolisViewModel(
                         db.llmConfigDao().upsertProvider(
                             it.copy(tokenLimit = if (v == 0) null else v.toLong()),
                         )
+                        container.quotaManager.healStaleBudgetPauses()
                     }
                 is ExtendedApply.ProviderCostLimit -> db.llmConfigDao().getProviderById(apply.providerId)
                     ?.let {
@@ -865,6 +897,7 @@ class SolisViewModel(
                         db.llmConfigDao().upsertProvider(
                             it.copy(costLimitUsd = if (v == 0.0) null else v),
                         )
+                        container.quotaManager.healStaleBudgetPauses()
                     }
                 is ExtendedApply.ProviderPauseHours -> db.llmConfigDao().getProviderById(apply.providerId)
                     ?.let {
@@ -874,6 +907,7 @@ class SolisViewModel(
                                     (change.newValue as SettingValue.IntVal).value * 60,
                             ),
                         )
+                        container.quotaManager.healStaleBudgetPauses()
                     }
                 is ExtendedApply.ProviderResume -> db.llmConfigDao().getProviderById(apply.providerId)
                     ?.let {
@@ -1721,6 +1755,9 @@ class SolisViewModel(
     fun markNotInterested(post: PostEntity) {
         if (post.authorId == ownerAccount.value?.id) return
         _hiddenNotInterestedPostIds.value = _hiddenNotInterestedPostIds.value + post.id
+        synchronized(notInterestedSnapshots) {
+            pendingUndoNotInterestedPostIds.remove(post.id)
+        }
         viewModelScope.launch(Dispatchers.IO) {
             val snapshot = container.interactionTracker.record(
                 postId = post.id,
@@ -1729,8 +1766,16 @@ class SolisViewModel(
                 settings = container.preferences.current(),
             )
             if (snapshot != null) {
-                synchronized(notInterestedSnapshots) {
-                    notInterestedSnapshots[post.id] = snapshot
+                val undoneWhileInFlight = synchronized(notInterestedSnapshots) {
+                    if (pendingUndoNotInterestedPostIds.remove(post.id)) {
+                        true
+                    } else {
+                        notInterestedSnapshots[post.id] = snapshot
+                        false
+                    }
+                }
+                if (undoneWhileInFlight) {
+                    container.interactionTracker.undoNotInterested(snapshot)
                 }
             }
         }
@@ -1739,7 +1784,11 @@ class SolisViewModel(
     fun undoNotInterested(postId: String) {
         _hiddenNotInterestedPostIds.value = _hiddenNotInterestedPostIds.value - postId
         val snapshot = synchronized(notInterestedSnapshots) {
-            notInterestedSnapshots.remove(postId)
+            val existing = notInterestedSnapshots.remove(postId)
+            if (existing == null) {
+                pendingUndoNotInterestedPostIds.add(postId)
+            }
+            existing
         } ?: return
         viewModelScope.launch(Dispatchers.IO) {
             container.interactionTracker.undoNotInterested(snapshot)
@@ -1802,6 +1851,10 @@ class SolisViewModel(
 
     fun selectReportReviewModel(modelConfigId: String?) {
         updateSettings { it.copy(reportReviewModelConfigId = modelConfigId) }
+    }
+
+    fun selectModerationFallbackModel(modelConfigId: String?) {
+        updateSettings { it.copy(moderationFallbackModelConfigId = modelConfigId) }
     }
 
     /** Appeal a safety flag from the notifications tab (any author kind). */
@@ -2291,6 +2344,8 @@ class SolisViewModel(
                     } ?: error("入力ファイルを開けませんでした")
                 }.onSuccess { summary ->
                     _deviceInstanceId.value = container.mcpAuthManager.getOrCreateInstanceId()
+                    _mcpRelaySecretConfigured.value = container.preferences.hasMcpRelaySecret()
+                    clearSessionFeedState()
                     showMessage("インポート完了: アカウント ${summary.accountsImported} / 投稿 ${summary.postsImported} / 画像 ${summary.mediaFilesRestored}")
                 }.onFailure {
                     showMessage(
@@ -2313,11 +2368,15 @@ class SolisViewModel(
     private fun clearSessionFeedState() {
         _homeFeedCache.value = emptyMap()
         _hiddenNotInterestedPostIds.value = emptySet()
-        synchronized(notInterestedSnapshots) { notInterestedSnapshots.clear() }
+        synchronized(notInterestedSnapshots) {
+            notInterestedSnapshots.clear()
+            pendingUndoNotInterestedPostIds.clear()
+        }
         detailOpenRecordedPostIds.clear()
         seenRecordedPostIds.clear()
         longDwellRecordedPostIds.clear()
         shortDwellRecordedPostIds.clear()
+        _feedSessionGeneration.value = _feedSessionGeneration.value + 1
     }
 
     /**
@@ -2345,16 +2404,26 @@ class SolisViewModel(
             }
             if (DataCategory.ALGORITHM_LEARNING in categories) {
                 container.selfImprovementEngine.ensureInitialWeights()
+                if (DataCategory.APP_SETTINGS !in categories) {
+                    container.preferences.update { it.copy(feedTuningJson = "") }
+                }
             }
-            if (DataCategory.APP_SETTINGS in categories) {
-                container.preferences.resetAllPreferences()
-                _mcpRelaySecretConfigured.value = false
-            } else if (DataCategory.SECRETS in categories) {
-                container.preferences.clearMcpRelaySecret()
-                _mcpRelaySecretConfigured.value = false
-            }
-            if (factoryReset) {
-                _deviceInstanceId.value = container.mcpAuthManager.getOrCreateInstanceId()
+            val resetAppSettings = DataCategory.APP_SETTINGS in categories
+            val resetSecrets = DataCategory.SECRETS in categories
+            when {
+                resetAppSettings && resetSecrets -> {
+                    container.preferences.resetAllPreferences()
+                    _mcpRelaySecretConfigured.value = false
+                    _deviceInstanceId.value = container.mcpAuthManager.getOrCreateInstanceId()
+                }
+                resetAppSettings -> {
+                    container.preferences.resetAppSettingsOnly()
+                }
+                resetSecrets -> {
+                    container.preferences.clearMcpRelaySecret()
+                    _mcpRelaySecretConfigured.value = false
+                    _deviceInstanceId.value = container.preferences.regenerateDeviceInstanceId()
+                }
             }
             clearSessionFeedState()
             showMessage(
@@ -2413,7 +2482,6 @@ class SolisViewModel(
     fun installDownloadedAppUpdate(context: Context) {
         container.appUpdateManager.installDownloadedUpdate(
             context = context,
-            onMessage = ::showMessage,
         )
     }
 

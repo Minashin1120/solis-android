@@ -17,6 +17,7 @@ import com.solis.sns.data.local.entity.NotificationEntity
 import com.solis.sns.data.local.entity.PostEntity
 import com.solis.sns.data.local.entity.PostReportEntity
 import com.solis.sns.data.local.entity.PostReportStatus
+import com.solis.sns.data.local.entity.SafetyFlagEntity
 import com.solis.sns.data.local.entity.SafetyFlagSource
 import com.solis.sns.data.local.entity.SafetyFlagStatus
 import com.solis.sns.data.local.prefs.SolisSettings
@@ -38,7 +39,7 @@ enum class ReportOutcomeType {
     /** Same reporter/post/category already reported recently; no new row. */
     DUPLICATE,
 
-    /** Not allowed (self-report, AI report against a non-human, hidden post...). */
+    /** Not allowed (self-report, invalid category, hidden post...). */
     REJECTED,
 }
 
@@ -199,16 +200,18 @@ class ReportService(
             )
         }
         if (post.isHiddenBySafety) {
-            // Already hidden by another flag; the report needs no verdict.
+            // Already hidden by another flag; no new verdict, no duplicate
+            // author notification, and no resident anger reaction.
             val closed = report.copy(
                 status = PostReportStatus.VIOLATION,
                 verdictCategory = report.category,
                 reviewReason = "対象の投稿はすでに非表示になっています",
+                isReactionProcessed = true,
                 updatedAt = clock.nowMs(),
                 resolvedAt = clock.nowMs(),
             )
             reportDao.upsert(closed)
-            notifyResult(closed, reporter, author, settings)
+            notifyReporterOnly(closed, reporter, author)
             return ReportOutcome(
                 ReportOutcomeType.VIOLATION,
                 report = closed,
@@ -279,6 +282,7 @@ class ReportService(
         val now = clock.nowMs()
         var safetyFlagId: String? = null
         var reason = verdict.reason
+        var actuallyHidden = false
         if (verdict.violation) {
             val flag = safetyFlagService.recordFlag(
                 post = post,
@@ -297,6 +301,8 @@ class ReportService(
             if (flag.status == SafetyFlagStatus.OVERTURNED) {
                 reason += "（同一カテゴリのフラグは過去の異議申し立てで覆っているため、" +
                     "投稿は非表示化されていません）"
+            } else {
+                actuallyHidden = true
             }
         }
         val decided = report.copy(
@@ -316,7 +322,7 @@ class ReportService(
             resolvedAt = now,
         )
         reportDao.upsert(decided)
-        notifyResult(decided, reporter, author, settings)
+        notifyResult(decided, reporter, author, settings, actuallyHidden = actuallyHidden)
         return ReportOutcome(
             type = if (verdict.violation) {
                 ReportOutcomeType.VIOLATION
@@ -324,11 +330,15 @@ class ReportService(
                 ReportOutcomeType.NO_VIOLATION
             },
             report = decided,
-            message = if (verdict.violation) {
-                "AI審査の結果、違反と判定され投稿は非表示になりました" +
-                    "（${ReportCategories.labelJa(verdict.category)}）"
-            } else {
-                "AI審査の結果、規約違反ではないと判定されました"
+            message = when {
+                verdict.violation && actuallyHidden ->
+                    "AI審査の結果、違反と判定され投稿は非表示になりました" +
+                        "（${ReportCategories.labelJa(verdict.category)}）"
+                verdict.violation ->
+                    "AI審査の結果、違反と判定されましたが過去の異議申し立てで覆っているため非表示化されていません" +
+                        "（${ReportCategories.labelJa(verdict.category)}）"
+                else ->
+                    "AI審査の結果、規約違反ではないと判定されました"
             },
         )
     }
@@ -339,6 +349,29 @@ class ReportService(
     ): ReportOutcome {
         val now = clock.nowMs()
         val attempts = report.reviewAttempts + 1
+        if (attempts >= ReportPolicy.MAX_REVIEW_ATTEMPTS) {
+            val closed = report.copy(
+                status = PostReportStatus.NO_VIOLATION,
+                reviewAttempts = attempts,
+                reviewReason = "AI審査のリトライ上限（${ReportPolicy.MAX_REVIEW_ATTEMPTS}回）に達したため審査を終了しました（最終エラー: ${error.take(200)}）",
+                nextReviewAt = null,
+                lastReviewError = error.take(300),
+                isReactionProcessed = true,
+                updatedAt = now,
+                resolvedAt = now,
+            )
+            reportDao.upsert(closed)
+            val reporter = accountDao.getById(report.reporterAccountId)
+            val author = accountDao.getById(report.authorAccountId)
+            if (author != null) {
+                notifyReporterOnly(closed, reporter, author)
+            }
+            return ReportOutcome(
+                ReportOutcomeType.NO_VIOLATION,
+                report = closed,
+                message = "AI審査のリトライ上限に達したため審査を終了しました",
+            )
+        }
         val deferred = report.copy(
             reviewAttempts = attempts,
             nextReviewAt = now + ReportPolicy.reviewRetryDelayMs(attempts),
@@ -354,6 +387,89 @@ class ReportService(
     }
 
     /**
+     * Re-reviews an appeal against a [SafetyFlagSource.REPORT] flag using the
+     * same report-review model and author-activity context (route-block gate
+     * included), explicitly marking the prompt as an appeal re-review.
+     */
+    suspend fun reviewAppealForReportFlag(
+        flag: SafetyFlagEntity,
+        post: PostEntity,
+        author: AccountEntity,
+        images: List<LlmImageInput>,
+        settings: SolisSettings,
+    ): SafetyAppealReviewResult {
+        if (router == null) {
+            return SafetyAppealReviewResult(
+                decision = null,
+                detail = "再審査用通報審査モデル未設定（ルーターなし）",
+            )
+        }
+        val report = PostReportEntity(
+            id = "appeal_${flag.id}",
+            postId = post.id,
+            authorAccountId = author.id,
+            reporterAccountId = author.id,
+            category = flag.category,
+            reason = flag.reason,
+            status = PostReportStatus.PENDING,
+            createdAt = flag.createdAt,
+            updatedAt = clock.nowMs(),
+        )
+        val baseContext = buildReviewUserPrompt(report, post, author)
+        val appealUserPrompt = buildString {
+            appendLine("【重要：異議申し立てによる再審査】")
+            appendLine("これは過去の通報審査で「違反」と判定された投稿に対する、投稿者からの異議申し立て（${flag.appealCount + 1}回目）の再審査です。")
+            appendLine("前回判定カテゴリ: ${flag.category}（${ReportCategories.labelJa(flag.category)}）")
+            appendLine("前回判定理由: ${flag.reason}")
+            appendLine("先入観を持たず、対象投稿と著者の直近の活動履歴・スレッド文脈を改めて精査し、本当に規約違反・AI報告に該当するか中立的に再判定してください。")
+            appendLine()
+            append(baseContext)
+        }
+        val result = try {
+            router.completeForReportReview(
+                request = LlmRequest(
+                    messages = listOf(
+                        LlmMessage(role = "system", text = reviewSystemPrompt()),
+                        LlmMessage(
+                            role = "user",
+                            text = appealUserPrompt,
+                            images = images,
+                        ),
+                    ),
+                    maxTokens = 512,
+                    temperature = 0.0,
+                    expectJson = true,
+                    fastTask = true,
+                ),
+                settings = settings,
+                isHumanTriggered = true,
+            )
+        } catch (e: LlmCallException) {
+            return SafetyAppealReviewResult(
+                decision = null,
+                detail = "通報再審査モデルを呼び出せませんでした: ${e.message ?: "不明なエラー"}",
+            )
+        } catch (e: Exception) {
+            return SafetyAppealReviewResult(
+                decision = null,
+                detail = "通報再審査に失敗しました: ${e.message ?: "不明なエラー"}",
+            )
+        }
+        val verdict = ReportPolicy.parseVerdict(result.response.text, flag.category)
+            ?: return SafetyAppealReviewResult(
+                decision = null,
+                detail = "通報再審査モデルの応答を判定として解釈できませんでした（モデル=${result.label}）",
+            )
+        val detail = "通報再審査（異議申し立て${flag.appealCount + 1}回目）: " +
+            "モデル=${result.label} / 判定=${if (verdict.violation) "違反維持" else "違反なし（覆し）"} / " +
+            "カテゴリ=${verdict.category} / 信頼度=${"%.2f".format(verdict.confidence)} / 理由=${verdict.reason}"
+        return SafetyAppealReviewResult(
+            decision = !verdict.violation,
+            detail = detail,
+        )
+    }
+
+    /**
      * Notifies the author only on a violation verdict
      * ([ReportPolicy.shouldNotifyAuthor]); filing, pending and
      * no-violation never reach them. An external-agent reporter still
@@ -364,13 +480,19 @@ class ReportService(
         reporter: AccountEntity?,
         author: AccountEntity,
         settings: SolisSettings,
+        actuallyHidden: Boolean = true,
     ) {
         val now = clock.nowMs()
         val violation = ReportPolicy.shouldNotifyAuthor(report.status)
         if (violation) {
-            val detail = "通報のAI審査結果: 違反と判定され、投稿は非表示になりました" +
-                "（${ReportCategories.labelJa(report.verdictCategory ?: report.category)}）。" +
-                "異議申し立ては通知画面の安全フラグからできます"
+            val detail = if (actuallyHidden) {
+                "通報のAI審査結果: 違反と判定され、投稿は非表示になりました" +
+                    "（${ReportCategories.labelJa(report.verdictCategory ?: report.category)}）。" +
+                    "異議申し立ては通知画面の安全フラグからできます"
+            } else {
+                "通報のAI審査結果: 違反と判定されましたが、過去の異議申し立てで覆っているため投稿は非表示化されていません" +
+                    "（${ReportCategories.labelJa(report.verdictCategory ?: report.category)}）。"
+            }
             engagementDao.upsertNotification(
                 NotificationEntity(
                     id = "notif_report_result_${report.id}",
@@ -392,6 +514,16 @@ class ReportService(
                 )
             }
         }
+        notifyReporterOnly(report, reporter, author)
+    }
+
+    private suspend fun notifyReporterOnly(
+        report: PostReportEntity,
+        reporter: AccountEntity?,
+        author: AccountEntity,
+    ) {
+        val now = clock.nowMs()
+        val violation = ReportPolicy.shouldNotifyAuthor(report.status)
         if (reporter != null && reporter.isExternalAgent) {
             engagementDao.upsertNotification(
                 NotificationEntity(

@@ -35,6 +35,7 @@ object NotificationPresentation {
         "FOLLOW" -> "フォロー"
         "SAFETY_FLAG" -> "安全フラグ"
         "SAFETY_APPEAL_RESULT" -> "異議申し立て結果"
+        "SAFETY_ANALYSIS_SKIPPED" -> "安全保護（分析スキップ）"
         "REPORT" -> "通報"
         "REPORT_RESULT" -> "通報審査結果"
         else -> "通知"
@@ -50,13 +51,14 @@ object NotificationPresentation {
         "MENTION" -> "$actorDisplayName があなたをメンションしました"
         "SAFETY_FLAG" -> "$actorDisplayName の投稿に安全フラグが付きました"
         "SAFETY_APPEAL_RESULT" -> "$actorDisplayName の安全フラグ異議申し立ての結果"
+        "SAFETY_ANALYSIS_SKIPPED" -> "安全非表示または削除済みの投稿の重複分析をスキップしました"
         "REPORT" -> "$actorDisplayName が投稿を通報しました"
         "REPORT_RESULT" -> "通報のAI審査結果"
         else -> "$actorDisplayName がリアクションしました"
     }
 
     fun isSafetyNotification(type: String): Boolean =
-        type == "SAFETY_FLAG" || type == "SAFETY_APPEAL_RESULT"
+        type == "SAFETY_FLAG" || type == "SAFETY_APPEAL_RESULT" || type == "SAFETY_ANALYSIS_SKIPPED"
 
     fun isReportNotification(type: String): Boolean =
         type == "REPORT" || type == "REPORT_RESULT"
@@ -73,6 +75,7 @@ object NotificationPresentation {
         if (notification.type == "FOLLOW" ||
             notification.type == "SAFETY_FLAG" ||
             notification.type == "SAFETY_APPEAL_RESULT" ||
+            notification.type == "SAFETY_ANALYSIS_SKIPPED" ||
             notification.type == "REPORT" ||
             notification.type == "REPORT_RESULT"
         ) {

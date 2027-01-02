@@ -183,11 +183,14 @@ class McpForegroundService : Service() {
         val container = (application as? SolisApplication)?.containerOrNull()
         container?.mcpServer?.stop("停止中")
         container?.mcpRelayClient?.stop()
-        serviceScope.launch {
-            container?.preferences?.update { it.copy(mcpServerEnabled = false) }
-        }
         stopForeground(STOP_FOREGROUND_REMOVE)
-        stopSelf()
+        serviceScope.launch {
+            try {
+                container?.preferences?.update { it.copy(mcpServerEnabled = false) }
+            } finally {
+                stopSelf()
+            }
+        }
     }
 
     private fun startForegroundCompat(contentText: String): Boolean {
