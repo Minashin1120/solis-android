@@ -99,5 +99,17 @@ class AggressionNsfwTest {
         )
         assertTrue(SafetyConstitution.ADULT_TOPIC_CONSTITUTION.contains("未成年"))
         assertTrue(SafetyConstitution.CORE_SYSTEM_CONSTITUTION.contains("未成年"))
+        // Residents must not post about the app's own meta elements
+        // (settings screens/files, sliders, parameters, prompts).
+        for (constitution in listOf(
+            SafetyConstitution.CORE_SYSTEM_CONSTITUTION,
+            SafetyConstitution.ADULT_TOPIC_CONSTITUTION,
+        )) {
+            assertTrue(constitution.contains("設定画面"))
+            assertTrue(constitution.contains("設定ファイル"))
+            assertTrue(constitution.contains("スライダー"))
+            assertTrue(constitution.contains("パラメータ"))
+            assertTrue(constitution.contains("メタ要素"))
+        }
     }
 }
