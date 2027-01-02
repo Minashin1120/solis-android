@@ -368,7 +368,7 @@ class SimulationEngine(
                         )
                     ) {
                         val outcome = runCatching {
-                            reportService.submitReport(
+                            reportService?.submitReport(
                                 reporter = ai,
                                 post = targetPost,
                                 category = reportCategory,
