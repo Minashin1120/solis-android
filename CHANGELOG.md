@@ -2,6 +2,13 @@
 
 リリースノートはMarkdown形式で、絵文字は使わない。各リリースは次のテンプレートで記録する。
 
+## v1.0.44
+reach 6h analysis retry cap and cover schema v16 migration
+
+### 詳細
+- fix: reach 6h analysis retry cap and cover schema v16 migration
+- fix: queue failed post analysis for bounded retry with notification
+
 ## v1.0.43
 exempt free OpenAI Moderation from budget pauses
 
