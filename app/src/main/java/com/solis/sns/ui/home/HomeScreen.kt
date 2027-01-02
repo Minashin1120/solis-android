@@ -70,7 +70,7 @@ import com.solis.sns.ui.components.NotInterestedPostCard
 import com.solis.sns.ui.components.PostCard
 import com.solis.sns.ui.components.SolisBrandMark
 import com.solis.sns.ui.components.SolisTopAppBar
-import com.solis.sns.ui.settings.AppUpdateUiState
+import com.solis.sns.domain.update.AppUpdateUiState
 import com.solis.sns.ui.theme.LocalSolisUiTokens
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay

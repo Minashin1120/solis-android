@@ -7,6 +7,7 @@ import com.solis.sns.core.media.MediaStorage
 import com.solis.sns.core.notification.SolisNotificationHelper
 import com.solis.sns.core.time.Clock
 import com.solis.sns.core.time.SystemClock
+import com.solis.sns.core.update.AppUpdateManager
 import com.solis.sns.data.export.DataExportManager
 import com.solis.sns.data.llm.ApiQuotaManager
 import com.solis.sns.data.llm.LlmRouter
@@ -38,6 +39,7 @@ import com.solis.sns.mcp.McpRateLimiter
 import com.solis.sns.mcp.McpRelayClient
 import com.solis.sns.mcp.SolisMcpHttpServer
 import okhttp3.OkHttpClient
+import java.io.File
 import java.util.concurrent.TimeUnit
 
 /**
@@ -258,6 +260,22 @@ class SolisAppContainer(
     val appUpdateClient = GitHubAppUpdateClient(
         httpClient = httpClient,
         currentVersionName = BuildConfig.VERSION_NAME,
+    )
+
+    val appUpdateManager = AppUpdateManager(
+        currentVersionName = BuildConfig.VERSION_NAME,
+        clock = clock,
+        fetchLatestRelease = { appUpdateClient.fetchLatestRelease() },
+        fetchReleaseHistory = { appUpdateClient.fetchReleaseHistory() },
+        downloadAndVerify = { release, dir, onProgress ->
+            appUpdateClient.downloadAndVerify(release, dir, onProgress)
+        },
+        updateDirectoryProvider = { File(appContext.cacheDir, "updates") },
+        isAutoCheckEnabled = { preferences.current().appUpdateAutoCheckEnabled },
+        getLastNotifiedVersion = { preferences.current().appUpdateLastNotifiedVersion },
+        setLastNotifiedVersion = { version ->
+            preferences.update { it.copy(appUpdateLastNotifiedVersion = version) }
+        },
     )
 
     val mcpServer = SolisMcpHttpServer(

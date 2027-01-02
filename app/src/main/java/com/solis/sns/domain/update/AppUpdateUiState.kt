@@ -1,10 +1,8 @@
-package com.solis.sns.ui.settings
+package com.solis.sns.domain.update
 
-import com.solis.sns.domain.update.AppRelease
-import com.solis.sns.domain.update.ReleaseHistoryEntry
 import java.io.File
 
-/** State of the GitHub Releases based in-app updater shown in settings. */
+/** State of the GitHub Releases based in-app updater shown in settings and dialogs. */
 sealed interface AppUpdateUiState {
     data object Idle : AppUpdateUiState
 

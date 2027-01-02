@@ -23,6 +23,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import com.solis.sns.core.update.AppUpdateInstaller
+import com.solis.sns.domain.update.AppUpdateUiState
 import com.solis.sns.ui.SolisViewModel
 
 /**

@@ -3,49 +3,61 @@ package com.solis.sns.domain.update
 /**
  * Decides when an automatic (non-manual) update check may run.
  *
- * Previously this was a one-shot process gate: the first ViewModel claimed
- * the only automatic check for the whole process, failures were swallowed,
- * and returning from the background never checked again. Because Android
- * keeps the process alive for days, a single transient failure at cold
- * start (network not ready yet, GitHub rate limit, release assets still
- * uploading) or simply backgrounding the app meant updates were often
- * never fetched until the process happened to die.
+ * The gate lives inside the process-scoped AppUpdateManager (held by
+ * SolisAppContainer), so check results and throttling stay aligned even when
+ * MainActivity / SolisViewModel is destroyed and recreated while the process
+ * stays alive.
  *
- * Now:
+ * Policy:
  * - the first check in a process always runs (cold start),
- * - a later foreground return re-checks once [SUCCESS_INTERVAL_MS] has
- *   passed since the last successful check,
- * - after a failure, a foreground return (or the scheduled in-process
- *   retry) may re-check after a bounded exponential backoff, honouring a
- *   server-provided retry time (GitHub rate-limit reset) when present,
+ * - a fresh Activity launch (`isLaunch = true`, e.g. warm start after the
+ *   Activity was destroyed) re-checks once [LAUNCH_INTERVAL_MS] has passed
+ *   since the last success, and immediately retries past non-rate-limit
+ *   failures instead of making the user wait for an old backoff,
+ * - a foreground return (`isLaunch = false`, including Android 12+ where Back
+ *   moves the task to the background instead of finishing the Activity)
+ *   re-checks once [SUCCESS_INTERVAL_MS] has passed since the last success,
+ * - after a failure, a foreground return or scheduled in-process retry may
+ *   re-check after a bounded exponential backoff (starting short so startup
+ *   network readiness blips recover quickly), always honouring a
+ *   server-provided retry time (GitHub `Retry-After` / `X-RateLimit-Reset`),
  * - only one automatic check is in flight at a time.
- *
- * A fresh instance is created for tests; production uses [processGate].
  */
 class AppUpdateAutoCheckGate {
     private var inFlight = false
     private var lastAttemptMs: Long? = null
+    private var previousLastAttemptMs: Long? = null
     private var lastSuccessMs: Long? = null
     private var consecutiveFailures = 0
     private var retryNotBeforeMs: Long? = null
 
-    /** Claims an automatic check at [nowMs]; false when throttled/in flight. */
+    /**
+     * Claims an automatic check at [nowMs]; returns false when throttled or
+     * already in flight. Pass [isLaunch] = true for a fresh Activity launch
+     * (`savedInstanceState == null`) or when the user just re-enabled
+     * automatic checks.
+     */
     @Synchronized
-    fun tryClaim(nowMs: Long): Boolean {
+    fun tryClaim(nowMs: Long, isLaunch: Boolean = false): Boolean {
         if (inFlight) return false
+        if (retryNotBeforeMs != null && nowMs < retryNotBeforeMs!!) return false
+
         val lastAttempt = lastAttemptMs
         if (lastAttempt != null) {
             val lastSuccess = lastSuccessMs
             val due = when {
-                retryNotBeforeMs != null && nowMs < retryNotBeforeMs!! -> false
                 consecutiveFailures > 0 ->
-                    nowMs - lastAttempt >= failureBackoffMs(consecutiveFailures)
-                lastSuccess != null -> nowMs - lastSuccess >= SUCCESS_INTERVAL_MS
+                    isLaunch || nowMs - lastAttempt >= failureBackoffMs(consecutiveFailures)
+                lastSuccess != null -> {
+                    val interval = if (isLaunch) LAUNCH_INTERVAL_MS else SUCCESS_INTERVAL_MS
+                    nowMs - lastSuccess >= interval
+                }
                 else -> true
             }
             if (!due) return false
         }
         inFlight = true
+        previousLastAttemptMs = lastAttemptMs
         lastAttemptMs = nowMs
         return true
     }
@@ -53,6 +65,7 @@ class AppUpdateAutoCheckGate {
     @Synchronized
     fun recordSuccess(nowMs: Long) {
         inFlight = false
+        previousLastAttemptMs = null
         lastSuccessMs = nowMs
         consecutiveFailures = 0
         retryNotBeforeMs = null
@@ -63,11 +76,12 @@ class AppUpdateAutoCheckGate {
      * earliest retry time (e.g. GitHub `X-RateLimit-Reset`), if any.
      * Returns the delay after which an in-process retry may run, or null
      * when the automatic retry budget for this failure streak is used up
-     * (a later foreground return can still claim a check after backoff).
+     * (a later foreground return or launch can still claim a check).
      */
     @Synchronized
     fun recordFailure(nowMs: Long, retryNotBeforeMs: Long? = null): Long? {
         inFlight = false
+        previousLastAttemptMs = null
         consecutiveFailures += 1
         this.retryNotBeforeMs = retryNotBeforeMs
         if (consecutiveFailures > MAX_AUTOMATIC_RETRIES) return null
@@ -79,29 +93,29 @@ class AppUpdateAutoCheckGate {
         return delay.takeIf { it <= MAX_SCHEDULED_RETRY_DELAY_MS }
     }
 
-    /** Releases a claim without recording an outcome (e.g. setting is OFF). */
+    /** Releases a claim without recording an outcome (e.g. setting is OFF or cancelled). */
     @Synchronized
     fun releaseClaim() {
         inFlight = false
-        // The claim never became a check, so it must not throttle the next
-        // foreground return if the user turns automatic checks back on.
-        if (lastSuccessMs == null && consecutiveFailures == 0) {
-            lastAttemptMs = null
-        }
+        // Restore the pre-claim attempt timestamp so an aborted claim never
+        // extends an existing backoff or throttles the next check.
+        lastAttemptMs = previousLastAttemptMs
+        previousLastAttemptMs = null
     }
 
     companion object {
-        val processGate = AppUpdateAutoCheckGate()
+        /** Warm-start launches re-check at most this often after a success. */
+        const val LAUNCH_INTERVAL_MS = 60L * 1000L
 
         /** Foreground returns re-check at most this often after a success. */
-        const val SUCCESS_INTERVAL_MS = 60L * 60L * 1000L
+        const val SUCCESS_INTERVAL_MS = 5L * 60L * 1000L
 
         /** In-process retries after a failed automatic check. */
         const val MAX_AUTOMATIC_RETRIES = 3
 
         const val MAX_SCHEDULED_RETRY_DELAY_MS = 15L * 60L * 1000L
 
-        private const val FAILURE_BACKOFF_BASE_MS = 60L * 1000L
+        private const val FAILURE_BACKOFF_BASE_MS = 10L * 1000L
         private const val FAILURE_BACKOFF_MAX_MS = 15L * 60L * 1000L
 
         fun failureBackoffMs(consecutiveFailures: Int): Long {
@@ -116,7 +130,7 @@ class AppUpdateAutoCheckGate {
 /**
  * Decides whether the automatic check may announce a found update with a
  * dialog. The same version is announced only once: after it has been shown,
- * later cold starts stay silent (the settings badge/section still show it)
+ * later launches stay silent (the settings badge/section still show it)
  * until a newer version appears.
  */
 object AppUpdateDialogPolicy {

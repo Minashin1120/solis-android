@@ -37,7 +37,9 @@ import androidx.compose.ui.unit.dp
 import com.solis.sns.core.update.AppUpdateInstaller
 import com.solis.sns.data.update.GitHubAppUpdateClient
 import com.solis.sns.domain.update.AppRelease
+import com.solis.sns.domain.update.AppUpdateUiState
 import com.solis.sns.domain.update.AppVersion
+import com.solis.sns.domain.update.ReleaseHistoryUiState
 import com.solis.sns.domain.update.ReleaseNoteBlock
 import com.solis.sns.domain.update.ReleaseNotes
 import com.solis.sns.ui.SolisViewModel

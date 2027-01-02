@@ -175,82 +175,108 @@ class AppUpdateTest {
 
 
     @Test
-    fun `automatic update check gate throttles foreground rechecks`() {
+    fun `automatic update check gate throttles foreground rechecks and warm launches`() {
         val gate = AppUpdateAutoCheckGate()
-        val hour = AppUpdateAutoCheckGate.SUCCESS_INTERVAL_MS
+        val foregroundInterval = AppUpdateAutoCheckGate.SUCCESS_INTERVAL_MS
+        val launchInterval = AppUpdateAutoCheckGate.LAUNCH_INTERVAL_MS
 
         // Cold start always checks; a second claim while in flight does not.
-        assertTrue(gate.tryClaim(nowMs = 1_000L))
-        assertFalse(gate.tryClaim(nowMs = 2_000L))
+        assertTrue(gate.tryClaim(nowMs = 1_000L, isLaunch = true))
+        assertFalse(gate.tryClaim(nowMs = 2_000L, isLaunch = false))
         gate.recordSuccess(nowMs = 3_000L)
 
-        // Foreground return within the interval does not re-check...
-        assertFalse(gate.tryClaim(nowMs = 3_000L + hour - 1))
+        // Warm launch within launch interval is throttled, but allowed once
+        // the shorter launch interval passes (well before the foreground interval).
+        assertFalse(gate.tryClaim(nowMs = 3_000L + launchInterval - 1, isLaunch = true))
+        assertTrue(gate.tryClaim(nowMs = 3_000L + launchInterval, isLaunch = true))
+        gate.recordSuccess(nowMs = 3_000L + launchInterval)
+
+        val secondSuccess = 3_000L + launchInterval
+        // Foreground return within the foreground interval does not re-check...
+        assertFalse(gate.tryClaim(nowMs = secondSuccess + foregroundInterval - 1, isLaunch = false))
         // ...but after it, it does (the process may live for days).
-        assertTrue(gate.tryClaim(nowMs = 3_000L + hour))
-        gate.recordSuccess(nowMs = 3_000L + hour)
+        assertTrue(gate.tryClaim(nowMs = secondSuccess + foregroundInterval, isLaunch = false))
+        gate.recordSuccess(nowMs = secondSuccess + foregroundInterval)
     }
 
     @Test
-    fun `automatic update check gate retries failures with backoff`() {
+    fun `automatic update check gate retries failures with short backoff`() {
         val gate = AppUpdateAutoCheckGate()
-        assertTrue(gate.tryClaim(nowMs = 0L))
+        assertTrue(gate.tryClaim(nowMs = 0L, isLaunch = true))
 
-        // First failure: retry after the base backoff, not immediately and
-        // not never (the old one-shot gate dropped it for the process).
+        // First failure: retry quickly (10s) so startup network blips recover.
         val firstDelay = gate.recordFailure(nowMs = 0L)
-        assertEquals(60_000L, firstDelay)
-        assertFalse(gate.tryClaim(nowMs = 59_999L))
-        assertTrue(gate.tryClaim(nowMs = 60_000L))
+        assertEquals(10_000L, firstDelay)
+        assertFalse(gate.tryClaim(nowMs = 9_999L, isLaunch = false))
+        assertTrue(gate.tryClaim(nowMs = 10_000L, isLaunch = false))
 
         // Backoff grows per consecutive failure.
-        assertEquals(120_000L, gate.recordFailure(nowMs = 60_000L))
-        assertFalse(gate.tryClaim(nowMs = 60_000L + 119_999L))
-        assertTrue(gate.tryClaim(nowMs = 60_000L + 120_000L))
-        assertEquals(240_000L, gate.recordFailure(nowMs = 180_000L))
-        assertTrue(gate.tryClaim(nowMs = 180_000L + 240_000L))
+        assertEquals(20_000L, gate.recordFailure(nowMs = 10_000L))
+        assertFalse(gate.tryClaim(nowMs = 10_000L + 19_999L, isLaunch = false))
+        assertTrue(gate.tryClaim(nowMs = 10_000L + 20_000L, isLaunch = false))
+        assertEquals(40_000L, gate.recordFailure(nowMs = 30_000L))
+        assertTrue(gate.tryClaim(nowMs = 30_000L + 40_000L, isLaunch = false))
 
         // Retry budget exhausted: no scheduled retry, but a later
-        // foreground return after the (capped) backoff can still claim.
-        assertNull(gate.recordFailure(nowMs = 420_000L))
-        assertFalse(gate.tryClaim(nowMs = 420_000L + 479_999L))
-        assertTrue(gate.tryClaim(nowMs = 420_000L + 480_000L))
+        // foreground return after backoff (or a fresh launch) can still claim.
+        assertNull(gate.recordFailure(nowMs = 70_000L))
+        assertFalse(gate.tryClaim(nowMs = 70_000L + 79_999L, isLaunch = false))
+        assertTrue(gate.tryClaim(nowMs = 70_000L + 80_000L, isLaunch = false))
 
-        // A success resets the failure streak and the hourly throttle.
-        gate.recordSuccess(nowMs = 900_000L)
-        assertFalse(gate.tryClaim(nowMs = 900_000L + 60_000L))
+        // A success resets the failure streak and restores the normal throttle.
+        gate.recordSuccess(nowMs = 150_000L)
+        assertFalse(gate.tryClaim(nowMs = 150_000L + 10_000L, isLaunch = false))
     }
 
     @Test
-    fun `automatic update check gate honours rate limit reset`() {
+    fun `warm launch retries immediately after non-rate-limit failure`() {
         val gate = AppUpdateAutoCheckGate()
-        assertTrue(gate.tryClaim(nowMs = 0L))
+        assertTrue(gate.tryClaim(nowMs = 0L, isLaunch = true))
+        gate.recordFailure(nowMs = 0L)
+
+        // Foreground return waits for backoff, but a fresh launch retries immediately.
+        assertFalse(gate.tryClaim(nowMs = 1_000L, isLaunch = false))
+        assertTrue(gate.tryClaim(nowMs = 1_000L, isLaunch = true))
+        gate.recordSuccess(nowMs = 1_000L)
+    }
+
+    @Test
+    fun `automatic update check gate honours rate limit reset even on launch`() {
+        val gate = AppUpdateAutoCheckGate()
+        assertTrue(gate.tryClaim(nowMs = 0L, isLaunch = true))
 
         // GitHub says the quota resets in 10 minutes: retry then, and do
-        // not claim before that even though the plain backoff has passed.
+        // not claim before that even on a fresh launch.
         val delay = gate.recordFailure(nowMs = 0L, retryNotBeforeMs = 600_000L)
         assertEquals(600_000L, delay)
-        assertFalse(gate.tryClaim(nowMs = 60_000L))
-        assertFalse(gate.tryClaim(nowMs = 599_999L))
-        assertTrue(gate.tryClaim(nowMs = 600_000L))
+        assertFalse(gate.tryClaim(nowMs = 60_000L, isLaunch = false))
+        assertFalse(gate.tryClaim(nowMs = 60_000L, isLaunch = true))
+        assertFalse(gate.tryClaim(nowMs = 599_999L, isLaunch = true))
+        assertTrue(gate.tryClaim(nowMs = 600_000L, isLaunch = false))
         gate.recordSuccess(nowMs = 600_000L)
 
         // A reset far in the future is not scheduled in-process; the next
-        // foreground return after the reset claims instead.
+        // foreground return or launch after the reset claims instead.
         val gate2 = AppUpdateAutoCheckGate()
-        assertTrue(gate2.tryClaim(nowMs = 0L))
+        assertTrue(gate2.tryClaim(nowMs = 0L, isLaunch = true))
         assertNull(gate2.recordFailure(nowMs = 0L, retryNotBeforeMs = 3_600_000L))
-        assertFalse(gate2.tryClaim(nowMs = 900_000L))
-        assertTrue(gate2.tryClaim(nowMs = 3_600_000L))
+        assertFalse(gate2.tryClaim(nowMs = 900_000L, isLaunch = true))
+        assertTrue(gate2.tryClaim(nowMs = 3_600_000L, isLaunch = false))
     }
 
     @Test
-    fun `released claim does not throttle the next check`() {
+    fun `released claim restores previous attempt timestamp`() {
         val gate = AppUpdateAutoCheckGate()
-        assertTrue(gate.tryClaim(nowMs = 0L))
+        assertTrue(gate.tryClaim(nowMs = 0L, isLaunch = true))
         // Automatic checks turned OFF: the claim is released unused.
         gate.releaseClaim()
-        assertTrue(gate.tryClaim(nowMs = 1_000L))
+        assertTrue(gate.tryClaim(nowMs = 1_000L, isLaunch = false))
+
+        // After a failure, an aborted claim must not reset the backoff window.
+        gate.recordFailure(nowMs = 1_000L)
+        assertTrue(gate.tryClaim(nowMs = 11_000L, isLaunch = false))
+        gate.releaseClaim()
+        assertTrue(gate.tryClaim(nowMs = 11_001L, isLaunch = false))
     }
 
     @Test

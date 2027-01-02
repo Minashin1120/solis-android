@@ -28,9 +28,9 @@ class MainActivity : ComponentActivity() {
 
     override fun onResume() {
         super.onResume()
-        // Re-check for an app update when returning to the foreground;
-        // AppUpdateAutoCheckGate throttles this (hourly after a success,
-        // backoff after a failure), so a plain resume is usually a no-op.
+        // Re-check for an app update when returning to the foreground
+        // (including Android 12+ launches after Back moved the task to the
+        // background); AppUpdateAutoCheckGate throttles this.
         viewModel.maybeAutoCheckForAppUpdateOnForeground()
     }
 
@@ -39,6 +39,12 @@ class MainActivity : ComponentActivity() {
         installSplashScreen()
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
+        if (savedInstanceState == null) {
+            // Cold start or warm start after the Activity was destroyed:
+            // check with the shorter launch cooldown without waiting for
+            // Compose's first frame.
+            viewModel.maybeAutoCheckForAppUpdateOnLaunch()
+        }
         setContent {
             val settings by viewModel.settings.collectAsState()
             val owner by viewModel.ownerAccount.collectAsState()

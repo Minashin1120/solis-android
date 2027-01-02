@@ -8,9 +8,6 @@ import androidx.lifecycle.viewModelScope
 import com.solis.sns.BuildConfig
 import com.solis.sns.SolisAppContainer
 import com.solis.sns.core.time.TimeContext
-import com.solis.sns.core.update.AppUpdateInstallOutcome
-import com.solis.sns.core.update.AppUpdateInstallResult
-import com.solis.sns.core.update.AppUpdateInstaller
 import com.solis.sns.data.DataCategory
 import com.solis.sns.data.export.ExportPasswordRequiredException
 import com.solis.sns.data.export.ImportMode
@@ -72,19 +69,14 @@ import com.solis.sns.domain.settings.ValidatedChange
 import com.solis.sns.domain.simulation.InstantResponderPolicy
 import com.solis.sns.domain.simulation.SimulationWorker
 import com.solis.sns.domain.update.AppRelease
-import com.solis.sns.domain.update.AppUpdateAutoCheckGate
-import com.solis.sns.domain.update.AppUpdateDialogPolicy
-import com.solis.sns.domain.update.AppUpdateException
-import com.solis.sns.domain.update.AppVersion
-import com.solis.sns.ui.settings.AppUpdateUiState
-import com.solis.sns.ui.settings.ReleaseHistoryUiState
+import com.solis.sns.domain.update.AppUpdateUiState
+import com.solis.sns.domain.update.ReleaseHistoryUiState
 import com.solis.sns.mcp.IssuedMcpToken
 import com.solis.sns.mcp.McpForegroundService
 import com.solis.sns.mcp.McpNetworkStatus
 import com.solis.sns.mcp.McpRelayProtocol
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.Job
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
@@ -98,7 +90,6 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
-import java.io.File
 import java.util.UUID
 
 class SolisViewModel(
@@ -291,27 +282,10 @@ class SolisViewModel(
     val currentVersionName: String = BuildConfig.VERSION_NAME
     val currentVersionCode: Int = BuildConfig.VERSION_CODE
 
-    private val _appUpdateState = MutableStateFlow<AppUpdateUiState>(AppUpdateUiState.Idle)
-    val appUpdateState: StateFlow<AppUpdateUiState> = _appUpdateState.asStateFlow()
-
-    private val _appUpdateDialogVisible = MutableStateFlow(false)
-    val appUpdateDialogVisible: StateFlow<Boolean> = _appUpdateDialogVisible.asStateFlow()
-
-    // True while an update dialog flow (announce -> download -> install) is
-    // in progress, so completion reopens the dialog even if it was closed
-    // while downloading.
-    private var appUpdateDialogSession = false
-
-    private var appUpdateJob: Job? = null
-
-    /** Scheduled retry of a failed automatic update check, if any. */
-    private var appUpdateRetryJob: Job? = null
-
-    private val _releaseHistoryState =
-        MutableStateFlow<ReleaseHistoryUiState>(ReleaseHistoryUiState.Idle)
-    val releaseHistoryState: StateFlow<ReleaseHistoryUiState> = _releaseHistoryState.asStateFlow()
-
-    private var releaseHistoryJob: Job? = null
+    val appUpdateState: StateFlow<AppUpdateUiState> = container.appUpdateManager.state
+    val appUpdateDialogVisible: StateFlow<Boolean> = container.appUpdateManager.dialogVisible
+    val releaseHistoryState: StateFlow<ReleaseHistoryUiState> =
+        container.appUpdateManager.releaseHistoryState
 
     private val _statusMessage = MutableStateFlow<String?>(null)
     val statusMessage: StateFlow<String?> = _statusMessage.asStateFlow()
@@ -334,7 +308,6 @@ class SolisViewModel(
             _mcpRelaySecretConfigured.value = container.preferences.hasMcpRelaySecret()
             refreshMcpNetworkStatus()
         }
-        maybeAutoCheckForAppUpdateOnProcessStart()
     }
 
     fun clearStatusMessage() {
@@ -386,6 +359,9 @@ class SolisViewModel(
         }
         if (mcpEndpointChanged || prev.mcpServerEnabled != next.mcpServerEnabled) {
             refreshMcpNetworkStatus()
+        }
+        if (!prev.appUpdateAutoCheckEnabled && next.appUpdateAutoCheckEnabled) {
+            container.appUpdateManager.maybeAutoCheck(isLaunch = true)
         }
     }
 
@@ -2383,337 +2359,50 @@ class SolisViewModel(
 
     // --- In-app updates (GitHub Releases) ---
 
-    /**
-     * Automatic check on cold start and on returning to the foreground.
-     * [AppUpdateAutoCheckGate] throttles this: the first check in a process
-     * always runs, a foreground return re-checks after an hour since the
-     * last success, and a failed check is retried with backoff (honouring
-     * GitHub's rate-limit reset) instead of being silently dropped for the
-     * rest of the process lifetime, which is what used to happen.
-     */
-    private fun maybeAutoCheckForAppUpdateOnProcessStart() {
-        maybeAutoCheckForAppUpdate()
+    /** Called from MainActivity.onCreate on a fresh launch (savedInstanceState == null). */
+    fun maybeAutoCheckForAppUpdateOnLaunch() {
+        container.appUpdateManager.maybeAutoCheck(isLaunch = true)
     }
 
     /** Called from MainActivity.onResume; throttled by the gate. */
     fun maybeAutoCheckForAppUpdateOnForeground() {
-        maybeAutoCheckForAppUpdate()
-    }
-
-    private fun maybeAutoCheckForAppUpdate() {
-        val current = _appUpdateState.value
-        // Never replace a downloaded-but-not-installed APK state with a
-        // fresh check; the user may be about to retry the install.
-        if (current is AppUpdateUiState.Failed && current.downloadedApkFile != null) {
-            return
-        }
-        when (current) {
-            is AppUpdateUiState.Downloading,
-            is AppUpdateUiState.Installing,
-            is AppUpdateUiState.ReadyToInstall,
-            AppUpdateUiState.Checking -> return
-            else -> Unit
-        }
-        startAppUpdateCheck(manual = false)
+        container.appUpdateManager.maybeAutoCheck(isLaunch = false)
     }
 
     fun checkForAppUpdate(manual: Boolean = true) {
-        startAppUpdateCheck(manual = manual)
-    }
-
-    private fun startAppUpdateCheck(manual: Boolean) {
-        if (appUpdateJob?.isActive == true) return
-        val previous = _appUpdateState.value
-        if (previous is AppUpdateUiState.Downloading ||
-            previous is AppUpdateUiState.Installing
-        ) {
-            return
-        }
-        val gate = AppUpdateAutoCheckGate.processGate
-        if (!manual && !gate.tryClaim(container.clock.nowMs())) return
-        _appUpdateState.value = AppUpdateUiState.Checking
-        appUpdateJob = viewModelScope.launch(Dispatchers.IO) {
-            try {
-                if (!manual) {
-                    // Read persisted preferences directly: the StateFlow
-                    // starts from defaults before DataStore has loaded,
-                    // which would ignore the user's automatic-check toggle.
-                    val currentSettings = container.preferences.current()
-                    if (!currentSettings.appUpdateAutoCheckEnabled) {
-                        gate.releaseClaim()
-                        _appUpdateState.value = previous
-                        return@launch
-                    }
-                }
-                val release = container.appUpdateClient.fetchLatestRelease()
-                val checkedAt = container.clock.nowMs()
-                val currentVersion = AppVersion.parse(currentVersionName)
-                    ?: throw AppUpdateException(
-                        "現在のバージョンを読み取れませんでした: $currentVersionName",
-                    )
-                gate.recordSuccess(checkedAt)
-                appUpdateRetryJob?.cancel()
-                if (release.version > currentVersion) {
-                    _appUpdateState.value = AppUpdateUiState.Available(release)
-                    maybeShowAppUpdateDialog(release, manual)
-                } else {
-                    _appUpdateState.value = AppUpdateUiState.UpToDate(release, checkedAt)
-                }
-            } catch (error: CancellationException) {
-                if (!manual) gate.releaseClaim()
-                _appUpdateState.value = previous
-                throw error
-            } catch (error: Exception) {
-                val retryDelayMs = gate.recordFailure(
-                    nowMs = container.clock.nowMs(),
-                    retryNotBeforeMs =
-                        (error as? AppUpdateException)?.retryNotBeforeEpochMs,
-                )
-                if (manual) {
-                    _appUpdateState.value = AppUpdateUiState.Failed(
-                        message = error.message ?: "更新確認に失敗しました",
-                        release = (previous as? AppUpdateUiState.Available)?.release
-                            ?: (previous as? AppUpdateUiState.ReadyToInstall)?.release
-                            ?: (previous as? AppUpdateUiState.Failed)?.release,
-                        downloadedApkFile = (previous as? AppUpdateUiState.ReadyToInstall)?.apkFile
-                            ?: (previous as? AppUpdateUiState.Failed)?.downloadedApkFile,
-                    )
-                } else {
-                    // Automatic failures stay silent in the UI (the previous
-                    // state, e.g. an already-found update, is kept), but
-                    // they are no longer dropped: retry with backoff, and
-                    // a later foreground return can claim a check again.
-                    _appUpdateState.value = previous
-                    if (retryDelayMs != null) {
-                        appUpdateRetryJob?.cancel()
-                        appUpdateRetryJob = viewModelScope.launch {
-                            delay(retryDelayMs)
-                            maybeAutoCheckForAppUpdate()
-                        }
-                    }
-                }
-            }
-        }
-    }
-
-    /**
-     * Shows the update dialog for a newly found release. Automatic checks
-     * announce each version only once (see [AppUpdateDialogPolicy]) and
-     * never run when the automatic-check setting is OFF; a manual check
-     * always shows it because the user explicitly asked.
-     *
-     * The version is recorded as notified only when the dialog is actually
-     * composed ([markAppUpdateDialogShown]), not here: previously it was
-     * persisted before display, so a dialog that never appeared (e.g.
-     * onboarding still showing, process killed first) silenced that
-     * version's announcement for good.
-     */
-    private suspend fun maybeShowAppUpdateDialog(release: AppRelease, manual: Boolean) {
-        if (!manual) {
-            val lastNotified = container.preferences.current().appUpdateLastNotifiedVersion
-            if (!AppUpdateDialogPolicy.shouldShowOnAutoCheck(release.version, lastNotified)) return
-        }
-        appUpdateDialogSession = true
-        _appUpdateDialogVisible.value = true
+        container.appUpdateManager.checkForUpdate(manual = manual)
     }
 
     /** Records that the update dialog for [release] was actually shown. */
     fun markAppUpdateDialogShown(release: AppRelease) {
-        viewModelScope.launch(Dispatchers.IO) {
-            val lastNotified = container.preferences.current().appUpdateLastNotifiedVersion
-            if (AppUpdateDialogPolicy.shouldShowOnAutoCheck(release.version, lastNotified)) {
-                container.preferences.update {
-                    it.copy(appUpdateLastNotifiedVersion = release.version.toString())
-                }
-            }
-        }
+        container.appUpdateManager.markDialogShown(release)
     }
 
     /** Loads the GitHub Releases history for the settings update section. */
     fun loadReleaseHistory(force: Boolean = false) {
-        if (releaseHistoryJob?.isActive == true) return
-        if (!force && _releaseHistoryState.value is ReleaseHistoryUiState.Loaded) return
-        _releaseHistoryState.value = ReleaseHistoryUiState.Loading
-        releaseHistoryJob = viewModelScope.launch(Dispatchers.IO) {
-            try {
-                val entries = container.appUpdateClient.fetchReleaseHistory()
-                _releaseHistoryState.value = ReleaseHistoryUiState.Loaded(entries)
-            } catch (error: CancellationException) {
-                _releaseHistoryState.value = ReleaseHistoryUiState.Idle
-                throw error
-            } catch (error: Exception) {
-                _releaseHistoryState.value = ReleaseHistoryUiState.Failed(
-                    error.message ?: "更新履歴の取得に失敗しました",
-                )
-            }
-        }
+        container.appUpdateManager.loadReleaseHistory(force = force)
     }
 
     fun dismissAppUpdateDialog() {
-        _appUpdateDialogVisible.value = false
-        // Closing during a download/install keeps the session so the
-        // dialog returns when it finishes; closing otherwise ends it.
-        if (_appUpdateState.value !is AppUpdateUiState.Downloading &&
-            _appUpdateState.value !is AppUpdateUiState.Installing
-        ) {
-            appUpdateDialogSession = false
-        }
+        container.appUpdateManager.dismissDialog()
     }
 
     fun downloadAppUpdate() {
-        if (appUpdateJob?.isActive == true) return
-        val release = when (val state = _appUpdateState.value) {
-            is AppUpdateUiState.Available -> state.release
-            is AppUpdateUiState.Failed -> state.release ?: return
-            else -> return
-        }
-        _appUpdateState.value = AppUpdateUiState.Downloading(release, 0L, release.apkAsset.sizeBytes)
-        appUpdateJob = viewModelScope.launch(Dispatchers.IO) {
-            var lastReportedBytes = 0L
-            try {
-                val updateDirectory = File(container.appContext.cacheDir, "updates")
-                val apkFile = container.appUpdateClient.downloadAndVerify(
-                    release = release,
-                    destinationDirectory = updateDirectory,
-                ) { downloadedBytes, totalBytes ->
-                    if (downloadedBytes - lastReportedBytes >= APP_UPDATE_PROGRESS_STEP_BYTES ||
-                        (totalBytes > 0 && downloadedBytes >= totalBytes)
-                    ) {
-                        lastReportedBytes = downloadedBytes
-                        _appUpdateState.value = AppUpdateUiState.Downloading(
-                            release = release,
-                            downloadedBytes = downloadedBytes,
-                            totalBytes = totalBytes,
-                        )
-                    }
-                }
-                _appUpdateState.value = AppUpdateUiState.ReadyToInstall(release, apkFile)
-                if (appUpdateDialogSession) {
-                    _appUpdateDialogVisible.value = true
-                }
-            } catch (error: CancellationException) {
-                _appUpdateState.value = AppUpdateUiState.Available(release)
-                throw error
-            } catch (error: Exception) {
-                _appUpdateState.value = AppUpdateUiState.Failed(
-                    message = error.message ?: "APKのダウンロードに失敗しました",
-                    release = release,
-                )
-                if (appUpdateDialogSession) {
-                    _appUpdateDialogVisible.value = true
-                }
-            }
-        }
+        container.appUpdateManager.downloadUpdate()
     }
 
     fun cancelAppUpdateDownload() {
-        if (_appUpdateState.value is AppUpdateUiState.Downloading) {
-            appUpdateJob?.cancel()
-        }
+        container.appUpdateManager.cancelDownload()
     }
 
     fun installDownloadedAppUpdate(context: Context) {
-        val (release, apkFile) = when (val state = _appUpdateState.value) {
-            is AppUpdateUiState.ReadyToInstall -> state.release to state.apkFile
-            is AppUpdateUiState.Failed -> {
-                val failedRelease = state.release ?: return
-                val failedFile = state.downloadedApkFile ?: return
-                failedRelease to failedFile
-            }
-            else -> return
-        }
-        _appUpdateState.value = AppUpdateUiState.Installing(release, apkFile, 0f)
-        viewModelScope.launch(Dispatchers.IO) {
-            val result = AppUpdateInstaller.install(
-                context = context.applicationContext,
-                apkFile = apkFile,
-                onProgress = { fraction ->
-                    val current = _appUpdateState.value
-                    if (current is AppUpdateUiState.Installing &&
-                        current.release == release
-                    ) {
-                        _appUpdateState.value = current.copy(progressFraction = fraction)
-                    }
-                },
-                onOutcome = { outcome ->
-                    // The session result can arrive before install()
-                    // returns; only the Installing state is ours to move.
-                    if (_appUpdateState.value !is AppUpdateUiState.Installing) {
-                        return@install
-                    }
-                    when (outcome) {
-                        AppUpdateInstallOutcome.Success -> {
-                            // Android normally restarts the process into the
-                            // new version; this covers it not doing so.
-                            appUpdateDialogSession = false
-                            _appUpdateDialogVisible.value = false
-                            _appUpdateState.value = AppUpdateUiState.Idle
-                            showMessage("更新が完了しました")
-                        }
-                        AppUpdateInstallOutcome.Aborted -> {
-                            _appUpdateState.value = AppUpdateUiState.Failed(
-                                message = "インストールがキャンセルされました",
-                                release = release,
-                                downloadedApkFile = apkFile,
-                            )
-                            if (appUpdateDialogSession) {
-                                _appUpdateDialogVisible.value = true
-                            }
-                        }
-                        is AppUpdateInstallOutcome.Failed -> {
-                            _appUpdateState.value = AppUpdateUiState.Failed(
-                                message = outcome.message,
-                                release = release,
-                                downloadedApkFile = apkFile,
-                            )
-                            if (appUpdateDialogSession) {
-                                _appUpdateDialogVisible.value = true
-                            }
-                        }
-                    }
-                },
-            )
-            // A terminal outcome may already have moved the state on.
-            if (_appUpdateState.value !is AppUpdateUiState.Installing) return@launch
-            when (result) {
-                AppUpdateInstallResult.Launched -> {
-                    // Legacy installer screen (Android 11 and below): its
-                    // result is not reported back, so stay ready to retry.
-                    appUpdateDialogSession = false
-                    _appUpdateDialogVisible.value = false
-                    _appUpdateState.value = AppUpdateUiState.ReadyToInstall(release, apkFile)
-                    showMessage("インストーラーを開きました。画面の指示に従って更新してください")
-                }
-                is AppUpdateInstallResult.SessionStarted -> {
-                    // Progress/outcome arrive through the callbacks; if
-                    // Android needs its confirmation screen it is launched
-                    // by the installer's status receiver.
-                    if (appUpdateDialogSession) {
-                        _appUpdateDialogVisible.value = true
-                    }
-                }
-                AppUpdateInstallResult.PermissionRequired -> {
-                    _appUpdateState.value = AppUpdateUiState.Failed(
-                        message = "このアプリからAPKをインストールする許可が必要です。" +
-                            "下のボタンからAndroidの設定で「不明なアプリのインストール」を許可してください",
-                        release = release,
-                        downloadedApkFile = apkFile,
-                    )
-                }
-                is AppUpdateInstallResult.Failed -> {
-                    _appUpdateState.value = AppUpdateUiState.Failed(
-                        message = result.message,
-                        release = release,
-                        downloadedApkFile = apkFile,
-                    )
-                }
-            }
-        }
+        container.appUpdateManager.installDownloadedUpdate(
+            context = context,
+            onMessage = ::showMessage,
+        )
     }
 
     companion object {
-        private const val APP_UPDATE_PROGRESS_STEP_BYTES = 256L * 1024L
-
         fun factory(container: SolisAppContainer): ViewModelProvider.Factory =
             object : ViewModelProvider.Factory {
                 @Suppress("UNCHECKED_CAST")
