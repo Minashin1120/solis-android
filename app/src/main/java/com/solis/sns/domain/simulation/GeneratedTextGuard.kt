@@ -28,8 +28,12 @@ Regex("as an AI", RegexOption.IGNORE_CASE),
 
 private val metaPatterns = listOf(
 Regex("私は(AI|人工知能|言語モデル|チャットボット)"),
-Regex("(システムプロンプト|指示に従って|ペルソナとして|キャラクターとして)"),
+Regex("(システムプロンプト|システム指示|出力ルール|生成指示|生成ルール|指示に従って|ペルソナとして|キャラクターとして)"),
 Regex("架空の(住民|ユーザー|アカウント)として"),
+Regex("(パラメータ|設定画面|設定ファイル|スライダー|プロンプト|アルゴリズム|上限値)"),
+Regex("期待値.{0,6}(設定|調整|ファイル|パラメータ)"),
+Regex("ペルソナ(情報|設定|進化)"),
+Regex("\\b(aggressionCap|rebuttalTendency|adultInterest|instantResponder|notInterestedPostIds|personaJson)\\b"),
 )
 
 private val preachingPatterns = listOf(

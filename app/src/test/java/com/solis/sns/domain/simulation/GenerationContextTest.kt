@@ -1,7 +1,9 @@
 package com.solis.sns.domain.simulation
 
+import com.solis.sns.data.local.entity.AccountEntity
 import com.solis.sns.data.local.entity.PostEntity
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -200,5 +202,117 @@ class GenerationContextTest {
             engagementLabel = { "いいね3（A）" },
         )
         assertTrue(block.contains("今日は眠い（反応: いいね3（A））"))
+    }
+
+    @Test
+    fun `persona prompt block strips internal numeric and config keys`() {
+        val resident = AccountEntity(
+            id = "ai_168",
+            handle = "resident_168",
+            displayName = "住民_168",
+            bio = "カフェ巡りが好き",
+            personaJson = """
+                {
+                  "displayName": "住民_168",
+                  "handle": "resident_168",
+                  "bio": "カフェ巡りが好き",
+                  "personalitySummary": "マイペースで観察好き",
+                  "speakingStyle": "ゆるい常体",
+                  "interests": ["コーヒー", "散歩"],
+                  "interestNotes": [
+                    {"topic": "喫茶店", "kind": "like", "freshness": "new", "note": "最近純喫茶にハマり始めた", "updatedAtMs": 1767200000000}
+                  ],
+                  "activeHours": [9, 10, 11],
+                  "instantResponder": true,
+                  "aggressionCap": 0.72,
+                  "rebuttalTendency": 0.64,
+                  "adultInterest": 0.88,
+                  "notInterestedPostIds": ["post_1", "post_2"]
+                }
+            """.trimIndent(),
+            createdAt = 1L,
+        )
+        val block = GenerationContext.personaPromptBlock(resident)
+        assertTrue(block.contains("住民_168 (@resident_168)"))
+        assertTrue(block.contains("マイペースで観察好き"))
+        assertTrue(block.contains("コーヒー、散歩"))
+        assertTrue(block.contains("最近純喫茶にハマり始めた"))
+        assertFalse(block.contains("aggressionCap"))
+        assertFalse(block.contains("rebuttalTendency"))
+        assertFalse(block.contains("adultInterest"))
+        assertFalse(block.contains("instantResponder"))
+        assertFalse(block.contains("notInterestedPostIds"))
+        assertFalse(block.contains("activeHours"))
+        assertFalse(block.contains("updatedAtMs"))
+    }
+
+    @Test
+    fun `classifyAddressing distinguishes direct, other-addressed, and unaddressed posts`() {
+        val viewer = AccountEntity(id = "ai_other", handle = "other_ai", displayName = "別の住民", createdAt = 1L)
+        val muse = AccountEntity(id = "ai_muse", handle = "muse", displayName = "Muse", createdAt = 1L)
+
+        // Reply to Muse / mentioning Muse is ADDRESSED_TO_OTHER for another resident.
+        val toMuse = PostEntity(
+            id = "p_muse",
+            authorId = "owner",
+            content = "@muse museくんが？",
+            replyToPostId = "muse_root",
+            createdAt = 1L,
+        )
+        val otherAddr = GenerationContext.classifyAddressing(
+            post = toMuse,
+            viewer = viewer,
+            replyToAuthor = muse,
+            mentionedAccounts = listOf(muse),
+        )
+        assertEquals(AddressingRelation.ADDRESSED_TO_OTHER, otherAddr.relation)
+        val otherSummary = otherAddr.targetSummaryLine(viewer.displayName, viewer.handle)
+        assertTrue(otherSummary.contains("あなた宛てではありません"))
+        assertTrue(otherSummary.contains("Muse (@muse)"))
+        assertTrue(otherSummary.contains("横から答えないでください"))
+
+        // Unaddressed user post is UNADDRESSED (timeline observation).
+        val unaddressedPost = PostEntity(id = "p_open", authorId = "owner", content = "今日は眠いな", createdAt = 1L)
+        val unaddr = GenerationContext.classifyAddressing(post = unaddressedPost, viewer = viewer)
+        assertEquals(AddressingRelation.UNADDRESSED, unaddr.relation)
+        val unaddrSummary = unaddr.targetSummaryLine(viewer.displayName, viewer.handle)
+        assertTrue(unaddrSummary.contains("宛先なしの通常投稿"))
+        assertTrue(unaddrSummary.contains("タイムライン観察"))
+
+        // Mentioning viewer or replying to viewer is DIRECT_TO_SELF.
+        val directAddr = GenerationContext.classifyAddressing(
+            post = toMuse,
+            viewer = muse,
+            replyToAuthor = muse,
+            mentionedAccounts = listOf(muse),
+            isMentionReaction = true,
+        )
+        assertEquals(AddressingRelation.DIRECT_TO_SELF, directAddr.relation)
+        assertTrue(directAddr.targetSummaryLine(muse.displayName, muse.handle).contains("宛ての会話です"))
+
+        // Timeline line and replyUserPrompt expose reply-to and mention labels.
+        val line = GenerationContext.timelineLine(
+            post = toMuse,
+            authorLabel = "オーナー",
+            contentLimit = 100,
+            replyToAuthorLabel = "Muse",
+            mentionLabels = listOf("Muse (@muse)"),
+        )
+        assertTrue(line.contains("オーナーさんからMuseさんへの返信"))
+        assertTrue(line.contains("メンション宛先: Muse (@muse)"))
+
+        val replyPrompt = GenerationContext.replyUserPrompt(
+            timeLine = "現在時刻",
+            targetAuthorLine = "返信相手: オーナー",
+            historyBlock = "",
+            sampledReplyLines = emptyList(),
+            threadLines = listOf(line),
+            targetReactionsLine = null,
+            imageCaptionLine = null,
+            targetLine = line,
+            addressingBlock = otherSummary,
+        )
+        assertTrue(replyPrompt.contains("【宛先と立場】"))
+        assertTrue(replyPrompt.contains("あなた宛てではありません"))
     }
 }

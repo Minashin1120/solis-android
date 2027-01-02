@@ -1,7 +1,60 @@
 package com.solis.sns.domain.simulation
 
 import com.solis.sns.core.time.TimeContext
+import com.solis.sns.data.local.entity.AccountEntity
 import com.solis.sns.data.local.entity.PostEntity
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
+
+/** Whether a post in context is addressed to the acting resident, to someone else, or unaddressed. */
+enum class AddressingRelation {
+    /** Explicit mention of the resident or direct reply to the resident's post. */
+    DIRECT_TO_SELF,
+
+    /** Reply to another person's post or explicit mention of other account(s) only. */
+    ADDRESSED_TO_OTHER,
+
+    /** Broadcast / monologue post with no reply target and no mention target. */
+    UNADDRESSED,
+}
+
+data class PostAddressing(
+    val relation: AddressingRelation,
+    val replyToLabel: String? = null,
+    val mentionLabels: List<String> = emptyList(),
+    val quotedAuthorLabel: String? = null,
+) {
+    /** Explicit summary placed in 【宛先と立場】 so the model never confuses observation with a direct conversation. */
+    fun targetSummaryLine(residentDisplayName: String, residentHandle: String): String {
+        val details = buildList {
+            if (!replyToLabel.isNullOrBlank()) add("${replyToLabel}さんへの返信")
+            if (mentionLabels.isNotEmpty()) add("メンション宛先: ${mentionLabels.joinToString("・")}")
+            if (!quotedAuthorLabel.isNullOrBlank()) add("引用元: ${quotedAuthorLabel}さん")
+        }.joinToString(" / ")
+
+        return when (relation) {
+            AddressingRelation.DIRECT_TO_SELF -> buildString {
+                append("宛先: あなた（${residentDisplayName} / @${residentHandle}）宛ての会話です。")
+                if (details.isNotBlank()) append("（$details）")
+                append("自分宛てのやり取りとして自然に返答してください。")
+            }
+            AddressingRelation.ADDRESSED_TO_OTHER -> buildString {
+                append("宛先: あなた宛てではありません")
+                if (details.isNotBlank()) append("（$details）")
+                append("。タイムラインで見かけた他者宛ての投稿です。自分が呼ばれた・自分に質問された前提で横から答えないでください。")
+            }
+            AddressingRelation.UNADDRESSED -> buildString {
+                append("宛先: 宛先なしの通常投稿です")
+                if (details.isNotBlank()) append("（$details）")
+                append("。タイムライン観察として反応する立場であり、あなた個人に呼びかけられた・振られた発言ではありません。自分宛て前提で答えないでください。")
+            }
+        }
+    }
+}
 
 /**
  * Prompt context assembly that keeps authorship straight.
@@ -15,6 +68,76 @@ import com.solis.sns.data.local.entity.PostEntity
  * someone else's post as its own.
  */
 object GenerationContext {
+
+    private val json = Json { ignoreUnknownKeys = true; isLenient = true }
+
+    /**
+     * Renders only natural-language persona fields for LLM prompts, stripping
+     * internal numeric/config keys (`aggressionCap`, `rebuttalTendency`,
+     * `adultInterest`, `instantResponder`, `activeHours`, `notInterestedPostIds`,
+     * raw JSON structure/timestamps) so internal parameter names never leak into
+     * generated resident posts.
+     */
+    fun personaPromptBlock(author: AccountEntity): String {
+        val root = runCatching { json.parseToJsonElement(author.personaJson).jsonObject }.getOrNull()
+        fun str(key: String): String? =
+            (root?.get(key) as? JsonPrimitive)?.content?.trim()?.takeIf { it.isNotBlank() }
+
+        val bio = str("bio") ?: author.bio.trim().takeIf { it.isNotBlank() }
+        val personality = str("personalitySummary")
+        val speakingStyle = str("speakingStyle")
+        val interests = (root?.get("interests") as? JsonArray)
+            ?.mapNotNull { (it as? JsonPrimitive)?.content?.trim()?.takeIf { s -> s.isNotBlank() } }
+            .orEmpty()
+        val interestNotes = (root?.get("interestNotes") as? JsonArray)
+            ?.mapNotNull { element ->
+                val obj = element as? JsonObject ?: return@mapNotNull null
+                (obj["note"] as? JsonPrimitive)?.content?.trim()?.takeIf { it.isNotBlank() }
+            }
+            .orEmpty()
+
+        return buildString {
+            appendLine("あなたの人物設定:")
+            appendLine("- 名前: ${author.displayName} (@${author.handle})")
+            if (!bio.isNullOrBlank()) appendLine("- 自己紹介: $bio")
+            if (!personality.isNullOrBlank()) appendLine("- 性格・特徴: $personality")
+            if (!speakingStyle.isNullOrBlank()) appendLine("- 話し方: $speakingStyle")
+            if (interests.isNotEmpty()) appendLine("- 興味・関心: ${interests.joinToString("、")}")
+            if (interestNotes.isNotEmpty()) {
+                appendLine("- 最近の関心の変化: ${interestNotes.joinToString(" / ")}")
+            }
+        }.trimEnd()
+    }
+
+    /** Classifies whether [post] is addressed to [viewer], to someone else, or unaddressed. */
+    fun classifyAddressing(
+        post: PostEntity,
+        viewer: AccountEntity,
+        replyToAuthor: AccountEntity? = null,
+        mentionedAccounts: List<AccountEntity> = emptyList(),
+        quotedAuthor: AccountEntity? = null,
+        isMentionReaction: Boolean = false,
+        isReplyReaction: Boolean = false,
+    ): PostAddressing {
+        val mentionsSelf = mentionedAccounts.any { it.id == viewer.id }
+        val replyToSelf = replyToAuthor?.id == viewer.id
+        val directToSelf = isMentionReaction || isReplyReaction || mentionsSelf || replyToSelf
+        val addressedToOther = !directToSelf && (
+            (replyToAuthor != null && replyToAuthor.id != viewer.id) ||
+                mentionedAccounts.any { it.id != viewer.id }
+            )
+        val relation = when {
+            directToSelf -> AddressingRelation.DIRECT_TO_SELF
+            addressedToOther -> AddressingRelation.ADDRESSED_TO_OTHER
+            else -> AddressingRelation.UNADDRESSED
+        }
+        return PostAddressing(
+            relation = relation,
+            replyToLabel = replyToAuthor?.let { "${it.displayName} (@${it.handle})" },
+            mentionLabels = mentionedAccounts.map { "${it.displayName} (@${it.handle})" },
+            quotedAuthorLabel = quotedAuthor?.let { "${it.displayName} (@${it.handle})" },
+        )
+    }
 
     /**
      * Neutral visibility note for generation prompts: engagement (who
@@ -179,6 +302,7 @@ object GenerationContext {
         targetReactionsLine: String?,
         imageCaptionLine: String?,
         targetLine: String,
+        addressingBlock: String? = null,
     ): String = buildString {
         appendLine(timeLine)
         appendLine(targetAuthorLine)
@@ -195,15 +319,19 @@ object GenerationContext {
         if (!imageCaptionLine.isNullOrBlank()) {
             appendLine("返信先投稿の添付画像説明: $imageCaptionLine")
         }
+        if (!addressingBlock.isNullOrBlank()) {
+            appendLine("\n【宛先と立場】")
+            appendLine(addressingBlock)
+        }
         appendLine("\n【返信先】")
         appendLine(targetLine)
-        appendLine("\n上の【返信先】の投稿の内容に直接反応する自然な返信を1件作成してください。参考欄やスレッド文脈の他の投稿へ返信しないでください。自分の直近投稿と同じ言い回しは繰り返さないでください。")
+        appendLine("\n上の【返信先】の投稿の内容に直接反応する自然な返信を1件作成してください。参考欄やスレッド文脈の他の投稿へ返信しないでください。自分宛てでない投稿を自分宛てと誤認して横入り回答しないでください。自分の直近投稿と同じ言い回しは繰り返さないでください。")
     }.trimEnd()
 
     /**
      * One attributed timeline line: other people's posts are never
-     * anonymous, replies are marked as replies, and reaction counts ride
-     * along so the model can tell what is getting attention.
+     * anonymous, replies are marked with who they reply to when known,
+     * mentions and quotes are labelled, and reaction counts ride along.
      */
     fun timelineLine(
         post: PostEntity,
@@ -213,15 +341,24 @@ object GenerationContext {
         engagementLabel: String? = null,
         quotedAuthorLabel: String? = null,
         quotedContent: String? = null,
+        replyToAuthorLabel: String? = null,
+        mentionLabels: List<String> = emptyList(),
     ): String {
         val label = authorLabel?.takeIf { it.isNotBlank() } ?: "他のユーザー"
         val head = when {
             post.repostOfPostId != null -> "- ${label}さんがリポストした投稿"
             post.quoteOfPostId != null -> "- ${label}さんの引用投稿"
+            post.replyToPostId != null && !replyToAuthorLabel.isNullOrBlank() ->
+                "- ${label}さんから${replyToAuthorLabel}さんへの返信"
             post.replyToPostId != null -> "- ${label}さんの返信"
             else -> "- ${label}さん"
         }
         val age = nowMs?.let { "（${TimeContext.relativeAgeLabel(post.createdAt, it)}）" } ?: ""
+        val mentionPart = if (mentionLabels.isNotEmpty()) {
+            "（メンション宛先: ${mentionLabels.joinToString("・")}）"
+        } else {
+            ""
+        }
         val reactions = (engagementLabel ?: engagementSummary(post))?.let { "（$it）" } ?: ""
         val quotePart = if (post.quoteOfPostId != null && !quotedContent.isNullOrBlank()) {
             val qa = quotedAuthorLabel?.takeIf { it.isNotBlank() } ?: "他のユーザー"
@@ -229,6 +366,6 @@ object GenerationContext {
         } else {
             ""
         }
-        return "$head$age$quotePart: ${post.content.take(contentLimit)}$reactions"
+        return "$head$age$mentionPart$quotePart: ${post.content.take(contentLimit)}$reactions"
     }
 }

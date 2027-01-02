@@ -494,7 +494,23 @@ class SimulationEngine(
                     // Text reaction: reply or quote, exclusive so one
                     // resident never generates both for the same post.
                     // Quote share is 1/3 of the text-reaction roll.
-                    val canReply = targetPost.replyCount < settings.viralMaxRepliesPerPost
+                    // Do not butt in with a spontaneous Action B reply to a
+                    // post explicitly addressed to someone else (reply to
+                    // another person's post or mention of other accounts only).
+                    val replyParentAuthorId = targetPost.replyToPostId
+                        ?.let { postDao.getById(it)?.authorId }
+                    val mentionedIds = MentionParser.resolveMentionedAccounts(
+                        content = targetPost.content,
+                        authorId = targetPost.authorId,
+                        accounts = allAccounts,
+                    ).map { it.id }.toSet()
+                    val addressedToOther = (
+                        replyParentAuthorId != null &&
+                            replyParentAuthorId != ai.id &&
+                            ai.id !in mentionedIds
+                        ) || (mentionedIds.isNotEmpty() && ai.id !in mentionedIds)
+                    val canReply = !addressedToOther &&
+                        targetPost.replyCount < settings.viralMaxRepliesPerPost
                     val canQuote = targetPost.quoteCount < settings.viralMaxRepliesPerPost &&
                         targetPost.repostOfPostId == null &&
                         postDao.countQuotesByAuthor(targetPost.id, ai.id) == 0

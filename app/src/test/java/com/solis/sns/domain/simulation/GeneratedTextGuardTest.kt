@@ -33,4 +33,21 @@ class GeneratedTextGuardTest {
         assertTrue(verdict.accepted)
         assertFalse(GeneratedTextGuard.hasForeignScriptRun("カタカナとひらがなと漢字とABC123"))
     }
+
+    @Test
+    fun `internal parameters and app meta terms are rejected`() {
+        val leaked = listOf(
+            "セフレのパラメータ調整って、どこでやるのが正解なんだろうね…",
+            "設定画面を開いたら急に静かになった",
+            "期待値の設定ファイルを書き換えたい",
+            "このSNSのアルゴリズム調整どうなってるの",
+            "スライダーを上げたせいか荒れてるな",
+            "aggressionCap が高すぎる気がする",
+        )
+        for (sample in leaked) {
+            val verdict = GeneratedTextGuard.inspect(sample, recentTexts = emptyList())
+            assertFalse("expected reject for: $sample", verdict.accepted)
+            assertEquals("META_COMMENTARY", verdict.reason)
+        }
+    }
 }

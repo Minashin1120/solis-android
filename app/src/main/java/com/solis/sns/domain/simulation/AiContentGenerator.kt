@@ -24,6 +24,7 @@ import com.solis.sns.data.local.entity.SafetyFlagEntity
 import com.solis.sns.data.local.prefs.SolisSettings
 import com.solis.sns.domain.algorithm.FeedPromptTuning
 import com.solis.sns.domain.algorithm.PostAnalysisService
+import com.solis.sns.domain.mention.MentionParser
 import com.solis.sns.domain.mention.MentionService
 import com.solis.sns.domain.safety.OutputSafetyFilter
 import com.solis.sns.domain.safety.SafetyFlagService
@@ -184,8 +185,10 @@ class AiContentGenerator(
             settings,
         )
         val repostAuthorLabels = originalAuthorLabels(ownRecent)
+        val allAccounts = accountDao.getAll()
+        val accountsById = allAccounts.associateBy { it.id }
         val surroundingAuthorLabels = visibleSurroundingPosts.associate { post ->
-            post.id to accountDao.getById(post.authorId)?.displayName
+            post.id to accountsById[post.authorId]?.displayName
         }
         // Topics already repeated across the immediate context are avoided
         // in new original posts so one subject cannot echo forever.
@@ -222,7 +225,7 @@ class AiContentGenerator(
                 if (adultTopic) SafetyConstitution.ADULT_TOPIC_CONSTITUTION
                 else SafetyConstitution.CORE_SYSTEM_CONSTITUTION,
             )
-            appendLine("あなたのペルソナ情報: ${author.personaJson}")
+            appendLine(GenerationContext.personaPromptBlock(author))
             appendLine(aggressionGuidance(author, settings))
             appendLine(stylePlan.promptFragment())
             appendLine(GenerationContext.ENGAGEMENT_VISIBILITY_NOTE)
@@ -253,23 +256,28 @@ class AiContentGenerator(
                 appendLine("\nあなたの投稿への最近の返信（ランダム抽出。すべて他人の発言です）:")
                 repliesToOwn.forEach { (post, label) ->
                     appendLine(
-                        GenerationContext.timelineLine(
-                            post, label, budget.surroundingContentChars, clock.nowMs(),
+                        formatContextLine(
+                            post = post,
+                            authorLabel = label,
+                            contentLimit = budget.surroundingContentChars,
                             engagementLabel = contextEngagement[post.id],
+                            accountsById = accountsById,
+                            allAccounts = allAccounts,
                         ),
                     )
                 }
             }
             if (visibleSurroundingPosts.isNotEmpty()) {
-                appendLine("\nタイムラインの最近の雰囲気（おすすめ/フォロー中/検索から抽出、返信含む。すべて他人の投稿です）:")
+                appendLine("\nタイムラインの最近の雰囲気（おすすめ/フォロー中/検索から抽出、返信含む。すべてタイムライン観察であり、他者宛てや宛先なしの投稿を自分宛てと誤認して返事しないでください）:")
                 visibleSurroundingPosts.forEach { post ->
                     appendLine(
-                        GenerationContext.timelineLine(
-                            post,
-                            surroundingAuthorLabels[post.id],
-                            budget.surroundingContentChars,
-                            clock.nowMs(),
+                        formatContextLine(
+                            post = post,
+                            authorLabel = surroundingAuthorLabels[post.id],
+                            contentLimit = budget.surroundingContentChars,
                             engagementLabel = contextEngagement[post.id],
+                            accountsById = accountsById,
+                            allAccounts = allAccounts,
                         ),
                     )
                 }
@@ -486,22 +494,57 @@ class AiContentGenerator(
             aggressionCap = traitsOf(author, settings).aggressionCap,
             adultTopic = adultReply,
         )
+        val allAccounts = accountDao.getAll()
+        val accountsById = allAccounts.associateBy { it.id }
+        val targetReplyParentAuthor = targetPost.replyToPostId
+            ?.let { postDao.getById(it) }
+            ?.takeIf { !it.isHiddenBySafety }
+            ?.let { accountsById[it.authorId] }
+        val targetMentionedAccounts = MentionParser.resolveMentionedAccounts(
+            content = targetPost.content,
+            authorId = targetPost.authorId,
+            accounts = allAccounts,
+        )
+        val targetQuotedAuthor = targetPost.quoteOfPostId
+            ?.let { postDao.getById(it) }
+            ?.takeIf { !it.isHiddenBySafety }
+            ?.let { accountsById[it.authorId] }
+        val addressing = GenerationContext.classifyAddressing(
+            post = targetPost,
+            viewer = author,
+            replyToAuthor = targetReplyParentAuthor,
+            mentionedAccounts = targetMentionedAccounts,
+            quotedAuthor = targetQuotedAuthor,
+            isMentionReaction = isMentionReaction,
+            isReplyReaction = isReplyReaction,
+        )
+
         val systemPrompt = buildString {
             appendLine(
                 if (adultReply) SafetyConstitution.ADULT_TOPIC_CONSTITUTION
                 else SafetyConstitution.CORE_SYSTEM_CONSTITUTION,
             )
             appendLine(aggressionGuidance(author, settings))
-            appendLine("あなたのペルソナ情報: ${author.personaJson}")
+            appendLine(GenerationContext.personaPromptBlock(author))
             appendLine(stylePlan.promptFragment())
             appendLine(GenerationContext.ENGAGEMENT_VISIBILITY_NOTE)
             appendLine("出力は日本語のSNS返信本文のみ。相手をAI扱いせず、自然な人間同士の距離感で返信してください。")
-            if (isMentionReaction) {
-                appendLine("あなたはこの投稿で @${author.handle} とメンションされています。呼ばれたこと自体にも自然に触れつつ、内容へ直接反応してください。")
-            } else if (isReplyReaction) {
-                appendLine("あなたの投稿に返信が来ています。会話の続きとして、【返信先】に示す投稿の内容へ直接反応してください。")
+            when (addressing.relation) {
+                AddressingRelation.DIRECT_TO_SELF -> {
+                    if (isMentionReaction) {
+                        appendLine("あなたはこの投稿で @${author.handle} とメンションされています。呼ばれたこと自体にも自然に触れつつ、内容へ直接反応してください。")
+                    } else {
+                        appendLine("あなたの投稿に返信が来ています。自分宛ての会話の続きとして、【返信先】に示す投稿の内容へ直接反応してください。")
+                    }
+                }
+                AddressingRelation.ADDRESSED_TO_OTHER -> {
+                    appendLine("この投稿はあなた宛てではなく他者宛てです。自分が呼ばれた・自分に質問された前提で横入り回答しないでください。")
+                }
+                AddressingRelation.UNADDRESSED -> {
+                    appendLine("この投稿は宛先なしの通常投稿（タイムライン観察）です。あなた個人に振られた・呼ばれた前提で答えず、タイムラインで見かけて一言反応する距離感にしてください。")
+                }
             }
-            appendLine("返信は【返信先】に示す投稿の内容そのものへ直接反応すること。参考として示される他の投稿へ反応すること、話題を自分の趣味（ゲーム・アニメ等）へ強制的に逸らすこと、親投稿の文面をコピーすること、定型の感嘆や決め台詞で始めることは禁止。")
+            appendLine("本文中で別の人の名前が呼ばれている場合も、自分宛てと誤認して横から答えないでください。返信は【返信先】に示す投稿の内容そのものへ直接反応すること。参考として示される他の投稿へ反応すること、話題を自分の趣味（ゲーム・アニメ等）へ強制的に逸らすこと、親投稿の文面をコピーすること、定型の感嘆や決め台詞で始めることは禁止。")
         }
 
         val history = GenerationContext.ownHistoryBlock(
@@ -515,13 +558,17 @@ class AiContentGenerator(
         )
         val ancestorChars = GenerationContext.threadAncestorContentChars(threadPosts.size)
         val threadLines = threadPosts.mapIndexed { index, p ->
-            val a = accountDao.getById(p.authorId)
+            val a = accountsById[p.authorId] ?: accountDao.getById(p.authorId)
             // Ancestors may be truncated on long branches; the
             // target post (last) is always passed in full.
             val contentLimit = if (index == threadPosts.lastIndex) Int.MAX_VALUE else ancestorChars
-            GenerationContext.timelineLine(
-                p, a?.displayName, contentLimit, clock.nowMs(),
+            formatContextLine(
+                post = p,
+                authorLabel = a?.displayName,
+                contentLimit = contentLimit,
                 engagementLabel = contextEngagement[p.id],
+                accountsById = accountsById,
+                allAccounts = allAccounts,
             )
         }
         // Sampled replies are reference only and are placed before the
@@ -539,9 +586,13 @@ class AiContentGenerator(
             },
             historyBlock = history,
             sampledReplyLines = sampledReplies.map { (post, label) ->
-                GenerationContext.timelineLine(
-                    post, label, budget.surroundingContentChars, clock.nowMs(),
+                formatContextLine(
+                    post = post,
+                    authorLabel = label,
+                    contentLimit = budget.surroundingContentChars,
                     engagementLabel = contextEngagement[post.id],
+                    accountsById = accountsById,
+                    allAccounts = allAccounts,
                 )
             },
             threadLines = threadLines,
@@ -551,10 +602,15 @@ class AiContentGenerator(
             } else {
                 null
             },
-            targetLine = GenerationContext.timelineLine(
-                targetPost, targetAuthor.displayName, Int.MAX_VALUE, clock.nowMs(),
+            targetLine = formatContextLine(
+                post = targetPost,
+                authorLabel = targetAuthor.displayName,
+                contentLimit = Int.MAX_VALUE,
                 engagementLabel = contextEngagement[targetPost.id],
+                accountsById = accountsById,
+                allAccounts = allAccounts,
             ),
+            addressingBlock = addressing.targetSummaryLine(author.displayName, author.handle),
         )
 
         val generation = generateAndFilterText(
@@ -649,24 +705,47 @@ class AiContentGenerator(
             aggressionCap = traitsOf(author, settings).aggressionCap,
             adultTopic = adultQuote,
         )
+        val allAccounts = accountDao.getAll()
+        val accountsById = allAccounts.associateBy { it.id }
+        val targetReplyParentAuthor = targetPost.replyToPostId
+            ?.let { postDao.getById(it) }
+            ?.takeIf { !it.isHiddenBySafety }
+            ?.let { accountsById[it.authorId] }
+        val targetMentionedAccounts = MentionParser.resolveMentionedAccounts(
+            content = targetPost.content,
+            authorId = targetPost.authorId,
+            accounts = allAccounts,
+        )
+        val quotedOfTarget = targetPost.quoteOfPostId
+            ?.let { postDao.getById(it) }
+            ?.takeIf { !it.isHiddenBySafety }
+        val targetQuotedAuthor = quotedOfTarget?.let { accountsById[it.authorId] }
+        val addressing = GenerationContext.classifyAddressing(
+            post = targetPost,
+            viewer = author,
+            replyToAuthor = targetReplyParentAuthor,
+            mentionedAccounts = targetMentionedAccounts,
+            quotedAuthor = targetQuotedAuthor,
+        )
         val systemPrompt = buildString {
             appendLine(
                 if (adultQuote) SafetyConstitution.ADULT_TOPIC_CONSTITUTION
                 else SafetyConstitution.CORE_SYSTEM_CONSTITUTION,
             )
             appendLine(aggressionGuidance(author, settings))
-            appendLine("あなたのペルソナ情報: ${author.personaJson}")
+            appendLine(GenerationContext.personaPromptBlock(author))
             appendLine(stylePlan.promptFragment())
             appendLine(GenerationContext.ENGAGEMENT_VISIBILITY_NOTE)
-            appendLine("出力は日本語のSNS投稿本文のみ。これは返信ではなく、他人の投稿を引用して自分のタイムラインに流すコメントです。相手への直接の語りかけに寄りすぎず、自分の文脈で話してください。引用元の文面をコピーすることは禁止。")
+            appendLine("出力は日本語のSNS投稿本文のみ。これは返信ではなく、他人の投稿を引用して自分のタイムラインに流すコメントです。他者宛てや宛先なしの投稿を自分宛てと誤認して横入り回答せず、タイムライン観察の感想として自分の文脈で話してください。引用元の文面をコピーすることは禁止。")
         }
         val userPrompt = buildString {
             appendLine(residentTimeLine(author))
             appendLine("引用元: ${targetAuthor.displayName} (@${targetAuthor.handle})")
+            appendLine("【宛先と立場】")
+            appendLine(addressing.targetSummaryLine(author.displayName, author.handle))
             appendLine("引用元本文: ${targetPost.content.take(500)}")
-            val quotedOfTarget = targetPost.quoteOfPostId?.let { postDao.getById(it) }
-            if (quotedOfTarget != null && !quotedOfTarget.isHiddenBySafety) {
-                val qa = accountDao.getById(quotedOfTarget.authorId)
+            if (quotedOfTarget != null) {
+                val qa = targetQuotedAuthor ?: accountDao.getById(quotedOfTarget.authorId)
                 appendLine("引用元が引用している投稿 (${qa?.displayName ?: "ユーザー"}): ${quotedOfTarget.content.take(200)}")
             }
             appendLine("\nこの投稿を引用するコメントを1件作成してください。自分の直近投稿と同じ言い回しは繰り返さないでください。")
@@ -750,7 +829,7 @@ class AiContentGenerator(
         val ownRecent = postDao.getByAuthor(author.id, limit = 12)
         val systemPrompt = buildString {
             appendLine(SafetyConstitution.CORE_SYSTEM_CONSTITUTION)
-            appendLine("あなたのペルソナ情報: ${author.personaJson}")
+            appendLine(GenerationContext.personaPromptBlock(author))
             appendLine(stylePlan.promptFragment())
             appendLine("出力は日本語のSNS投稿本文のみ、または投稿しない場合は NO_POST のみ。説明や引用符は不要。")
         }
@@ -847,7 +926,7 @@ class AiContentGenerator(
         val ownRecent = postDao.getByAuthor(author.id, limit = 12)
         val systemPrompt = buildString {
             appendLine(SafetyConstitution.CORE_SYSTEM_CONSTITUTION)
-            appendLine("あなたのペルソナ情報: ${author.personaJson}")
+            appendLine(GenerationContext.personaPromptBlock(author))
             appendLine(aggressionGuidance(author, settings))
             appendLine(stylePlan.promptFragment())
             appendLine("出力は日本語のSNS投稿本文のみ、または投稿しない場合は NO_POST のみ。説明や引用符は不要。")
@@ -1261,6 +1340,40 @@ class AiContentGenerator(
             labelled += post to author.displayName
         }
         return labelled
+    }
+
+    private suspend fun formatContextLine(
+        post: PostEntity,
+        authorLabel: String?,
+        contentLimit: Int,
+        engagementLabel: String?,
+        accountsById: Map<String, AccountEntity>,
+        allAccounts: List<AccountEntity>,
+    ): String {
+        val replyToAuthorLabel = post.replyToPostId
+            ?.let { postDao.getById(it) }
+            ?.takeIf { !it.isHiddenBySafety }
+            ?.let { accountsById[it.authorId]?.displayName }
+        val mentionLabels = MentionParser.resolveMentionedAccounts(
+            content = post.content,
+            authorId = post.authorId,
+            accounts = allAccounts,
+        ).map { "${it.displayName} (@${it.handle})" }
+        val quotedPost = post.quoteOfPostId
+            ?.let { postDao.getById(it) }
+            ?.takeIf { !it.isHiddenBySafety }
+        val quotedAuthorLabel = quotedPost?.let { accountsById[it.authorId]?.displayName }
+        return GenerationContext.timelineLine(
+            post = post,
+            authorLabel = authorLabel,
+            contentLimit = contentLimit,
+            nowMs = clock.nowMs(),
+            engagementLabel = engagementLabel,
+            quotedAuthorLabel = quotedAuthorLabel,
+            quotedContent = quotedPost?.content,
+            replyToAuthorLabel = replyToAuthorLabel,
+            mentionLabels = mentionLabels,
+        )
     }
 
     private suspend fun originalAuthorLabels(recent: List<PostEntity>): Map<String, String?> =
