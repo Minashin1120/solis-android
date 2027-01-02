@@ -84,6 +84,20 @@ data class SafetyFlagReactionResult(
     val outcome: SafetyFlagReactionOutcome,
     val postId: String? = null,
 )
+
+/** Adult-topic lottery eligibility for original posts. */
+object AdultTopicPolicy {
+    /**
+     * Backfill generation (a topic hint and/or a backdated timestamp from
+     * feed prompt tuning) fills a shortage on a specific ordinary topic, so
+     * it never rolls the adult-topic lottery: an adult roll there stamped
+     * `isAdult` (blur) on posts whose text followed the topic hint and was
+     * entirely ordinary. Adult topics come only from normal simulation.
+     */
+    fun shouldRollAdultTopic(topicHint: String?, createdAtOverrideMs: Long?): Boolean =
+        topicHint.isNullOrBlank() && createdAtOverrideMs == null
+}
+
 class AiContentGenerator(
     private val accountDao: AccountDao,
     private val postDao: PostDao,
@@ -187,7 +201,8 @@ class AiContentGenerator(
             ModelRole.POST_GENERATION_GENERAL
         }
 
-        val adultTopic = rollAdultTopic(author, settings)
+        val adultTopic = AdultTopicPolicy.shouldRollAdultTopic(topicHint, createdAtOverrideMs) &&
+            rollAdultTopic(author, settings)
         val stylePlan = PostStylePlanner.plan(
             author.id, author.archetypeCategory, isReply = false, random = random,
             aggressionPercent = settings.aggressionPercent,

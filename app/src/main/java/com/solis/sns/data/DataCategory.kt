@@ -18,7 +18,7 @@ enum class DataCategory(val labelJa: String, val descriptionJa: String) {
     SEARCH_HISTORY("検索履歴", "検索キーワード履歴"),
     SETTINGS_CHAT("設定・調整チャット履歴", "設定アシスタントと調整チャットの履歴"),
     SAFETY_FLAGS("安全フラグ・遮断履歴", "安全フラグと遮断履歴（本文スナップショット・理由・スコア等の詳細含む）"),
-    API_USAGE("API使用量ログ", "API呼び出し・費用のログ（拒否/403の理由・停止理由・送信内容スナップショット含む）"),
+    API_USAGE("API使用量ログ", "API呼び出し・費用のログ（拒否/403の理由・停止理由・送信内容スナップショット含む。消すと予算停止・保護停止も解除）"),
     LLM_CONFIG("LLMプロバイダー・モデル・役割設定", "プロバイダー登録、モデル、役割ルーティング（消すとAPIキーも消えます）"),
     SECRETS("秘密情報", "APIキー、MCPトークン・公開鍵、リレーシークレット、端末ID"),
     APP_SETTINGS("アプリ設定", "テーマ・動作設定・MCP設定など"),

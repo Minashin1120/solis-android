@@ -248,6 +248,12 @@ class SafetyFlagServiceTest {
         assertEquals(false, SafetyAppealPolicy.decide(allowedLocal, true, false))
         assertTrue(SafetyAppealPolicy.isSevereCategory("SELF_HARM"))
         assertFalse(SafetyAppealPolicy.isSevereCategory("ANALYSIS_BLOCKED"))
+        // Appeal-overturn blur needs strong evidence, not the 0.5
+        // route-block send gate.
+        assertFalse(AdultBlurPolicy.hasStrongSexualEvidence(null))
+        assertFalse(AdultBlurPolicy.hasStrongSexualEvidence(0.5))
+        assertFalse(AdultBlurPolicy.hasStrongSexualEvidence(0.6))
+        assertTrue(AdultBlurPolicy.hasStrongSexualEvidence(0.9274))
     }
 
     @Test

@@ -161,11 +161,11 @@ abstract class SolisDatabase : RoomDatabase() {
             if (has(DataCategory.SEARCH_HISTORY)) searchHistoryDao().deleteAll()
             if (has(DataCategory.API_USAGE)) {
                 apiUsageDao().deleteAll()
-                // Budget pauses are derived from the usage logs just erased;
+                // Budget pauses and the 1-strike protection stop
+                // (circuitBrokenReason, from 403/safety refusals recorded in
+                // these logs) are derived from the usage logs just erased;
                 // leaving them would keep providers paused at zero usage.
-                // The 1-strike circuit breaker (circuitBrokenReason) is part
-                // of the provider registration and is intentionally kept.
-                llmConfigDao().clearAllBudgetPauses()
+                llmConfigDao().clearAllProviderPauses()
             }
             if (has(DataCategory.RESIDENT_ACCOUNTS)) {
                 val keepExternalAgents = !has(DataCategory.SECRETS)

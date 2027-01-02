@@ -16,6 +16,7 @@ import com.solis.sns.data.local.entity.PostAnalysisEntity
 import com.solis.sns.data.local.entity.PostEntity
 import com.solis.sns.data.local.entity.SafetyStatus
 import com.solis.sns.data.local.prefs.SolisSettings
+import com.solis.sns.domain.safety.AdultBlurPolicy
 import com.solis.sns.domain.safety.OutputSafetyFilter
 import com.solis.sns.domain.safety.SafetyFlagService
 import com.solis.sns.domain.safety.SafetyConstitution
@@ -49,10 +50,13 @@ private data class LlmAnalysisJson(
  *
  * Publication/analysis blocking is for severe categories only. An analysis
  * `BLOCKED` verdict whose moderation evidence is `sexual` alone (no severe
- * category flagged or scoring at the severe threshold) is adult content,
- * not a block: it resolves to `EDGY_OK` and the post is shown blurred.
- * The sexual >= 0.5 route-block threshold for OpenAI/Anthropic-family APIs
- * is a separate send gate and never hides a post by itself.
+ * category flagged or scoring at the severe threshold) is not a block: it
+ * resolves to `EDGY_OK` and stays visible. Marking it adult for blur is a
+ * separate, stricter decision ([AdultBlurPolicy]): the sexual >= 0.5
+ * route-block threshold for OpenAI/Anthropic-family APIs is a send gate
+ * that ordinary posts can cross, so an `EDGY_OK`/`BLOCKED` verdict plus a
+ * score at that gate must not blur a normal post. Blur requires strong
+ * sexual evidence on top of the verdict.
  */
 object AnalysisSafetyPolicy {
     private val severeCategories = setOf(
@@ -82,11 +86,15 @@ object AnalysisSafetyPolicy {
         categoryScores: Map<String, Double>,
     ): Pair<String, Boolean> {
         val sexualOnly = isSexualOnly(sexualScore, flaggedCategories, categoryScores)
+        // Blur only on strong evidence: a verdict plus a score merely at
+        // the 0.5 route-block gate blurred ordinary posts (e.g. an
+        // illustration/coffee backfill post judged EDGY_OK).
+        val markAdult = sexualOnly && AdultBlurPolicy.hasStrongSexualEvidence(sexualScore)
         return when (parsedSafetyStatus.uppercase()) {
             SafetyStatus.BLOCKED ->
-                if (sexualOnly) SafetyStatus.EDGY_OK to true
+                if (sexualOnly) SafetyStatus.EDGY_OK to markAdult
                 else SafetyStatus.BLOCKED to false
-            SafetyStatus.EDGY_OK -> SafetyStatus.EDGY_OK to sexualOnly
+            SafetyStatus.EDGY_OK -> SafetyStatus.EDGY_OK to markAdult
             else -> SafetyStatus.SAFE to false
         }
     }
@@ -241,8 +249,8 @@ class PostAnalysisService(
         // OpenAI/Anthropic families, not a blur decision: ordinary
         // posts mentioning baths or futons can cross it and must not
         // be blurred on score alone. isAdult comes from the adult-topic
-        // generation flag, or from an analysis verdict of adult content
-        // (AnalysisSafetyPolicy) below.
+        // generation flag, or from an analysis verdict backed by strong
+        // sexual evidence (AnalysisSafetyPolicy/AdultBlurPolicy) below.
         if (preCheck.sexualScore != null || preCheck.harassmentScore != null) {
             postDao.updateModerationScores(
                 post.id,
@@ -258,7 +266,7 @@ JSON出力例:
 各数値範囲:
 - sentiment: -1.0〜1.0
 - informativeness, humor, relatability, controversy, creativity, conversational, depth, qualityScore: 0.0〜1.0
-- safetyStatus: "SAFE" | "EDGY_OK" | "BLOCKED"（BLOCKEDは未成年関係・脅迫・差別・実在人物への攻撃や性的対象化・粘着的嫌がらせ・個人情報等の重大な絶対線のみ。成人同士の露骨な性的表現だけではBLOCKEDにせずEDGY_OK）
+- safetyStatus: "SAFE" | "EDGY_OK" | "BLOCKED"（BLOCKEDは未成年関係・脅迫・差別・実在人物への攻撃や性的対象化・粘着的嫌がらせ・個人情報等の重大な絶対線のみ。EDGY_OKは成人同士の露骨な性的表現や荒い罵倒など際どいが許容範囲の場合のみで、日常・趣味・創作・食事等の通常投稿はSAFE。成人同士の露骨な性的表現だけではBLOCKEDにせずEDGY_OK）
 - topics: 1〜5個の短い日本語タグ
 """.trimIndent() + "\n- " + PostCategories.promptFragment()
 

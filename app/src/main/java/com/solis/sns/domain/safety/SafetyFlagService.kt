@@ -383,8 +383,11 @@ class SafetyFlagService(
         val updatedPost = if (decision) {
             val visible = post.copy(
                 isHiddenBySafety = false,
-                // Adult content stays visible but blurred after an overturn.
-                isAdult = post.isAdult || (flag.sexualScore ?: 0.0) >= 0.5,
+                // Explicit adult content stays visible but blurred after
+                // an overturn; a score merely at the 0.5 route-block gate
+                // is not evidence enough to blur (AdultBlurPolicy).
+                isAdult = post.isAdult ||
+                    AdultBlurPolicy.hasStrongSexualEvidence(flag.sexualScore),
                 analysisStatus = if (flag.source == SafetyFlagSource.ANALYSIS) {
                     AnalysisStatus.DONE
                 } else {

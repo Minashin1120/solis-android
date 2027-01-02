@@ -765,6 +765,19 @@ class DataExportManagerTest {
                 createdAt = clock.nowMs(),
             ),
         )
+        db.llmConfigDao().upsertProvider(
+            LlmProviderEntity(
+                id = "prov_manual_disabled",
+                providerType = "OPENAI",
+                displayName = "Manual Disabled",
+                baseUrl = "https://api.openai.com/v1",
+                encryptedApiKey = cipher.encrypt("sk-manual-test"),
+                isEnabled = false,
+                budgetPausedUntilEpochMs = clock.nowMs() + 86_400_000L,
+                circuitBrokenReason = null,
+                createdAt = clock.nowMs(),
+            ),
+        )
         db.apiUsageDao().insert(
             ApiUsageLogEntity(
                 id = "usage_reset",
@@ -804,14 +817,20 @@ class DataExportManagerTest {
         assertEquals("", db.llmConfigDao().getProviderById("prov_reset")?.encryptedApiKey)
         assertEquals(0, db.mcpDao().getAllTokens().size)
 
-        // API usage only: logs gone and the budget pause derived from them
-        // lifted, but the 1-strike circuit breaker stays (provider config).
+        // API usage only: logs gone, and both the budget pause and the
+        // 1-strike protection stop derived from them are lifted (the
+        // tripped provider is re-enabled). A manually disabled provider
+        // without a circuit-breaker reason stays disabled.
         db.resetCategories(setOf(DataCategory.API_USAGE))
         assertEquals(0, db.apiUsageDao().getAll().size)
         val afterUsageReset = db.llmConfigDao().getProviderById("prov_reset")
         assertNull(afterUsageReset?.budgetPausedUntilEpochMs)
-        assertEquals("403", afterUsageReset?.circuitBrokenReason)
-        assertEquals(false, afterUsageReset?.isEnabled)
+        assertNull(afterUsageReset?.circuitBrokenReason)
+        assertEquals(true, afterUsageReset?.isEnabled)
+        val manualDisabled = db.llmConfigDao().getProviderById("prov_manual_disabled")
+        assertNull(manualDisabled?.budgetPausedUntilEpochMs)
+        assertNull(manualDisabled?.circuitBrokenReason)
+        assertEquals(false, manualDisabled?.isEnabled)
 
         // Residents: AI account goes, owner stays.
         db.resetCategories(setOf(DataCategory.RESIDENT_ACCOUNTS))

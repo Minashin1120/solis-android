@@ -173,9 +173,10 @@ class SolisViewModel(
         .stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
 
     /**
-     * Posts hidden from the For You feed for this session after a
-     * not-interested tap. Session-scoped only: the persisted suppression
-     * penalty (decaying, never a hard exclusion) governs later launches.
+     * Posts replaced with a not-interested placeholder card in the For You
+     * feed until the user undoes or pulls to refresh. Session-scoped only:
+     * the persisted suppression penalty (decaying, never a hard exclusion)
+     * governs ranking after refresh and on later launches.
      */
     private val _hiddenNotInterestedPostIds = MutableStateFlow<Set<String>>(emptySet())
     val hiddenNotInterestedPostIds: StateFlow<Set<String>> =
@@ -232,9 +233,18 @@ class SolisViewModel(
     val mcpRelayState = container.mcpRelayClient.state
 
     // Last computed home feed per tab, kept here so returning from
-    // compose/reply shows the previous list immediately instead of a
-    // loading state while the feed is recomputed.
-    var homeFeedCache: Map<Int, List<ScoredPost>> = emptyMap()
+    // compose/reply shows the previous list immediately and the For You
+    // tab keeps its exact order until the user pulls to refresh.
+    private val _homeFeedCache = MutableStateFlow<Map<Int, List<ScoredPost>>>(emptyMap())
+    val homeFeedCache: StateFlow<Map<Int, List<ScoredPost>>> = _homeFeedCache.asStateFlow()
+
+    fun updateHomeFeedCache(tab: Int, items: List<ScoredPost>) {
+        _homeFeedCache.value = _homeFeedCache.value + (tab to items)
+    }
+
+    fun clearNotInterestedPlaceholders() {
+        _hiddenNotInterestedPostIds.value = emptySet()
+    }
 
     private val _isRunningCycle = MutableStateFlow(false)
     val isRunningCycle: StateFlow<Boolean> = _isRunningCycle.asStateFlow()
@@ -1629,8 +1639,9 @@ class SolisViewModel(
     /**
      * Records an explicit not-interested verdict: strong negative profile
      * update plus a decaying exposure/diffusion suppression row. The post is
-     * hidden from For You for the rest of the session; [undoNotInterested]
-     * restores the exact pre-tap profile from the snapshot.
+     * replaced in place with a not-interested card on For You until the user
+     * undoes or pulls to refresh; [undoNotInterested] restores the exact
+     * pre-tap profile from the snapshot.
      */
     fun markNotInterested(post: PostEntity) {
         if (post.authorId == ownerAccount.value?.id) return
@@ -2166,7 +2177,7 @@ class SolisViewModel(
 
     /** Drops in-memory feed/session state so no topic residue survives a reset. */
     private fun clearSessionFeedState() {
-        homeFeedCache = emptyMap()
+        _homeFeedCache.value = emptyMap()
         _hiddenNotInterestedPostIds.value = emptySet()
         synchronized(notInterestedSnapshots) { notInterestedSnapshots.clear() }
         detailOpenRecordedPostIds.clear()

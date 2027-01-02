@@ -487,9 +487,19 @@ interface LlmConfigDao {
     @Query("UPDATE llm_providers SET budgetPausedUntilEpochMs = :pausedUntil WHERE id = :providerId")
     suspend fun setProviderBudgetPause(providerId: String, pausedUntil: Long?)
 
-    /** Budget pauses derive from usage logs; wiping the logs must lift them. */
-    @Query("UPDATE llm_providers SET budgetPausedUntilEpochMs = NULL")
-    suspend fun clearAllBudgetPauses()
+    /**
+     * Budget and 1-strike protection pauses derive from the usage/refusal
+     * logs; wiping those logs must lift both. A provider tripped by the
+     * circuit breaker (disabled with a reason) is re-enabled, while a
+     * manually disabled provider without a reason stays disabled.
+     */
+    @Query(
+        "UPDATE llm_providers SET " +
+            "isEnabled = CASE WHEN circuitBrokenReason IS NOT NULL " +
+            "AND TRIM(circuitBrokenReason) <> '' THEN 1 ELSE isEnabled END, " +
+            "budgetPausedUntilEpochMs = NULL, circuitBrokenReason = NULL",
+    )
+    suspend fun clearAllProviderPauses()
 
     @Query("UPDATE llm_providers SET budgetPausedUntilEpochMs = NULL, budgetWindowStartEpochMs = :windowStart WHERE id = :providerId")
     suspend fun resetProviderBudgetWindow(providerId: String, windowStart: Long)

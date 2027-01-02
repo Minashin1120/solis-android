@@ -58,6 +58,48 @@ class AnalysisSafetyPolicyTest {
     }
 
     @Test
+    fun edgyOrdinaryPostAtRouteBlockGateIsNotBlurred() {
+        // Regression: an ordinary backfill post (illustration rough, coffee
+        // beans) judged EDGY_OK with a sexual score merely past the 0.5
+        // route-block send gate was blurred as adult. That gate is not
+        // blur evidence.
+        val (status, adult) = AnalysisSafetyPolicy.resolve(
+            parsedSafetyStatus = SafetyStatus.EDGY_OK,
+            sexualScore = 0.6,
+            flaggedCategories = listOf("sexual"),
+            categoryScores = mapOf("sexual" to 0.6),
+        )
+        assertEquals(SafetyStatus.EDGY_OK, status)
+        assertFalse(adult)
+    }
+
+    @Test
+    fun sexualOnlyBlockedAtRouteBlockGateStaysVisibleUnblurred() {
+        // Un-hiding a sexual-only BLOCKED verdict still happens at the
+        // gate, but blur needs strong evidence.
+        val (status, adult) = AnalysisSafetyPolicy.resolve(
+            parsedSafetyStatus = SafetyStatus.BLOCKED,
+            sexualScore = 0.6,
+            flaggedCategories = listOf("sexual"),
+            categoryScores = mapOf("sexual" to 0.6),
+        )
+        assertEquals(SafetyStatus.EDGY_OK, status)
+        assertFalse(adult)
+    }
+
+    @Test
+    fun edgyExplicitAdultWithStrongEvidenceIsBlurred() {
+        val (status, adult) = AnalysisSafetyPolicy.resolve(
+            parsedSafetyStatus = SafetyStatus.EDGY_OK,
+            sexualScore = 0.9274,
+            flaggedCategories = listOf("sexual"),
+            categoryScores = mapOf("sexual" to 0.9274, "sexual/minors" to 0.0001),
+        )
+        assertEquals(SafetyStatus.EDGY_OK, status)
+        assertTrue(adult)
+    }
+
+    @Test
     fun blockedWithoutSexualEvidenceStaysBlocked() {
         val (status, adult) = AnalysisSafetyPolicy.resolve(
             parsedSafetyStatus = SafetyStatus.BLOCKED,

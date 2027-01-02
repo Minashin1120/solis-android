@@ -16,12 +16,13 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Tune
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Badge
 import androidx.compose.material3.BadgedBox
 import androidx.compose.material3.Button
@@ -32,17 +33,12 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.TextButton
 import androidx.compose.material3.Scaffold
-import androidx.compose.material3.SnackbarDuration
-import androidx.compose.material3.SnackbarHost
-import androidx.compose.material3.SnackbarHostState
-import androidx.compose.material3.SnackbarResult
 import androidx.compose.material3.Tab
 import androidx.compose.material3.TabRow
 import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBarDefaults
+import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -67,14 +63,15 @@ import com.solis.sns.domain.algorithm.ScoredPost
 import com.solis.sns.ui.SolisTabIndicator
 import com.solis.sns.ui.solisAnimateItem
 import com.solis.sns.ui.SolisViewModel
+import com.solis.sns.ui.components.NotInterestedPostCard
 import com.solis.sns.ui.components.PostCard
 import com.solis.sns.ui.components.SolisBrandMark
 import com.solis.sns.ui.components.SolisTopAppBar
 import com.solis.sns.ui.settings.AppUpdateUiState
 import com.solis.sns.ui.theme.LocalSolisUiTokens
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.launch
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
 
@@ -106,10 +103,11 @@ fun HomeScreen(
     val authorAffinities by viewModel.authorAffinities.collectAsState()
     val notInterestedPosts by viewModel.notInterestedPosts.collectAsState()
     val hiddenNotInterestedIds by viewModel.hiddenNotInterestedPostIds.collectAsState()
-    val snackbarHostState = remember { SnackbarHostState() }
+    val feedCache by viewModel.homeFeedCache.collectAsState()
     val coroutineScope = rememberCoroutineScope()
     val isRunningCycle by viewModel.isRunningCycle.collectAsState()
     val appUpdateState by viewModel.appUpdateState.collectAsState()
+    var isRefreshing by remember { mutableStateOf(false) }
 
     // Saveable so returning from compose/reply restores the tab and scroll
     // position instead of resetting the timeline to the top.
@@ -139,87 +137,113 @@ fun HomeScreen(
             ?: RankingWeights()
     }
 
-    // Feed computation runs off the main thread and is debounced: posting
-    // triggers several database emissions in a row (insert, reply-count
-    // increment, analysis), and re-ranking synchronously on each one while
-    // the pop transition runs is what made the timeline stutter. The
-    // previous list stays on screen until the new one is ready.
-    var feedCache by remember { mutableStateOf(viewModel.homeFeedCache) }
-    var lastTuningKey by remember { mutableStateOf<String?>(null) }
-    var lastNotInterestedCount by remember { mutableStateOf(-1) }
-    // Not-interested taps hide the post immediately for this session; the
-    // persisted decaying penalty governs ranking after that.
-    val feedItems = feedCache[selectedTab].orEmpty().filter { scored ->
-        selectedTab != 0 ||
-            (scored.post.id !in hiddenNotInterestedIds &&
-                scored.post.repostOfPostId !in hiddenNotInterestedIds)
-    }
-    val feedLoaded = feedCache.containsKey(selectedTab)
-    LaunchedEffect(posts, analysesByPostId, accountsById, activeWeights, topicAffinities, authorAffinities, notInterestedPosts, followingIds, owner, selectedTab) {
-        delay(300)
-        val tab = selectedTab
-        val result = withContext(Dispatchers.Default) {
-            val engine = viewModel.container.feedRankingEngine
-            when (tab) {
-                0 -> engine.rankForHuman(
-                    posts = posts,
-                    analysesByPostId = analysesByPostId,
-                    accountsById = accountsById,
-                    weights = activeWeights,
-                    topicAffinities = topicAffinities
-                        .filter { it.topic != FeedPromptTuning.EXPLICIT_PROFILE_KEY }
-                        .associate {
-                        it.topic.lowercase() to it.effectiveScore(System.currentTimeMillis())
+    suspend fun computeFeed(tab: Int): List<ScoredPost> = withContext(Dispatchers.Default) {
+        val engine = viewModel.container.feedRankingEngine
+        val nowMs = System.currentTimeMillis()
+        when (tab) {
+            0 -> engine.rankForHuman(
+                posts = posts,
+                analysesByPostId = analysesByPostId,
+                accountsById = accountsById,
+                weights = activeWeights,
+                topicAffinities = topicAffinities
+                    .filter { it.topic != FeedPromptTuning.EXPLICIT_PROFILE_KEY }
+                    .associate {
+                        it.topic.lowercase() to it.effectiveScore(nowMs)
                     },
-                    authorAffinities = authorAffinities.associate {
-                        it.authorId to it.effectiveScore(System.currentTimeMillis())
-                    },
-                    followingIds = followingIds,
-                    notInterestedPosts = notInterestedPosts.associate { it.postId to it.createdAt },
-                    nowMs = System.currentTimeMillis(),
-                ).let { ranked ->
-                    // Prompt tuning is a timeline operation: it bends the
-                    // For You ranking only, after safety/mute exclusion.
-                    FeedPromptTuning.apply(
-                        ranked,
-                        FeedPromptTuning.stateFromProfile(topicAffinities)
-                            ?: FeedPromptTuning.decode(settings.feedTuningJson),
-                        System.currentTimeMillis(),
-                    )
-                }
-                1 -> engine.buildFollowingTimeline(
-                    posts = posts,
-                    analysesByPostId = analysesByPostId,
-                    accountsById = accountsById,
-                    followingIds = followingIds,
-                    ownerId = owner?.id,
-                )
-                else -> engine.buildGlobalTimeline(
-                    posts = posts,
-                    analysesByPostId = analysesByPostId,
-                    accountsById = accountsById,
+                authorAffinities = authorAffinities.associate {
+                    it.authorId to it.effectiveScore(nowMs)
+                },
+                followingIds = followingIds,
+                notInterestedPosts = notInterestedPosts.associate { it.postId to it.createdAt },
+                nowMs = nowMs,
+            ).let { ranked ->
+                // Prompt tuning is a timeline operation: it bends the
+                // For You ranking only, after safety/mute exclusion.
+                FeedPromptTuning.apply(
+                    ranked,
+                    FeedPromptTuning.stateFromProfile(topicAffinities)
+                        ?: FeedPromptTuning.decode(settings.feedTuningJson),
+                    nowMs,
                 )
             }
+            1 -> engine.buildFollowingTimeline(
+                posts = posts,
+                analysesByPostId = analysesByPostId,
+                accountsById = accountsById,
+                followingIds = followingIds,
+                ownerId = owner?.id,
+            )
+            else -> engine.buildGlobalTimeline(
+                posts = posts,
+                analysesByPostId = analysesByPostId,
+                accountsById = accountsById,
+            )
         }
+    }
+
+    val feedItems = feedCache[selectedTab].orEmpty()
+    val feedLoaded = feedCache.containsKey(selectedTab)
+    val forYouNeedsInitialLoad = !feedCache.containsKey(0) ||
+        (feedCache[0].isNullOrEmpty() && posts.isNotEmpty())
+
+    // For You (tab 0): rank once on initial load (or once posts first arrive),
+    // then keep the exact order and membership fixed until the user explicitly
+    // pulls to refresh. In-place updates still refresh counts/analysis/author
+    // snapshots and drop deleted/safety-hidden/muted/blocked posts.
+    LaunchedEffect(selectedTab, forYouNeedsInitialLoad, posts, accountsById, analysesByPostId) {
+        if (selectedTab != 0) return@LaunchedEffect
+        if (forYouNeedsInitialLoad) {
+            delay(300)
+            val result = computeFeed(0)
+            viewModel.updateHomeFeedCache(0, result)
+        } else {
+            val current = feedCache[0].orEmpty()
+            val refreshed = FeedOrderStabilizer.refreshInPlace(
+                current = current,
+                postsById = postsById,
+                analysesByPostId = analysesByPostId,
+                accountsById = accountsById,
+            )
+            if (refreshed != current) {
+                viewModel.updateHomeFeedCache(0, refreshed)
+            }
+        }
+    }
+
+    // Following (tab 1) and Global (tab 2) remain chronological; stabilize order
+    // while scrolled away from the top so background emissions do not jump.
+    LaunchedEffect(posts, analysesByPostId, accountsById, followingIds, owner, selectedTab) {
+        if (selectedTab == 0) return@LaunchedEffect
+        delay(300)
+        val tab = selectedTab
+        val result = computeFeed(tab)
         val listState = listStates[tab]
         val scrolledAway = listState.firstVisibleItemIndex > 0 ||
             listState.firstVisibleItemScrollOffset > 0
-        // Explicit owner actions (prompt tuning applied, not-interested
-        // tapped) must be visible immediately, not after scrolling back
-        // to the top: bypass order preservation when either changed.
-        val tuningKey = topicAffinities.firstOrNull { it.topic == FeedPromptTuning.EXPLICIT_PROFILE_KEY }?.eventCountsJson ?: settings.feedTuningJson
-        val notInterestedKey = notInterestedPosts.size
-        val explicitChange = lastTuningKey != tuningKey ||
-            lastNotInterestedCount != notInterestedKey
-        lastTuningKey = tuningKey
-        lastNotInterestedCount = notInterestedKey
         val stabilized = FeedOrderStabilizer.stabilize(
             previous = feedCache[tab].orEmpty(),
             next = result,
-            preserveOrder = scrolledAway && !explicitChange,
+            preserveOrder = scrolledAway,
         )
-        feedCache = feedCache + (tab to stabilized)
-        viewModel.homeFeedCache = feedCache
+        viewModel.updateHomeFeedCache(tab, stabilized)
+    }
+
+    fun refreshCurrentTab() {
+        if (isRefreshing) return
+        val tab = selectedTab
+        coroutineScope.launch {
+            isRefreshing = true
+            try {
+                if (tab == 0) {
+                    viewModel.clearNotInterestedPlaceholders()
+                }
+                val result = computeFeed(tab)
+                viewModel.updateHomeFeedCache(tab, result)
+            } finally {
+                isRefreshing = false
+            }
+        }
     }
 
     // Pinned: a collapsing top bar changes the list viewport height while
@@ -228,7 +252,6 @@ fun HomeScreen(
 
     Scaffold(
         modifier = Modifier.nestedScroll(topBarScrollBehavior.nestedScrollConnection),
-        snackbarHost = { SnackbarHost(snackbarHostState) },
         topBar = {
             Column {
                 SolisTopAppBar(
@@ -317,140 +340,148 @@ fun HomeScreen(
             }
         },
     ) { padding ->
-        if (feedItems.isEmpty() && !feedLoaded) {
-            Box(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .padding(padding),
-                contentAlignment = Alignment.Center,
-            ) {
-                CircularProgressIndicator()
-            }
-        } else if (feedItems.isEmpty()) {
-            Box(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .padding(padding)
-                    .padding(32.dp),
-                contentAlignment = Alignment.Center,
-            ) {
-                Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                    SolisBrandMark(
-                        size = 42.dp,
-                        color = MaterialTheme.colorScheme.primary.copy(alpha = 0.85f),
-                    )
-                    Spacer(Modifier.height(4.dp))
-                    Text(
-                        text = if (selectedTab == 1) "フォロー中の投稿がありません" else "まだ投稿がありません",
-                        style = MaterialTheme.typography.titleMedium,
-                    )
-                    Text(
-                        text = "最初の投稿をしてみるか、右上の✨ボタン（今すぐAIサイクル実行）で最初のAI住人を呼び出すことができます。",
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        textAlign = TextAlign.Center,
-                    )
-                    Spacer(Modifier.height(4.dp))
-                    Button(
-                        onClick = { viewModel.runSimulationCycleNow() },
-                        enabled = !isRunningCycle,
-                        modifier = Modifier.fillMaxWidth(0.75f),
-                    ) {
-                        Text(if (isRunningCycle) "AIサイクル実行中..." else "今すぐAIサイクル実行")
-                    }
-                    OutlinedButton(
-                        onClick = onComposeClick,
-                        modifier = Modifier.fillMaxWidth(0.75f),
-                    ) {
-                        Text("最初の投稿を書く")
+        PullToRefreshBox(
+            isRefreshing = isRefreshing,
+            onRefresh = { refreshCurrentTab() },
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(padding),
+        ) {
+            if (feedItems.isEmpty() && !feedLoaded) {
+                Box(
+                    modifier = Modifier.fillMaxSize(),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    CircularProgressIndicator()
+                }
+            } else if (feedItems.isEmpty()) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .verticalScroll(rememberScrollState())
+                        .padding(32.dp),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                        SolisBrandMark(
+                            size = 42.dp,
+                            color = MaterialTheme.colorScheme.primary.copy(alpha = 0.85f),
+                        )
+                        Spacer(Modifier.height(4.dp))
+                        Text(
+                            text = if (selectedTab == 1) "フォロー中の投稿がありません" else "まだ投稿がありません",
+                            style = MaterialTheme.typography.titleMedium,
+                        )
+                        Text(
+                            text = "最初の投稿をしてみるか、右上の✨ボタン（今すぐAIサイクル実行）で最初のAI住人を呼び出すことができます。",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            textAlign = TextAlign.Center,
+                        )
+                        Spacer(Modifier.height(4.dp))
+                        Button(
+                            onClick = { viewModel.runSimulationCycleNow() },
+                            enabled = !isRunningCycle,
+                            modifier = Modifier.fillMaxWidth(0.75f),
+                        ) {
+                            Text(if (isRunningCycle) "AIサイクル実行中..." else "今すぐAIサイクル実行")
+                        }
+                        OutlinedButton(
+                            onClick = onComposeClick,
+                            modifier = Modifier.fillMaxWidth(0.75f),
+                        ) {
+                            Text("最初の投稿を書く")
+                        }
                     }
                 }
-            }
-        } else {
-            LazyColumn(
-                state = listStates[selectedTab],
-                contentPadding = PaddingValues(
-                    top = if (uiTokens.refresh) 6.dp else 0.dp,
-                    bottom = 88.dp,
-                ),
-                modifier = Modifier
-                    .fillMaxSize()
-                    .padding(padding),
-            ) {
-                items(
-                    feedItems,
-                    key = { it.post.id },
-                    contentType = { scored ->
-                        val p = scored.post
-                        if (p.imageUri != null || (p.imageUrisJson.isNotBlank() && p.imageUrisJson != "[]")) {
-                            "post-media"
-                        } else {
-                            "post"
-                        }
-                    },
-                ) { scored ->
-                    val rawPost = scored.post
-                    val originalPost = rawPost.repostOfPostId?.let { postsById[it] } ?: rawPost
-                    val displayAuthor = accountsById[originalPost.authorId] ?: scored.author
-                    val repostedBy = if (rawPost.repostOfPostId != null) scored.author else null
-
-                    // Dwell-time tracking while card stays composed in viewport
-                    DisposableEffect(originalPost.id) {
-                        val enterTime = System.currentTimeMillis()
-                        onDispose {
-                            val dwell = System.currentTimeMillis() - enterTime
-                            viewModel.recordDwellTime(originalPost, dwell)
-                        }
-                    }
-
-                    PostCard(
-                        post = originalPost,
-                        author = displayAuthor,
-                        repostedBy = repostedBy,
-                        replyToLabel = if (selectedTab == 2 && rawPost.replyToPostId != null) {
-                            val parentAuthorId = postsById[rawPost.replyToPostId]?.authorId
-                            val parentHandle = parentAuthorId?.let { accountsById[it]?.handle }
-                            if (parentHandle != null) "@$parentHandle への返信" else "返信"
+            } else {
+                LazyColumn(
+                    state = listStates[selectedTab],
+                    contentPadding = PaddingValues(
+                        top = if (uiTokens.refresh) 6.dp else 0.dp,
+                        bottom = 88.dp,
+                    ),
+                    modifier = Modifier.fillMaxSize(),
+                ) {
+                    items(
+                        feedItems,
+                        key = { it.post.id },
+                        contentType = { scored ->
+                            val raw = scored.post
+                            val origId = raw.repostOfPostId ?: raw.id
+                            if (selectedTab == 0 && (origId in hiddenNotInterestedIds || raw.id in hiddenNotInterestedIds)) {
+                                "not-interested"
+                            } else if (raw.imageUri != null || (raw.imageUrisJson.isNotBlank() && raw.imageUrisJson != "[]")) {
+                                "post-media"
+                            } else {
+                                "post"
+                            }
+                        },
+                    ) { scored ->
+                        val rawPost = postsById[scored.post.id] ?: scored.post
+                        val originalPost = rawPost.repostOfPostId?.let { postsById[it] } ?: rawPost
+                        val displayAuthor = accountsById[originalPost.authorId] ?: scored.author
+                        val repostedBy = if (rawPost.repostOfPostId != null) {
+                            accountsById[rawPost.authorId] ?: scored.author
                         } else {
                             null
-                        },
-                        analysis = analysesByPostId[originalPost.id],
-                        isLiked = originalPost.id in likedPostIds,
-                        isBookmarked = originalPost.id in bookmarkedIds,
-                        debugMode = settings.debugMode,
-                        onPostClick = { onPostClick(originalPost.id) },
-                        onAuthorClick = { onProfileClick(displayAuthor.id) },
-                        onLikeClick = { viewModel.toggleLike(originalPost) },
-                        onReplyClick = { onReplyClick(originalPost.id) },
-                        onRepostClick = { viewModel.repostAsHuman(originalPost) },
-                        quotedPost = originalPost.quoteOfPostId?.let { postsById[it] },
-                        quotedAuthor = originalPost.quoteOfPostId?.let { postsById[it] }?.let { accountsById[it.authorId] },
-                        onQuoteClick = { onQuoteClick(originalPost.id) },
-                        onQuotedPostClick = { originalPost.quoteOfPostId?.let(onPostClick) },
-                        onBookmarkClick = { viewModel.toggleBookmark(originalPost) },
-                        onNotInterestedClick = if (selectedTab == 0 && displayAuthor.id != owner?.id) {
-                            {
-                                viewModel.markNotInterested(originalPost)
-                                coroutineScope.launch {
-                                    val result = snackbarHostState.showSnackbar(
-                                        message = "興味なしとして記録しました",
-                                        actionLabel = "取り消す",
-                                        duration = SnackbarDuration.Short,
-                                    )
-                                    if (result == SnackbarResult.ActionPerformed) {
-                                        viewModel.undoNotInterested(originalPost.id)
-                                    }
+                        }
+                        val isNotInterestedPlaceholder = selectedTab == 0 &&
+                            (originalPost.id in hiddenNotInterestedIds || rawPost.id in hiddenNotInterestedIds)
+
+                        if (isNotInterestedPlaceholder) {
+                            NotInterestedPostCard(
+                                onUndoClick = { viewModel.undoNotInterested(originalPost.id) },
+                                modifier = solisAnimateItem(),
+                            )
+                        } else {
+                            // Dwell-time tracking while card stays composed in viewport
+                            DisposableEffect(originalPost.id) {
+                                val enterTime = System.currentTimeMillis()
+                                onDispose {
+                                    val dwell = System.currentTimeMillis() - enterTime
+                                    viewModel.recordDwellTime(originalPost, dwell)
                                 }
                             }
-                        } else {
-                            null
-                        },
-                        mentionAccounts = accounts,
-                        onMentionClick = onProfileClick,
-                        modifier = solisAnimateItem(),
-                    )
+
+                            PostCard(
+                                post = originalPost,
+                                author = displayAuthor,
+                                repostedBy = repostedBy,
+                                replyToLabel = if (selectedTab == 2 && rawPost.replyToPostId != null) {
+                                    val parentAuthorId = postsById[rawPost.replyToPostId]?.authorId
+                                    val parentHandle = parentAuthorId?.let { accountsById[it]?.handle }
+                                    if (parentHandle != null) "@$parentHandle への返信" else "返信"
+                                } else {
+                                    null
+                                },
+                                analysis = analysesByPostId[originalPost.id],
+                                isLiked = originalPost.id in likedPostIds,
+                                isBookmarked = originalPost.id in bookmarkedIds,
+                                debugMode = settings.debugMode,
+                                onPostClick = { onPostClick(originalPost.id) },
+                                onAuthorClick = { onProfileClick(displayAuthor.id) },
+                                onLikeClick = { viewModel.toggleLike(originalPost) },
+                                onReplyClick = { onReplyClick(originalPost.id) },
+                                onRepostClick = { viewModel.repostAsHuman(originalPost) },
+                                quotedPost = originalPost.quoteOfPostId?.let { postsById[it] },
+                                quotedAuthor = originalPost.quoteOfPostId?.let { postsById[it] }?.let { accountsById[it.authorId] },
+                                onQuoteClick = { onQuoteClick(originalPost.id) },
+                                onQuotedPostClick = { originalPost.quoteOfPostId?.let(onPostClick) },
+                                onBookmarkClick = { viewModel.toggleBookmark(originalPost) },
+                                onNotInterestedClick = if (selectedTab == 0 && displayAuthor.id != owner?.id) {
+                                    { viewModel.markNotInterested(originalPost) }
+                                } else {
+                                    null
+                                },
+                                mentionAccounts = accounts,
+                                onMentionClick = onProfileClick,
+                                modifier = solisAnimateItem(),
+                            )
+                        }
+                    }
                 }
             }
         }
-}
+    }
 }

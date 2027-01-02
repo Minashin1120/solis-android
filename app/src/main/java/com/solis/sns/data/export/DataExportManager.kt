@@ -447,9 +447,10 @@ class DataExportManager(
                     if (has(DataCategory.SEARCH_HISTORY)) db.searchHistoryDao().deleteAll()
                     if (has(DataCategory.API_USAGE)) {
                         db.apiUsageDao().deleteAll()
-                        // Pauses derived from the replaced logs must not
-                        // outlive them (restored providers may re-set theirs).
-                        db.llmConfigDao().clearAllBudgetPauses()
+                        // Budget/protection pauses derived from the replaced
+                        // logs must not outlive them (restored providers may
+                        // re-set theirs).
+                        db.llmConfigDao().clearAllProviderPauses()
                     }
                     if (has(DataCategory.RESIDENT_ACCOUNTS)) {
                         // Residents are replaced wholesale. External-agent

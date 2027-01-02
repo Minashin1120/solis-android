@@ -76,6 +76,22 @@ class AggressionNsfwTest {
     }
 
     @Test
+    fun `backfill generation never rolls the adult topic lottery`() {
+        // Normal simulation may roll; backfill (topic hint and/or backdated
+        // timestamp) must not stamp isAdult on ordinary on-topic posts.
+        assertTrue(AdultTopicPolicy.shouldRollAdultTopic(topicHint = null, createdAtOverrideMs = null))
+        assertTrue(AdultTopicPolicy.shouldRollAdultTopic(topicHint = "  ", createdAtOverrideMs = null))
+        assertFalse(AdultTopicPolicy.shouldRollAdultTopic(topicHint = "イラスト・創作", createdAtOverrideMs = null))
+        assertFalse(AdultTopicPolicy.shouldRollAdultTopic(topicHint = null, createdAtOverrideMs = 1_700_000_000_000L))
+        assertFalse(
+            AdultTopicPolicy.shouldRollAdultTopic(
+                topicHint = "イラスト・創作",
+                createdAtOverrideMs = 1_700_000_000_000L,
+            ),
+        )
+    }
+
+    @Test
     fun `thread decay decreases with depth and adult constitution keeps absolute lines`() {
         assertTrue(
             OutputSafetyFilter.threadDepthDecay(5, true) <

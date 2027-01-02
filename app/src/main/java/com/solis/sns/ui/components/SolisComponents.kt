@@ -57,6 +57,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.material3.TopAppBarScrollBehavior
@@ -649,6 +650,79 @@ fun PostCard(
     if (uiTokens.useCardDividers && showDivider) {
         HorizontalDivider(color = MaterialTheme.colorScheme.outline, thickness = 0.5.dp)
     }
+    }
+}
+
+/**
+ * In-place replacement card shown on the For You feed after the owner taps
+ * "not interested" on a post, keeping surrounding items in place and offering
+ * an inline undo button until the user pulls to refresh.
+ */
+@Composable
+fun NotInterestedPostCard(
+    onUndoClick: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val uiTokens = LocalSolisUiTokens.current
+    val semantic = LocalSolisSemanticColors.current
+    val cardShape = RoundedCornerShape(uiTokens.postCardCornerRadius)
+    val outerModifier = if (uiTokens.refresh) {
+        modifier
+            .fillMaxWidth()
+            .padding(
+                horizontal = uiTokens.timelineHorizontalMargin,
+                vertical = uiTokens.postCardVerticalMargin,
+            )
+    } else {
+        modifier.fillMaxWidth()
+    }
+    val innerModifier = if (uiTokens.refresh) {
+        Modifier
+            .fillMaxWidth()
+            .clip(cardShape)
+            .background(semantic.subtleSurface)
+            .border(1.dp, semantic.cardBorder, cardShape)
+            .padding(
+                horizontal = uiTokens.postCardHorizontalPadding,
+                vertical = uiTokens.postCardVerticalPadding,
+            )
+    } else {
+        Modifier
+            .fillMaxWidth()
+            .background(semantic.subtleSurface)
+            .padding(horizontal = 16.dp, vertical = 12.dp)
+    }
+    Column(modifier = outerModifier) {
+        Row(
+            modifier = innerModifier,
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            Icon(
+                imageVector = Icons.Outlined.ThumbDown,
+                contentDescription = null,
+                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.size(18.dp),
+            )
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = "この投稿に興味なしと記録しました",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurface,
+                )
+                Text(
+                    text = "おすすめへの表示や拡散を抑えます",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+            TextButton(onClick = onUndoClick) {
+                Text("取り消す")
+            }
+        }
+        if (uiTokens.useCardDividers) {
+            HorizontalDivider(color = MaterialTheme.colorScheme.outline, thickness = 0.5.dp)
+        }
     }
 }
 
