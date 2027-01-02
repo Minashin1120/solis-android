@@ -32,6 +32,7 @@ import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -54,6 +55,7 @@ fun LlmProviderScreen(
     viewModel: SolisViewModel,
     onBack: () -> Unit,
 ) {
+    LaunchedEffect(Unit) { viewModel.healStaleBudgetPauses() }
     val providers by viewModel.providers.collectAsState()
     val models by viewModel.models.collectAsState()
     val usageLogs by viewModel.apiUsageLogs.collectAsState()
@@ -214,7 +216,7 @@ fun LlmProviderScreen(
                             }
                             Switch(
                                 checked = prov.isEnabled,
-                                onCheckedChange = { on -> viewModel.updateProvider(prov.copy(isEnabled = on)) },
+                                onCheckedChange = { on -> viewModel.setProviderEnabled(prov.id, on) },
                             )
                         }
 
@@ -225,7 +227,7 @@ fun LlmProviderScreen(
                                 style = MaterialTheme.typography.bodySmall,
                             )
                             OutlinedButton(onClick = {
-                                viewModel.updateProvider(prov.copy(circuitBrokenReason = null, isEnabled = true))
+                                viewModel.resumeCircuitBrokenProvider(prov.id)
                             }) {
                                 Text("停止を解除して再開")
                             }
@@ -314,13 +316,11 @@ fun LlmProviderScreen(
             confirmButton = {
                 Button(onClick = {
                     val hours = pauseHoursStr.toIntOrNull()?.coerceIn(1, 720) ?: 24
-                    viewModel.updateProvider(
-                        prov.copy(
-                            tokenLimit = tokenStr.toLongOrNull()?.takeIf { it > 0L },
-                            costLimitUsd = costStr.toDoubleOrNull()?.takeIf { it > 0.0 },
-                            budgetPauseDurationMinutes = hours * 60,
-                            budgetPausedUntilEpochMs = null,
-                        ),
+                    viewModel.updateProviderBudget(
+                        providerId = prov.id,
+                        tokenLimit = tokenStr.toLongOrNull()?.takeIf { it > 0L },
+                        costLimitUsd = costStr.toDoubleOrNull()?.takeIf { it > 0.0 },
+                        budgetPauseDurationMinutes = hours * 60,
                     )
                     editingBudgetProvider = null
                 }) { Text("保存") }

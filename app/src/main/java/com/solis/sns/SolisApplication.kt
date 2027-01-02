@@ -29,6 +29,7 @@ open class SolisApplication : Application() {
         c.notificationHelper.ensureChannels()
         appScope.launch {
             c.selfImprovementEngine.ensureInitialWeights()
+            runCatching { c.quotaManager.healStaleBudgetPauses() }
             BudgetPauseHealWorker.schedule(applicationContext)
             val settings = c.preferences.current()
             if (settings.onboardingCompleted) {

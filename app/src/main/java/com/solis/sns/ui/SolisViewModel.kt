@@ -2062,6 +2062,41 @@ class SolisViewModel(
         }
     }
 
+    fun setProviderEnabled(providerId: String, enabled: Boolean) {
+        viewModelScope.launch(Dispatchers.IO) {
+            db.llmConfigDao().setProviderEnabled(providerId, enabled)
+            if (enabled) {
+                runCatching { container.quotaManager.healStaleBudgetPauses() }
+            }
+        }
+    }
+
+    fun resumeCircuitBrokenProvider(providerId: String) {
+        viewModelScope.launch(Dispatchers.IO) {
+            db.llmConfigDao().setProviderEnabled(providerId, true)
+            runCatching { container.quotaManager.healStaleBudgetPauses() }
+        }
+    }
+
+    fun updateProviderBudget(
+        providerId: String,
+        tokenLimit: Long?,
+        costLimitUsd: Double?,
+        budgetPauseDurationMinutes: Int,
+    ) {
+        viewModelScope.launch(Dispatchers.IO) {
+            val fresh = db.llmConfigDao().getProviderById(providerId) ?: return@launch
+            db.llmConfigDao().upsertProvider(
+                fresh.copy(
+                    tokenLimit = tokenLimit?.takeIf { it > 0L },
+                    costLimitUsd = costLimitUsd?.takeIf { it > 0.0 },
+                    budgetPauseDurationMinutes = budgetPauseDurationMinutes.coerceAtLeast(60),
+                ),
+            )
+            runCatching { container.quotaManager.healStaleBudgetPauses() }
+        }
+    }
+
     fun deleteProvider(providerId: String) {
         viewModelScope.launch(Dispatchers.IO) {
             db.llmConfigDao().deleteModelsForProvider(providerId)

@@ -165,21 +165,27 @@ class ModelRoleRoutingManager(
         requiredArchetype: String = ProviderSafetyPolicy.ARCHETYPE_GENERAL,
         requireVision: Boolean = false,
         excludeRouteBlockedFamilies: Boolean = false,
+        excludeProviderIds: Set<String> = emptySet(),
     ): ResolvedModelTarget? {
         val now = clock.nowMs()
         var allProviders = llmConfigDao.getAllProviders()
-        val hasBudgetPaused = allProviders.any { p ->
-            p.isEnabled && p.budgetPausedUntilEpochMs != null && p.budgetPausedUntilEpochMs > now
+        val hasBudgetPauseToCheck = allProviders.any { p ->
+            p.isEnabled && p.budgetPausedUntilEpochMs != null
         }
         val healHook = onStaleBudgetPauseCheck
-        if (hasBudgetPaused && healHook != null) {
+        if (hasBudgetPauseToCheck && healHook != null) {
             val healed = runCatching { healHook() }.getOrDefault(0)
             if (healed > 0) {
                 allProviders = llmConfigDao.getAllProviders()
             }
         }
         val activeProviders = allProviders
-            .filter { p -> p.isEnabled && (p.budgetPausedUntilEpochMs == null || p.budgetPausedUntilEpochMs <= now) }
+            .filter { p ->
+                p.isEnabled &&
+                    p.circuitBrokenReason.isNullOrBlank() &&
+                    p.id !in excludeProviderIds &&
+                    (p.budgetPausedUntilEpochMs == null || p.budgetPausedUntilEpochMs <= now)
+            }
             .associateBy { it.id }
 
         if (activeProviders.isEmpty()) return null

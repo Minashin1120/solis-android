@@ -77,39 +77,60 @@ class LlmRouter(
         requireVision: Boolean = false,
         isHumanTriggered: Boolean = false,
     ): RoutedLlmResult {
-        val target = roleRoutingManager.resolveForRole(
-            role = role,
-            preferredModelConfigId = preferredModelConfigId,
-            requiredArchetype = requiredArchetype,
-            requireVision = requireVision,
-            excludeRouteBlockedFamilies = request.excludeRouteBlockedFamilies,
-        ) ?: run {
-            if (request.excludeRouteBlockedFamilies) {
-                recordRouteBlock(
-                    route = role,
-                    targetLabel = "adult-topic",
-                    category = "ADULT_TOPIC",
-                    score = null,
-                    outcome = "SKIPPED",
-                    reason = "成人話題のためOpenAI系/Anthropic系を除外したが、" +
-                        "利用可能な代替モデルがなく生成をスキップした",
-                    contentSnapshot = requestSnapshot(request),
-                    contentImageCount = requestImageCount(request),
-                    contentMetadata = requestMetadata(request),
-                    moderationCheckedByApi = false,
-                )
+        val excludedProviderIds = mutableSetOf<String>()
+        var lastBudgetError: LlmCallException.BudgetExceeded? = null
+        while (true) {
+            val target = roleRoutingManager.resolveForRole(
+                role = role,
+                preferredModelConfigId = preferredModelConfigId,
+                requiredArchetype = requiredArchetype,
+                requireVision = requireVision,
+                excludeRouteBlockedFamilies = request.excludeRouteBlockedFamilies,
+                excludeProviderIds = excludedProviderIds,
+            ) ?: run {
+                if (lastBudgetError != null) throw lastBudgetError
+                if (request.excludeRouteBlockedFamilies) {
+                    recordRouteBlock(
+                        route = role,
+                        targetLabel = "adult-topic",
+                        category = "ADULT_TOPIC",
+                        score = null,
+                        outcome = "SKIPPED",
+                        reason = "成人話題のためOpenAI系/Anthropic系を除外したが、" +
+                            "利用可能な代替モデルがなく生成をスキップした",
+                        contentSnapshot = requestSnapshot(request),
+                        contentImageCount = requestImageCount(request),
+                        contentMetadata = requestMetadata(request),
+                        moderationCheckedByApi = false,
+                    )
+                }
+                throw LlmCallException.NoAvailableModel("役割 $role に利用可能な稼働中モデルがありません")
             }
-            throw LlmCallException.NoAvailableModel("役割 $role に利用可能な稼働中モデルがありません")
-        }
 
-        val gated = gateRouteBlocked(role, target, request, requiredArchetype, requireVision)
-        return executeTextCall(
-            target = gated,
-            purpose = role,
-            request = request,
-            settings = settings,
-            isHumanTriggered = isHumanTriggered,
-        )
+            val gated = gateRouteBlocked(
+                role = role,
+                target = target,
+                request = request,
+                requiredArchetype = requiredArchetype,
+                requireVision = requireVision,
+                excludeProviderIds = excludedProviderIds,
+            )
+            try {
+                return executeTextCall(
+                    target = gated,
+                    purpose = role,
+                    request = request,
+                    settings = settings,
+                    isHumanTriggered = isHumanTriggered,
+                )
+            } catch (e: LlmCallException.BudgetExceeded) {
+                if (!e.isProviderScoped) throw e
+                lastBudgetError = e
+                val added = excludedProviderIds.add(gated.provider.id) or
+                    excludedProviderIds.add(target.provider.id)
+                if (!added) throw e
+            }
+        }
     }
 
     /**
@@ -126,6 +147,7 @@ class LlmRouter(
         requiredArchetype: String,
         requireVision: Boolean,
         routeLabel: String = role,
+        excludeProviderIds: Set<String> = emptySet(),
     ): ResolvedModelTarget {
         if (!ProviderSafetyPolicy.isRouteBlockedFamily(target.provider.providerType, target.model.modelId)) {
             return target
@@ -162,6 +184,7 @@ class LlmRouter(
             requiredArchetype = requiredArchetype,
             requireVision = requireVision,
             excludeRouteBlockedFamilies = true,
+            excludeProviderIds = excludeProviderIds,
         )?.takeIf {
             !ProviderSafetyPolicy.isRouteBlockedFamily(it.provider.providerType, it.model.modelId)
         }
@@ -344,8 +367,8 @@ class LlmRouter(
     ): RoutedLlmResult {
         val hasImages = request.messages.any { it.images.isNotEmpty() }
         val selectedId = settings.reportReviewModelConfigId?.takeIf { it.isNotBlank() }
-        val target = if (selectedId != null) {
-            resolveSelectedModel(selectedId).also { resolved ->
+        if (selectedId != null) {
+            val target = resolveSelectedModel(selectedId).also { resolved ->
                 if (hasImages && !resolved.model.supportsVision) {
                     throw LlmCallException.NoAvailableModel(
                         "画像付き投稿の通報審査にはVision対応の審査モデルが必要です" +
@@ -353,41 +376,78 @@ class LlmRouter(
                     )
                 }
             }
-        } else {
-            roleRoutingManager.resolveForRole(
+            val gated = gateRouteBlocked(
+                role = ModelRole.POST_TEXT_ANALYSIS,
+                target = target,
+                request = request,
+                requiredArchetype = ProviderSafetyPolicy.ARCHETYPE_GENERAL,
+                requireVision = hasImages,
+                routeLabel = ApiPurpose.REPORT_REVIEW,
+            )
+            if (hasImages && !gated.model.supportsVision) {
+                throw LlmCallException.NoAvailableModel(
+                    "画像付き投稿の通報審査にはVision対応の審査モデルが必要です" +
+                        "（設定でVision対応モデルを選んでください）",
+                )
+            }
+            return executeTextCall(
+                target = gated,
+                purpose = ApiPurpose.REPORT_REVIEW,
+                request = request,
+                settings = settings,
+                isHumanTriggered = isHumanTriggered,
+            )
+        }
+
+        val excludedProviderIds = mutableSetOf<String>()
+        var lastBudgetError: LlmCallException.BudgetExceeded? = null
+        while (true) {
+            val target = roleRoutingManager.resolveForRole(
                 role = ModelRole.POST_TEXT_ANALYSIS,
                 requireVision = hasImages,
-            ) ?: throw LlmCallException.NoAvailableModel(
-                if (hasImages) {
-                    "画像付き投稿の通報審査に使えるVision対応モデルがありません" +
-                        "（設定でVision対応の審査モデルを選ぶか、投稿分析にVision対応モデルを割り当ててください）"
-                } else {
-                    "通報審査に使えるモデルがありません（設定で審査モデルを選ぶか、投稿分析モデルを割り当ててください）"
-                },
+                excludeProviderIds = excludedProviderIds,
+            ) ?: run {
+                if (lastBudgetError != null) throw lastBudgetError
+                throw LlmCallException.NoAvailableModel(
+                    if (hasImages) {
+                        "画像付き投稿の通報審査に使えるVision対応モデルがありません" +
+                            "（設定でVision対応の審査モデルを選ぶか、投稿分析にVision対応モデルを割り当ててください）"
+                    } else {
+                        "通報審査に使えるモデルがありません（設定で審査モデルを選ぶか、投稿分析モデルを割り当ててください）"
+                    },
+                )
+            }
+            val gated = gateRouteBlocked(
+                role = ModelRole.POST_TEXT_ANALYSIS,
+                target = target,
+                request = request,
+                requiredArchetype = ProviderSafetyPolicy.ARCHETYPE_GENERAL,
+                requireVision = hasImages,
+                routeLabel = ApiPurpose.REPORT_REVIEW,
+                excludeProviderIds = excludedProviderIds,
             )
+            if (hasImages && !gated.model.supportsVision) {
+                throw LlmCallException.NoAvailableModel(
+                    "画像付き投稿の通報審査にはVision対応の審査モデルが必要です" +
+                        "（設定でVision対応モデルを選んでください）",
+                )
+            }
+            try {
+                return executeTextCall(
+                    target = gated,
+                    purpose = ApiPurpose.REPORT_REVIEW,
+                    request = request,
+                    settings = settings,
+                    isHumanTriggered = isHumanTriggered,
+                )
+            } catch (e: LlmCallException.BudgetExceeded) {
+                if (!e.isProviderScoped) throw e
+                lastBudgetError = e
+                val added = excludedProviderIds.add(gated.provider.id) or
+                    excludedProviderIds.add(target.provider.id)
+                if (!added) throw e
+            }
         }
-        val gated = gateRouteBlocked(
-            role = ModelRole.POST_TEXT_ANALYSIS,
-            target = target,
-            request = request,
-            requiredArchetype = ProviderSafetyPolicy.ARCHETYPE_GENERAL,
-            requireVision = hasImages,
-            routeLabel = ApiPurpose.REPORT_REVIEW,
-        )
-        if (hasImages && !gated.model.supportsVision) {
-            throw LlmCallException.NoAvailableModel(
-                "画像付き投稿の通報審査にはVision対応の審査モデルが必要です" +
-                    "（設定でVision対応モデルを選んでください）",
-            )
-        }
-        val effectiveRequest = request
-        return executeTextCall(
-            target = gated,
-            purpose = ApiPurpose.REPORT_REVIEW,
-            request = effectiveRequest,
-            settings = settings,
-            isHumanTriggered = isHumanTriggered,
-        )
     }
 
     private suspend fun completeForSelectedModel(
@@ -434,8 +494,17 @@ class LlmRouter(
         request: ImageGenRequest,
         settings: SolisSettings,
     ): RoutedImageResult {
-        var target = roleRoutingManager.resolveForRole(role = ModelRole.IMAGE_GENERATION, excludeRouteBlockedFamilies = request.adultTopic)
-            ?: run {
+        val excludedProviderIds = mutableSetOf<String>()
+        var lastBudgetError: LlmCallException.BudgetExceeded? = null
+        var target: ResolvedModelTarget
+        var reservation: BudgetReservation
+        while (true) {
+            val initialTarget = roleRoutingManager.resolveForRole(
+                role = ModelRole.IMAGE_GENERATION,
+                excludeRouteBlockedFamilies = request.adultTopic,
+                excludeProviderIds = excludedProviderIds,
+            ) ?: run {
+                if (lastBudgetError != null) throw lastBudgetError
                 if (request.adultTopic) {
                     recordRouteBlock(
                         route = ModelRole.IMAGE_GENERATION,
@@ -453,66 +522,81 @@ class LlmRouter(
                 }
                 throw LlmCallException.NoAvailableModel("画像生成役割に利用可能なモデルがありません")
             }
-        if (ProviderSafetyPolicy.isRouteBlockedFamily(target.provider.providerType, target.model.modelId)) {
-            val mod = moderateIfConfigured(request.prompt)
-            if (mod.routeBlocked) {
-                val label = "${target.provider.displayName}/${target.model.modelId}"
-                val alternative = roleRoutingManager.resolveForRole(
-                    role = ModelRole.IMAGE_GENERATION,
-                    excludeRouteBlockedFamilies = true,
-                )?.takeIf {
-                    !ProviderSafetyPolicy.isRouteBlockedFamily(it.provider.providerType, it.model.modelId)
-                }
-                val category = mod.routeBlockCategory ?: "UNCHECKED"
-                if (alternative == null) {
+            var resolvedTarget = initialTarget
+            if (ProviderSafetyPolicy.isRouteBlockedFamily(resolvedTarget.provider.providerType, resolvedTarget.model.modelId)) {
+                val mod = moderateIfConfigured(request.prompt)
+                if (mod.routeBlocked) {
+                    val label = "${resolvedTarget.provider.displayName}/${resolvedTarget.model.modelId}"
+                    val alternative = roleRoutingManager.resolveForRole(
+                        role = ModelRole.IMAGE_GENERATION,
+                        excludeRouteBlockedFamilies = true,
+                        excludeProviderIds = excludedProviderIds,
+                    )?.takeIf {
+                        !ProviderSafetyPolicy.isRouteBlockedFamily(it.provider.providerType, it.model.modelId)
+                    }
+                    val category = mod.routeBlockCategory ?: "UNCHECKED"
+                    if (alternative == null) {
+                        recordRouteBlock(
+                            route = ModelRole.IMAGE_GENERATION,
+                            targetLabel = label,
+                            category = category,
+                            score = mod.routeBlockScore,
+                            outcome = "STOPPED",
+                            target = resolvedTarget,
+                            reason = routeBlockReason(category, mod) + " / 代替プロバイダーなし",
+                            contentSnapshot = request.prompt,
+                            contentImageCount = 0,
+                            contentMetadata = imageRequestMetadata(request),
+                            moderation = mod,
+                        )
+                        throw LlmCallException.NoAvailableModel("遮断対象のため画像生成を停止しました")
+                    }
                     recordRouteBlock(
                         route = ModelRole.IMAGE_GENERATION,
                         targetLabel = label,
                         category = category,
                         score = mod.routeBlockScore,
-                        outcome = "STOPPED",
-                        target = target,
-                        reason = routeBlockReason(category, mod) + " / 代替プロバイダーなし",
+                        outcome = "REROUTED",
+                        target = resolvedTarget,
+                        alternative = alternative,
+                        reason = routeBlockReason(category, mod),
                         contentSnapshot = request.prompt,
                         contentImageCount = 0,
                         contentMetadata = imageRequestMetadata(request),
                         moderation = mod,
                     )
-                    throw LlmCallException.NoAvailableModel("遮断対象のため画像生成を停止しました")
+                    resolvedTarget = alternative
                 }
-                recordRouteBlock(
-                    route = ModelRole.IMAGE_GENERATION,
-                    targetLabel = label,
-                    category = category,
-                    score = mod.routeBlockScore,
-                    outcome = "REROUTED",
-                    target = target,
-                    alternative = alternative,
-                    reason = routeBlockReason(category, mod),
-                    contentSnapshot = request.prompt,
-                    contentImageCount = 0,
-                    contentMetadata = imageRequestMetadata(request),
-                    moderation = mod,
+            }
+
+            val estimate = TokenEstimator.estimateImageGeneration(resolvedTarget.model, request.prompt)
+            when (
+                val res = quotaManager.reserveBudget(
+                    provider = resolvedTarget.provider,
+                    estimate = estimate,
+                    dailyGlobalCallLimit = settings.dailyApiCallLimit,
+                    humanReservePercent = settings.humanReservePercent,
+                    isHumanTriggered = false,
+                    excludePurpose = if (settings.settingsChatBudgetSeparated) ApiPurpose.SETTINGS_CHAT else null,
                 )
-                target = alternative
+            ) {
+                is ReservationResult.Approved -> {
+                    target = resolvedTarget
+                    reservation = res.reservation
+                    break
+                }
+                is ReservationResult.Rejected -> {
+                    val err = LlmCallException.BudgetExceeded(res.reason, isProviderScoped = res.isProviderScoped)
+                    if (!res.isProviderScoped) throw err
+                    lastBudgetError = err
+                    val added = excludedProviderIds.add(resolvedTarget.provider.id) or
+                        excludedProviderIds.add(initialTarget.provider.id)
+                    if (!added) throw err
+                }
             }
         }
 
         val apiKey = cipher.decrypt(target.provider.encryptedApiKey)
-        val estimate = TokenEstimator.estimateImageGeneration(target.model, request.prompt)
-        val reservation = when (
-            val res = quotaManager.reserveBudget(
-                provider = target.provider,
-                estimate = estimate,
-                dailyGlobalCallLimit = settings.dailyApiCallLimit,
-                humanReservePercent = settings.humanReservePercent,
-                isHumanTriggered = false,
-                excludePurpose = if (settings.settingsChatBudgetSeparated) ApiPurpose.SETTINGS_CHAT else null,
-            )
-        ) {
-            is ReservationResult.Approved -> res.reservation
-            is ReservationResult.Rejected -> throw LlmCallException.BudgetExceeded(res.reason)
-        }
 
         val startMs = clock.nowMs()
         try {
@@ -649,7 +733,14 @@ class LlmRouter(
             ?.takeIf { it.isNotBlank() }
         if (configuredId != null && configuredId != excludeModelId) {
             val model = llmConfigDao.getModelById(configuredId)
-            val provider = model?.let { llmConfigDao.getProviderById(it.providerId) }
+            var provider = model?.let { llmConfigDao.getProviderById(it.providerId) }
+            val pausedProvider = provider
+            if (pausedProvider?.budgetPausedUntilEpochMs != null) {
+                val healed = runCatching { quotaManager.healStaleBudgetPauses() }.getOrDefault(0)
+                if (healed > 0) {
+                    provider = llmConfigDao.getProviderById(pausedProvider.id)
+                }
+            }
             val now = clock.nowMs()
             if (model != null &&
                 model.isEnabled &&
@@ -664,8 +755,10 @@ class LlmRouter(
                 return ResolvedModelTarget(provider, model)
             }
         }
-        val autoFallback = roleRoutingManager.resolveForRole(role = ModelRole.SAFETY_MODERATION)
-            ?: return null
+        val autoFallback = roleRoutingManager.resolveForRole(
+            role = ModelRole.SAFETY_MODERATION,
+            excludeProviderIds = setOfNotNull(excludeProviderId),
+        ) ?: return null
         if (autoFallback.model.id == excludeModelId || autoFallback.provider.id == excludeProviderId) {
             return null
         }
@@ -749,7 +842,10 @@ class LlmRouter(
             )
         ) {
             is ReservationResult.Approved -> res.reservation
-            is ReservationResult.Rejected -> throw LlmCallException.BudgetExceeded(res.reason)
+            is ReservationResult.Rejected -> throw LlmCallException.BudgetExceeded(
+                res.reason,
+                isProviderScoped = res.isProviderScoped,
+            )
         }
 
         // Resolve the user's global / per-purpose reasoning effort unless the

@@ -106,8 +106,10 @@ sealed class LlmCallException(
     class ProviderError(message: String, status: Int? = null) :
         LlmCallException(message, httpStatus = status)
 
-    class BudgetExceeded(message: String) :
-        LlmCallException(message)
+    class BudgetExceeded(
+        message: String,
+        val isProviderScoped: Boolean = false,
+    ) : LlmCallException(message)
 
     class NoAvailableModel(message: String) :
         LlmCallException(message)

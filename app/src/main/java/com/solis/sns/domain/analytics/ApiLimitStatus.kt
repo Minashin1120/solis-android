@@ -1,5 +1,6 @@
 package com.solis.sns.domain.analytics
 
+import com.solis.sns.data.llm.ApiQuotaManager
 import com.solis.sns.data.local.entity.ApiUsageLogEntity
 import com.solis.sns.data.local.entity.LlmProviderEntity
 import java.text.NumberFormat
@@ -137,18 +138,30 @@ object ApiLimitStatusBuilder {
             settingsChatTodayCalls = settingsChatTodayCalls,
             settingsChatDailyCallLimit = settingsChatDailyCallLimit,
             providers = providers.map { provider ->
-                val windowLogs = logs.filter {
-                    it.providerId == provider.id && it.createdAt >= provider.budgetWindowStartEpochMs
+                val pauseExpired = ApiQuotaManager.isPauseExpired(
+                    provider.budgetPausedUntilEpochMs,
+                    nowEpochMs,
+                )
+                val usedTokens: Long
+                val usedCostUsd: Double
+                if (pauseExpired) {
+                    // An expired pause resets the budget window on the next
+                    // reserve/heal; show the fresh window instead of stale
+                    // 100%+ usage from the ended cooldown.
+                    usedTokens = 0L
+                    usedCostUsd = 0.0
+                } else {
+                    val windowLogs = logs.filter {
+                        it.providerId == provider.id && it.createdAt >= provider.budgetWindowStartEpochMs
+                    }
+                    usedTokens = windowLogs.sumOf { it.promptTokens + it.completionTokens }
+                    usedCostUsd = windowLogs.sumOf { it.costUsd }
                 }
-                val usedTokens = windowLogs.sumOf { it.promptTokens + it.completionTokens }
-                val usedCostUsd = windowLogs.sumOf { it.costUsd }
                 val tokenLimit = provider.tokenLimit?.takeIf { it > 0L }
                 val costLimitUsd = provider.costLimitUsd?.takeIf { it > 0.0 }
                 // A pause recorded below 100% (older builds paused when an
                 // estimate would cross the limit) is stale: do not report the
                 // provider as budget-paused until settled usage reaches a limit.
-                val reachedLimit = (tokenLimit != null && usedTokens >= tokenLimit) ||
-                    (costLimitUsd != null && usedCostUsd >= costLimitUsd)
                 ProviderLimitStatus(
                     providerId = provider.id,
                     providerName = provider.displayName,
@@ -157,8 +170,12 @@ object ApiLimitStatusBuilder {
                     tokenLimit = tokenLimit,
                     usedCostUsd = usedCostUsd,
                     costLimitUsd = costLimitUsd,
-                    pausedUntilEpochMs = provider.budgetPausedUntilEpochMs
-                        ?.takeIf { it > nowEpochMs && reachedLimit },
+                    pausedUntilEpochMs = ApiQuotaManager.effectivePausedUntil(
+                        provider = provider,
+                        usedTokens = usedTokens,
+                        usedCostUsd = usedCostUsd,
+                        nowEpochMs = nowEpochMs,
+                    ),
                     circuitBrokenReason = provider.circuitBrokenReason,
                 )
             },

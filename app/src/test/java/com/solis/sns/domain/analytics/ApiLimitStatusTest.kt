@@ -90,7 +90,12 @@ class ApiLimitStatusTest {
     @Test
     fun `expired pause and unlimited daily cap are not reported as limits`() {
         val status = ApiLimitStatusBuilder.build(
-            logs = emptyList(),
+            logs = listOf(
+                log("1"),
+                log("2"),
+                log("3"),
+                log("4"),
+            ),
             providers = listOf(provider(pausedUntil = 1_600_000_000_000L)),
             todayDateKey = "2027-01-01",
             nowEpochMs = 1_700_000_000_000L,
@@ -99,7 +104,12 @@ class ApiLimitStatusTest {
             settingsChatDailyCallLimit = 30,
         )
         assertNull(status.remainingTodayCalls)
-        assertNull(status.providers.single().pausedUntilEpochMs)
+        val p = status.providers.single()
+        assertNull(p.pausedUntilEpochMs)
+        // Expired pause resets the provider window to 0 usage instead of
+        // showing stale 100%+ usage from the ended cooldown.
+        assertEquals(0L, p.usedTokens)
+        assertEquals(0.0, p.usedCostUsd, 0.000001)
         val lines = ApiLimitStatusBuilder.summaryLines(status)
         assertTrue(lines.first().contains("全体上限なし"))
         assertTrue(lines.any { it.contains("停止なし") })

@@ -5,11 +5,13 @@ import com.solis.sns.data.local.SolisDatabase
 import com.solis.sns.data.local.entity.LlmModelConfigEntity
 import com.solis.sns.data.local.entity.LlmProviderEntity
 import com.solis.sns.data.local.entity.ModelCapability
+import com.solis.sns.data.local.entity.ModelRole
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.test.runTest
 import org.junit.After
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
@@ -460,5 +462,219 @@ class ApiQuotaManagerTest {
             isHumanTriggered = true,
         )
         assertTrue("Provider must auto-reset window and resume after cooldown", resumed is ReservationResult.Approved)
+    }
+
+    @Test
+    fun settleReservationDoesNotExtendActivePauseDeadline() = runTest {
+        val now = clock.nowMs()
+        val provider = LlmProviderEntity(
+            id = "p_concurrent_pause",
+            providerType = ProviderType.OPENAI,
+            displayName = "ConcurrentPause",
+            baseUrl = "https://api.openai.com/v1",
+            encryptedApiKey = "",
+            tokenLimit = 1000L,
+            budgetPauseDurationMinutes = 60,
+            budgetWindowStartEpochMs = now,
+            createdAt = now,
+        )
+        db.llmConfigDao().upsertProvider(provider)
+        val model = LlmModelConfigEntity(
+            id = "m_concurrent_pause",
+            providerId = "p_concurrent_pause",
+            modelId = "m",
+            displayName = "M",
+        )
+        val first = quota.reserveBudget(provider, TokenCostEstimate(400, 100, 0.001), 100, 0, true)
+        val second = quota.reserveBudget(provider, TokenCostEstimate(400, 100, 0.001), 100, 0, true)
+        assertTrue(first is ReservationResult.Approved)
+        assertTrue(second is ReservationResult.Approved)
+
+        // First settlement reaches 100% and sets pause deadline.
+        quota.settleReservation(
+            (first as ReservationResult.Approved).reservation,
+            model,
+            "SIM",
+            LlmUsage(600, 400),
+            100,
+            true,
+        )
+        val originalPauseUntil = db.llmConfigDao().getProviderById("p_concurrent_pause")?.budgetPausedUntilEpochMs
+        assertNotNull(originalPauseUntil)
+
+        // Second in-flight call settles 5 minutes later: must not push the deadline out.
+        clock.advanceMs(5 * 60_000L)
+        quota.settleReservation(
+            (second as ReservationResult.Approved).reservation,
+            model,
+            "SIM",
+            LlmUsage(100, 100),
+            100,
+            true,
+        )
+        val afterSecondPauseUntil = db.llmConfigDao().getProviderById("p_concurrent_pause")?.budgetPausedUntilEpochMs
+        assertEquals(originalPauseUntil, afterSecondPauseUntil)
+    }
+
+    @Test
+    fun getProviderUsageSummaryTreatsExpiredPauseAsResetWindow() = runTest {
+        val now = clock.nowMs()
+        val provider = LlmProviderEntity(
+            id = "p_expired_summary",
+            providerType = ProviderType.OPENAI,
+            displayName = "ExpiredSummary",
+            baseUrl = "https://api.openai.com/v1",
+            encryptedApiKey = "",
+            tokenLimit = 1000L,
+            budgetPauseDurationMinutes = 60,
+            budgetWindowStartEpochMs = now,
+            createdAt = now,
+        )
+        db.llmConfigDao().upsertProvider(provider)
+        val model = LlmModelConfigEntity(
+            id = "m_expired_summary",
+            providerId = "p_expired_summary",
+            modelId = "m",
+            displayName = "M",
+        )
+        val res = quota.reserveBudget(provider, TokenCostEstimate(500, 500, 0.001), 100, 0, true)
+        assertTrue(res is ReservationResult.Approved)
+        quota.settleReservation(
+            (res as ReservationResult.Approved).reservation,
+            model,
+            "SIM",
+            LlmUsage(500, 500, exactCostUsd = 0.25),
+            100,
+            true,
+        )
+        val pausedRow = db.llmConfigDao().getProviderById("p_expired_summary")!!
+        assertNotNull(pausedRow.budgetPausedUntilEpochMs)
+
+        // After cooldown expires, summary reports the reset window even before DB mutation.
+        clock.advanceMs(61 * 60_000L)
+        val summary = quota.getProviderUsageSummary(pausedRow)
+        assertEquals(0L, summary.usedTokens)
+        assertEquals(0.0, summary.usedCostUsd, 1e-9)
+        assertNull(summary.pausedUntilEpochMs)
+    }
+
+    @Test
+    fun rejectedResultsDistinguishProviderScopedFromDailyCaps() = runTest {
+        val now = clock.nowMs()
+        val provider = LlmProviderEntity(
+            id = "p_scope",
+            providerType = ProviderType.OPENAI,
+            displayName = "Scope",
+            baseUrl = "https://api.openai.com/v1",
+            encryptedApiKey = "",
+            costLimitUsd = 0.01,
+            budgetWindowStartEpochMs = now,
+            createdAt = now,
+        )
+        db.llmConfigDao().upsertProvider(provider)
+
+        // Provider-level estimate rejection is provider-scoped (can fail over).
+        val providerRejected = quota.reserveBudget(
+            provider = provider,
+            estimate = TokenCostEstimate(100, 100, 0.05),
+            dailyGlobalCallLimit = 100,
+            humanReservePercent = 0,
+            isHumanTriggered = true,
+        ) as ReservationResult.Rejected
+        assertTrue(providerRejected.isProviderScoped)
+
+        // Global daily cap rejection is NOT provider-scoped.
+        val model = LlmModelConfigEntity(
+            id = "m_scope",
+            providerId = "p_scope",
+            modelId = "m",
+            displayName = "M",
+        )
+        val ok = quota.reserveBudget(
+            provider = provider,
+            estimate = TokenCostEstimate(10, 10, 0.001),
+            dailyGlobalCallLimit = 1,
+            humanReservePercent = 0,
+            isHumanTriggered = true,
+        ) as ReservationResult.Approved
+        quota.settleReservation(ok.reservation, model, "SIM", LlmUsage(10, 10, exactCostUsd = 0.001), 50, true)
+
+        val dailyRejected = quota.reserveBudget(
+            provider = provider,
+            estimate = TokenCostEstimate(10, 10, 0.001),
+            dailyGlobalCallLimit = 1,
+            humanReservePercent = 0,
+            isHumanTriggered = true,
+        ) as ReservationResult.Rejected
+        assertFalse(dailyRejected.isProviderScoped)
+    }
+
+    @Test
+    fun roleRoutingHealsStaleAndExpiredPausesAndRespectsExcludedProviders() = runTest {
+        val now = clock.nowMs()
+        val staleProvider = LlmProviderEntity(
+            id = "p_stale",
+            providerType = ProviderType.GEMINI,
+            displayName = "Stale",
+            baseUrl = "https://generativelanguage.googleapis.com/v1beta",
+            encryptedApiKey = "enc",
+            costLimitUsd = 1.0,
+            budgetPausedUntilEpochMs = now + 60_000L,
+            budgetWindowStartEpochMs = now,
+            createdAt = now,
+        )
+        val expiredProvider = LlmProviderEntity(
+            id = "p_expired",
+            providerType = ProviderType.DEEPSEEK,
+            displayName = "Expired",
+            baseUrl = "https://api.deepseek.com/v1",
+            encryptedApiKey = "enc",
+            costLimitUsd = 1.0,
+            budgetPausedUntilEpochMs = now - 1_000L,
+            budgetWindowStartEpochMs = now - 100_000L,
+            createdAt = now,
+        )
+        db.llmConfigDao().upsertProvider(staleProvider)
+        db.llmConfigDao().upsertProvider(expiredProvider)
+        db.llmConfigDao().upsertModel(
+            LlmModelConfigEntity(
+                id = "m_stale",
+                providerId = "p_stale",
+                modelId = "gemini-3.5-flash-lite",
+                displayName = "Stale Model",
+                inputPricePerMillionUsd = 0.1,
+                outputPricePerMillionUsd = 0.1,
+            ),
+        )
+        db.llmConfigDao().upsertModel(
+            LlmModelConfigEntity(
+                id = "m_expired",
+                providerId = "p_expired",
+                modelId = "deepseek-chat",
+                displayName = "Expired Model",
+                inputPricePerMillionUsd = 0.2,
+                outputPricePerMillionUsd = 0.2,
+            ),
+        )
+
+        val routing = ModelRoleRoutingManager(
+            llmConfigDao = db.llmConfigDao(),
+            clock = clock,
+            onStaleBudgetPauseCheck = { quota.healStaleBudgetPauses() },
+        )
+        val first = routing.resolveForRole(role = ModelRole.POST_TEXT_ANALYSIS)
+        assertNotNull(first)
+        // Both stale and expired pauses were healed in DB.
+        assertNull(db.llmConfigDao().getProviderById("p_stale")?.budgetPausedUntilEpochMs)
+        assertNull(db.llmConfigDao().getProviderById("p_expired")?.budgetPausedUntilEpochMs)
+        assertEquals(now, db.llmConfigDao().getProviderById("p_expired")?.budgetWindowStartEpochMs)
+
+        // Excluding the first provider resolves the second provider instead.
+        val fallback = routing.resolveForRole(
+            role = ModelRole.POST_TEXT_ANALYSIS,
+            excludeProviderIds = setOf(first!!.provider.id),
+        )
+        assertNotNull(fallback)
+        assertTrue(fallback!!.provider.id != first.provider.id)
     }
 }
